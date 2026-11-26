@@ -83,26 +83,26 @@ var (
 	errGivenUp = errors.New("relay: the lease was already given up")
 )
 
-// giveUp is how a holder gives its lease up.
-type giveUp int
-
-const (
-	suspend giveUp = iota + 1
-	release
-)
-
-// mechanism is what one kind of relay does at each step of its leases.
-type mechanism interface {
+// driver is what one kind of relay does at each step of its leases.
+type driver interface {
 	// make makes the relay Connected across processes, after the lease's lock
 	// is taken: creates or resumes an FS relay.
 	make(ctx context.Context) error
 	// serve starts what serves the relay in this process, for the first lease
 	// this process takes on it.
 	serve(ctx context.Context) (*serving, error)
-	// settle acts on the last lease given up across processes, while its
-	// holder still has the lock to itself.
-	settle(ctx context.Context, how giveUp) error
+	// suspend settles the relay when the last lease across processes is
+	// suspended, while its holder still has the lock to itself: pauses an FS
+	// relay.
+	suspend(ctx context.Context) error
+	// release settles the relay when the last lease across processes is
+	// released, while its holder still has the lock to itself: flushes and
+	// terminates an FS relay.
+	release(ctx context.Context) error
 }
+
+// settle is how a holder gives its lease up: a driver's suspend or release.
+type settle func(ctx context.Context) error
 
 // leases is the part every kind shares: a lock file per relay for the leases
 // across processes, and a count of this process's holders for what serves it
@@ -111,7 +111,6 @@ type leases struct {
 	name      string
 	locks     string // the directory of the lock files
 	exclusive bool   // a lease is the only one: a line stream's single reader
-	mech      mechanism
 
 	// making serializes make in this process: two leases taken at once would
 	// otherwise both find no FS session and both create one under the name.
@@ -124,13 +123,13 @@ type leases struct {
 	srv *serving // what serves leases taken now
 }
 
-func (ls *leases) connect(ctx context.Context) (Lease, error) {
+func (ls *leases) connect(ctx context.Context, d driver) (Lease, error) {
 	lk, err := takeLock(ctx, ls.locks, ls.name, ls.exclusive)
 	if err != nil {
 		return nil, err
 	}
 	ls.making.Lock()
-	err = ls.mech.make(ctx)
+	err = d.make(ctx)
 	ls.making.Unlock()
 	if err != nil {
 		return nil, errors.Join(err, lk.close())
@@ -145,29 +144,29 @@ func (ls *leases) connect(ctx context.Context) (Lease, error) {
 			_ = ls.srv.stop(ctx)
 			ls.srv = nil
 		}
-		srv, err := ls.mech.serve(ctx)
+		srv, err := d.serve(ctx)
 		if err != nil {
 			// The lock was taken for this lease alone, so whether it was the last
 			// one decides the relay as a Suspend would: one that cannot be served
 			// stays for the next try.
-			return nil, errors.Join(err, ls.settleLast(ctx, lk, suspend))
+			return nil, errors.Join(err, ls.settleLast(ctx, lk, d.suspend))
 		}
 		ls.srv = srv
 	}
 	ls.srv.holders++
-	return &lease{owner: ls, lock: lk, srv: ls.srv}, nil
+	return &lease{owner: ls, lock: lk, srv: ls.srv, driver: d}, nil
 }
 
 // settleLast settles the relay when lk was its last lease, then drops lk.
-func (ls *leases) settleLast(ctx context.Context, lk *lock, how giveUp) error {
+func (ls *leases) settleLast(ctx context.Context, lk *lock, how settle) error {
 	last, err := lk.last()
 	if err == nil && last {
-		err = ls.mech.settle(ctx, how)
+		err = how(ctx)
 	}
 	return errors.Join(err, lk.close())
 }
 
-func (ls *leases) giveUp(ctx context.Context, l *lease, how giveUp) error {
+func (ls *leases) giveUp(ctx context.Context, l *lease, how settle) error {
 	var stopped error
 	ls.mu.Lock()
 	l.srv.holders--
@@ -182,9 +181,10 @@ func (ls *leases) giveUp(ctx context.Context, l *lease, how giveUp) error {
 
 // lease is one holder's lease on a relay.
 type lease struct {
-	owner *leases
-	lock  *lock
-	srv   *serving
+	owner  *leases
+	lock   *lock
+	srv    *serving
+	driver driver
 
 	once sync.Once
 }
@@ -193,10 +193,10 @@ func (l *lease) Done() <-chan struct{} { return l.srv.done }
 
 func (l *lease) Err() error { return l.srv.result() }
 
-func (l *lease) Suspend(ctx context.Context) error { return l.end(ctx, suspend) }
-func (l *lease) Release(ctx context.Context) error { return l.end(ctx, release) }
+func (l *lease) Suspend(ctx context.Context) error { return l.end(ctx, l.driver.suspend) }
+func (l *lease) Release(ctx context.Context) error { return l.end(ctx, l.driver.release) }
 
-func (l *lease) end(ctx context.Context, how giveUp) error {
+func (l *lease) end(ctx context.Context, how settle) error {
 	err := errGivenUp
 	l.once.Do(func() { err = l.owner.giveUp(ctx, l, how) })
 	return err

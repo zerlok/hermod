@@ -60,18 +60,20 @@ type IO struct {
 func NewIO(ex shell.Executor, locks, name string, remote Stdio, local Streams) *IO {
 	_, lines := remote.(Lines)
 	r := &IO{ex: ex, remote: remote, local: local, input: newInput(local.In, lines)}
-	r.leases = leases{name: name, locks: locks, exclusive: lines, mech: r}
+	r.leases = leases{name: name, locks: locks, exclusive: lines}
 	return r
 }
 
 // Connect leases the relay and starts copying. Its lease's Done is closed with
 // ErrLeft when the local input ends, or with ErrEnded or the failure when the
 // remote side does.
-func (r *IO) Connect(ctx context.Context) (Lease, error) { return r.leases.connect(ctx) }
+func (r *IO) Connect(ctx context.Context) (Lease, error) { return r.leases.connect(ctx, r) }
 
 func (r *IO) make(context.Context) error { return nil }
 
-func (r *IO) settle(context.Context, giveUp) error { return nil }
+func (r *IO) suspend(context.Context) error { return nil }
+
+func (r *IO) release(context.Context) error { return nil }
 
 func (r *IO) serve(ctx context.Context) (*serving, error) {
 	srv, ctx := newServing(ctx)

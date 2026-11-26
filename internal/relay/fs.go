@@ -54,7 +54,7 @@ func NewFS(exec, probe shell.Executor, locks string, roots Roots, name string, o
 		output = &lockedWriter{w: output}
 	}
 	f := &FS{exec: exec, probe: probe, roots: roots, name: name, output: output, labels: labels}
-	f.leases = leases{name: name, locks: locks, mech: f}
+	f.leases = leases{name: name, locks: locks}
 	return f
 }
 
@@ -64,7 +64,7 @@ func NewFS(exec, probe shell.Executor, locks string, roots Roots, name string, o
 // is. A session found under the name with another remote end is neither
 // resumed nor used. Its lease's Done is closed with Mutagen's error when the
 // session disappears.
-func (f *FS) Connect(ctx context.Context) (Lease, error) { return f.leases.connect(ctx) }
+func (f *FS) Connect(ctx context.Context) (Lease, error) { return f.leases.connect(ctx, f) }
 
 // Flush waits until both ends are consistent.
 func (f *FS) Flush(ctx context.Context) error { return f.verb(ctx, "flush") }
@@ -125,17 +125,15 @@ func (f *FS) serve(ctx context.Context) (*serving, error) {
 	return srv, nil
 }
 
-func (f *FS) settle(ctx context.Context, how giveUp) error {
-	switch how {
-	case suspend:
-		return f.verb(ctx, "pause")
-	case release:
-		if err := f.Flush(ctx); err != nil {
-			return err
-		}
-		return f.verb(ctx, "terminate")
+func (f *FS) suspend(ctx context.Context) error {
+	return f.verb(ctx, "pause")
+}
+
+func (f *FS) release(ctx context.Context) error {
+	if err := f.Flush(ctx); err != nil {
+		return err
 	}
-	return fmt.Errorf("relay %s: unhandled way to give a lease up: %d", f.name, how)
+	return f.verb(ctx, "terminate")
 }
 
 // create makes both roots and the Mutagen session between them. Mutagen

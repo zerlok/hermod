@@ -77,20 +77,22 @@ type Net struct {
 // runs on ex, wrapped in ssh; the lock files of its leases are in locks.
 func NewNet(ex shell.Executor, locks, name, host string, remotePort int, local string, filter Filter) *Net {
 	r := &Net{ex: ex, host: host, remotePort: remotePort, local: local, filter: filter}
-	r.leases = leases{name: name, locks: locks, mech: r}
+	r.leases = leases{name: name, locks: locks}
 	return r
 }
 
 // Connect leases the relay, starting its listener and its connection for the
 // first lease this process takes. It fails when the remote port cannot be
 // bound, such as when another process took it.
-func (r *Net) Connect(ctx context.Context) (Lease, error) { return r.leases.connect(ctx) }
+func (r *Net) Connect(ctx context.Context) (Lease, error) { return r.leases.connect(ctx, r) }
 
 func (r *Net) make(context.Context) error { return nil }
 
-// settle has nothing to do: stopping what serves the relay, the listener and
-// the connection that carries the forward, removed it.
-func (r *Net) settle(context.Context, giveUp) error { return nil }
+// suspend and release have nothing to do: stopping what serves the relay, the
+// listener and the connection that carries the forward, removed it.
+func (r *Net) suspend(context.Context) error { return nil }
+
+func (r *Net) release(context.Context) error { return nil }
 
 func (r *Net) serve(ctx context.Context) (*serving, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
