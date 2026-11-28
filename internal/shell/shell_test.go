@@ -28,7 +28,7 @@ type recExecutor struct {
 func (r *recExecutor) Exec(_ context.Context, cmd Command) Execution {
 	r.got = cmd
 	r.calls++
-	return Finished(cmd, nil)
+	return NewExecError(cmd, nil)
 }
 
 func vars(pairs ...string) env.Vars {
@@ -393,7 +393,7 @@ func TestLine(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			line := Line(tc.args)
+			line := JoinArgs(tc.args)
 			if line != tc.want {
 				t.Errorf("Line = %q, want %q", line, tc.want)
 			}
@@ -578,7 +578,7 @@ func TestIsName(t *testing.T) {
 	}
 }
 
-func TestFormat(t *testing.T) {
+func TestPlan(t *testing.T) {
 	cases := []struct {
 		name string
 		cmd  Command
@@ -602,8 +602,8 @@ func TestFormat(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := format(tc.cmd); got != tc.want {
-				t.Errorf("format() = %q, want %q", got, tc.want)
+			if got := tc.cmd.plan(); got != tc.want {
+				t.Errorf("plan() = %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -630,11 +630,13 @@ func TestDryRunPrintsAndRunsNothing(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ex := NewDryRun(tc.plan).Exec(context.Background(), tc.cmd)
-			if _, err := ex.Stdin.Write([]byte("ignored")); err != nil {
-				t.Errorf("stdin write: %v", err)
+			cmd := tc.cmd
+			cmd.Stdin, cmd.Stdout = Pipe, Pipe
+			ex := NewDryRun(tc.plan).Exec(context.Background(), cmd)
+			if _, err := ex.Stdin().Write([]byte("ignored")); err == nil {
+				t.Errorf("stdin write accepted, want it refused (nothing executed)")
 			}
-			if out, _ := io.ReadAll(ex.Stdout); len(out) != 0 {
+			if out, _ := io.ReadAll(ex.Stdout()); len(out) != 0 {
 				t.Errorf("stdout = %q, want empty (nothing executed)", out)
 			}
 			if err := ex.Wait(); !errors.Is(err, tc.wantErr) {
@@ -662,12 +664,12 @@ func TestRunCollects(t *testing.T) {
 		{"secret variable revealed to the process", Command{Args: []string{"sh", "-c", "echo $HERMOD_TEST"}, Env: env.New(env.Pair{Key: "HERMOD_TEST", Value: env.Secret(secret.FromString("hidden"))})}, "hidden\n", "", -1},
 		{"directory", Command{Args: []string{"pwd"}, Dir: "/"}, "/\n", "", -1},
 		{"no stdin reads empty", Command{Args: []string{"cat"}}, "", "", -1},
-		{"given stdin read", Command{Args: []string{"cat"}, Stdin: strings.NewReader("given")}, "given", "", -1},
+		{"given stdin read", Command{Args: []string{"cat"}, Stdin: InputFrom(strings.NewReader("given"))}, "given", "", -1},
 		{"exit code", Command{Args: []string{"sh", "-c", "echo bad >&2; exit 7"}}, "", "bad\n", 7},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			out, err := Run(context.Background(), NewLocal(), tc.cmd)
+			out, err := RunText(context.Background(), NewLocal(), tc.cmd)
 			code, ok := ExitCode(err)
 			if !ok {
 				code = -1
@@ -675,15 +677,15 @@ func TestRunCollects(t *testing.T) {
 			if code != tc.wantCode || (code == -1 && err != nil) {
 				t.Errorf("err = %v (code %d), want code %d", err, code, tc.wantCode)
 			}
-			if out != (Output{Stdout: tc.wantStdout, Stderr: tc.wantStderr}) {
-				t.Errorf("Output = %+v, want stdout %q, stderr %q", out, tc.wantStdout, tc.wantStderr)
+			if out != (Text{Stdout: tc.wantStdout, Stderr: tc.wantStderr}) {
+				t.Errorf("Text = %+v, want stdout %q, stderr %q", out, tc.wantStdout, tc.wantStderr)
 			}
 		})
 	}
 }
 
-// TestExecutionPipes asserts the streams a Command leaves nil are pipes on its
-// Execution, and the streams it gives are used as they are.
+// TestExecutionPipes asserts the streams a Command gives as a Pipe are pipes on
+// its Execution, and the streams it gives a writer for are used as they are.
 func TestExecutionPipes(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -702,27 +704,27 @@ func TestExecutionPipes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var given bytes.Buffer
-			cmd := Command{Args: []string{"sh", "-c", tc.script}}
+			cmd := Command{Args: []string{"sh", "-c", tc.script}, Stdin: Pipe, Stdout: Pipe, Stderr: Pipe}
 			if tc.giveStdout {
-				cmd.Stdout = &given
+				cmd.Stdout = OutputTo(&given)
 			}
 			ex := NewLocal().Exec(context.Background(), cmd)
-			if (ex.Stdout == nil) != tc.giveStdout {
-				t.Fatalf("Stdout pipe = %v, want one only for a nil stream", ex.Stdout)
+			if (ex.Stdout() == nil) != tc.giveStdout {
+				t.Fatalf("Stdout pipe = %v, want one only for a Pipe", ex.Stdout())
 			}
-			if _, err := io.WriteString(ex.Stdin, tc.input); err != nil {
+			if _, err := io.WriteString(ex.Stdin(), tc.input); err != nil {
 				t.Fatalf("write stdin: %v", err)
 			}
-			if err := ex.Stdin.Close(); err != nil {
+			if err := ex.Stdin().Close(); err != nil {
 				t.Fatalf("close stdin: %v", err)
 			}
 			var stdout, stderr []byte
 			readStdout := func() {
-				if ex.Stdout != nil {
-					stdout, _ = io.ReadAll(ex.Stdout)
+				if ex.Stdout() != nil {
+					stdout, _ = io.ReadAll(ex.Stdout())
 				}
 			}
-			readStderr := func() { stderr, _ = io.ReadAll(ex.Stderr) }
+			readStderr := func() { stderr, _ = io.ReadAll(ex.Stderr()) }
 			var wg sync.WaitGroup
 			if tc.sequential {
 				wg.Go(func() { readStdout(); readStderr() })
@@ -746,24 +748,24 @@ func TestExecutionPipes(t *testing.T) {
 	}
 }
 
-// TestExecutionThatNeverRan asserts a command that cannot start, and one no
-// Executor returned, report an error, and the pipes of one that cannot start
-// end at once.
+// TestExecutionThatNeverRan asserts a command that cannot start reports an
+// error, and its pipes end at once.
 func TestExecutionThatNeverRan(t *testing.T) {
 	cases := []struct {
 		name string
 		ex   func() Execution
 	}{
-		{"no program", func() Execution { return NewLocal().Exec(context.Background(), Command{}) }},
-		{"program not found", func() Execution {
-			return NewLocal().Exec(context.Background(), Command{Args: []string{"/nonexistent/hermod-test-program"}})
+		{"no program", func() Execution {
+			return NewLocal().Exec(context.Background(), Command{Stdout: Pipe, Stderr: Pipe})
 		}},
-		{"zero execution", func() Execution { return Execution{} }},
+		{"program not found", func() Execution {
+			return NewLocal().Exec(context.Background(), Command{Args: []string{"/nonexistent/hermod-test-program"}, Stdout: Pipe, Stderr: Pipe})
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ex := tc.ex()
-			for _, r := range []io.Reader{ex.Stdout, ex.Stderr} {
+			for _, r := range []io.Reader{ex.Stdout(), ex.Stderr()} {
 				if r == nil {
 					continue
 				}
@@ -800,14 +802,14 @@ func TestExitCode(t *testing.T) {
 	}
 }
 
-// exitError carries an exit code, as a fake Executor's result may.
+// exitError carries an exit code, as a Mock Executor's result may.
 type exitError int
 
 func (e exitError) Error() string { return "exit" }
 func (e exitError) ExitCode() int { return int(e) }
 
 // TestWrappersCarryStreams asserts every wrapper hands the command's streams
-// and interrupt through to the leaf, so a stream given at the top of a stack
+// interrupt and wait timeout through to the leaf, so a stream given at the top of a stack
 // is the one the child runs with.
 func TestWrappersCarryStreams(t *testing.T) {
 	cases := []struct {
@@ -822,36 +824,20 @@ func TestWrappersCarryStreams(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			stdin := strings.NewReader("in")
 			var stdout, stderr bytes.Buffer
-			cmd := Command{Args: []string{"claude", "auth", "status"}, Stdin: stdin, Stdout: &stdout, Stderr: &stderr, Interrupt: syscall.SIGTERM}
+			cmd := Command{
+				Args:  []string{"claude", "auth", "status"},
+				Stdin: InputFrom(strings.NewReader("in")), Stdout: OutputTo(&stdout), Stderr: OutputTo(&stderr),
+				Interrupt: syscall.SIGTERM, WaitTimeout: time.Second,
+			}
 			inner := &recExecutor{}
 			tc.stack(inner).Exec(context.Background(), cmd)
 			if inner.got.Stdin != cmd.Stdin || inner.got.Stdout != cmd.Stdout || inner.got.Stderr != cmd.Stderr {
 				t.Errorf("streams = %v, %v, %v, want %v, %v, %v",
 					inner.got.Stdin, inner.got.Stdout, inner.got.Stderr, cmd.Stdin, cmd.Stdout, cmd.Stderr)
 			}
-			if inner.got.Interrupt != cmd.Interrupt {
-				t.Errorf("Interrupt = %v, want %v", inner.got.Interrupt, cmd.Interrupt)
-			}
-		})
-	}
-}
-
-func TestNoInputIsEmpty(t *testing.T) {
-	cases := []struct {
-		name string
-		buf  int
-		want error
-	}{
-		{"empty read", 0, io.EOF},
-		{"buffered read", 64, io.EOF},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			n, err := NoInput.Read(make([]byte, tc.buf))
-			if n != 0 || err != tc.want {
-				t.Errorf("Read() = %d, %v, want 0, %v", n, err, tc.want)
+			if inner.got.Interrupt != cmd.Interrupt || inner.got.WaitTimeout != cmd.WaitTimeout {
+				t.Errorf("Interrupt, WaitTimeout = %v, %v, want %v, %v", inner.got.Interrupt, inner.got.WaitTimeout, cmd.Interrupt, cmd.WaitTimeout)
 			}
 		})
 	}
@@ -879,7 +865,7 @@ func TestInterrupt(t *testing.T) {
 				<-out.ready
 				cancel()
 			}()
-			err := NewLocal().Exec(ctx, Command{Args: []string{"sh", "-c", tc.script}, Stdin: NoInput, Stdout: out, Stderr: io.Discard, Interrupt: tc.interrupt}).Wait()
+			err := NewLocal().Exec(ctx, Command{Args: []string{"sh", "-c", tc.script}, Stdout: OutputTo(out), Interrupt: tc.interrupt}).Wait()
 			code, ok := ExitCode(err)
 			if !ok || code != tc.wantCode {
 				t.Errorf("exit = %v (%d), want code %d", err, code, tc.wantCode)
@@ -937,18 +923,19 @@ func TestReturnsDespiteALeftChild(t *testing.T) {
 				ctx, cancel = context.WithTimeout(ctx, tc.timeout)
 				defer cancel()
 			}
-			cmd := Command{Args: tc.args, Stdin: NoInput}
+			cmd := Command{Args: tc.args}
 			start := time.Now()
 			var err error
 			if tc.piped {
+				cmd.Stdout, cmd.Stderr = Pipe, Pipe
 				ex := NewLocal().Exec(ctx, cmd)
 				var wg sync.WaitGroup
-				wg.Go(func() { _, _ = io.Copy(io.Discard, ex.Stdout) })
-				wg.Go(func() { _, _ = io.Copy(io.Discard, ex.Stderr) })
+				wg.Go(func() { _, _ = io.Copy(io.Discard, ex.Stdout()) })
+				wg.Go(func() { _, _ = io.Copy(io.Discard, ex.Stderr()) })
 				wg.Wait()
 				err = ex.Wait()
 			} else {
-				_, err = Run(ctx, NewLocal(), cmd)
+				_, err = RunText(ctx, NewLocal(), cmd)
 			}
 			if took := time.Since(start); took > tc.within {
 				t.Errorf("returned after %v, want within %v", took, tc.within)
@@ -993,18 +980,18 @@ func TestCancelledWithUnreadPipes(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 			defer cancel()
 			start := time.Now()
-			ex := NewLocal().Exec(ctx, Command{Args: []string{"sh", "-c", tc.script}, Stdin: NoInput})
+			ex := NewLocal().Exec(ctx, Command{Args: []string{"sh", "-c", tc.script}, Stdout: Pipe, Stderr: Pipe})
 			var wg sync.WaitGroup
 			wg.Go(func() {
 				if tc.readStdout {
-					_, _ = io.Copy(io.Discard, ex.Stdout)
+					_, _ = io.Copy(io.Discard, ex.Stdout())
 				}
 				_ = ex.Wait()
 			})
 			if !waitWithin(&wg, tc.within) {
 				t.Fatalf("Wait did not return within %v", tc.within)
 			}
-			wg.Go(func() { _, _ = io.Copy(io.Discard, ex.Stderr) })
+			wg.Go(func() { _, _ = io.Copy(io.Discard, ex.Stderr()) })
 			if !waitWithin(&wg, tc.within-time.Since(start)) {
 				t.Errorf("the unread pipe did not end within %v", tc.within)
 			}

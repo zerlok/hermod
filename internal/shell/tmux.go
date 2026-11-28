@@ -28,28 +28,36 @@ type SessionOption struct {
 	Value string
 }
 
+func (s SessionOption) apply(t *tmux) { t.options = append(t.options, s) }
+
 // TmuxOption configures a tmux wrapper at construction.
-type TmuxOption func(*tmux)
+type TmuxOption interface {
+	apply(*tmux)
+}
+
+type tmuxOptionFunc func(*tmux)
+
+func (fn tmuxOptionFunc) apply(t *tmux) { fn(t) }
 
 // Detached creates the session without attaching to it (`new-session -d`), for
 // a session started by one connection and joined by another. A session that
 // already exists is left as it is, its command not run again.
 func Detached() TmuxOption {
-	return func(t *tmux) { t.detached = true }
+	return tmuxOptionFunc(func(t *tmux) { t.detached = true })
 }
 
 // WithSessionOptions sets options on the session. Each is set only where it is
 // not set yet (`set-option -qo`), so the session keeps the values it was created
 // with when a later attach joins it.
 func WithSessionOptions(opts ...SessionOption) TmuxOption {
-	return func(t *tmux) { t.options = append(t.options, opts...) }
+	return tmuxOptionFunc(func(t *tmux) { t.options = append(t.options, opts...) })
 }
 
 // NewTmux wraps inner so its command runs in the named tmux session.
 func NewTmux(inner Executor, session string, opts ...TmuxOption) Executor {
 	t := tmux{inner: inner, session: NewTmuxSession(session)}
-	for _, o := range opts {
-		o(&t)
+	for _, opt := range opts {
+		opt.apply(&t)
 	}
 	return t
 }
@@ -59,7 +67,7 @@ func NewTmux(inner Executor, session string, opts ...TmuxOption) Executor {
 func (t tmux) Exec(ctx context.Context, cmd Command) Execution {
 	args, err := t.newSession(cmd)
 	if err != nil {
-		return Finished(cmd, err)
+		return NewExecError(cmd, err)
 	}
 	return t.inner.Exec(ctx, cmd.rewrapped(args))
 }
@@ -128,7 +136,7 @@ func commandWords(args []string) []string {
 	case 0:
 		return nil
 	case 1:
-		return []string{"--", tmuxWord(quote(args[0]))}
+		return []string{"--", tmuxWord(QuoteWord(args[0]))}
 	}
 	words := []string{"--"}
 	for _, a := range args {
@@ -155,7 +163,7 @@ func formatLiteral(s string) string { return strings.ReplaceAll(s, "#", "##") }
 
 // TmuxSession is a tmux session by its name, and the tmux commands that read
 // and act on it. Each is the program and its arguments, for a caller that runs
-// it or hands it to a script as one Line.
+// it or hands it to a script as one JoinArgs.
 type TmuxSession struct{ name string }
 
 // NewTmuxSession is the session of the given name.

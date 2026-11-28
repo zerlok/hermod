@@ -24,6 +24,6 @@ func (l login) Exec(ctx context.Context, cmd Command) Execution {
 		return l.inner.Exec(ctx, cmd)
 	}
 	wrapped := cmd
-	wrapped.Args = []string{"sh", "-c", `exec "$SHELL" -lc "$1"`, "sh", join(cmd.Args)}
+	wrapped.Args = []string{"sh", "-c", `exec "$SHELL" -lc "$1"`, "sh", JoinArgs(cmd.Args)}
 	return l.inner.Exec(ctx, wrapped)
 }

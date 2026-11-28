@@ -61,8 +61,8 @@ func WithReverseForward(remotePort, localPort int) SSHOption {
 // NewSSH wraps inner so its command runs on host over ssh.
 func NewSSH(inner Executor, host string, opts ...SSHOption) Executor {
 	s := ssh{inner: inner, host: host}
-	for _, o := range opts {
-		o(&s)
+	for _, opt := range opts {
+		opt(&s)
 	}
 	return s
 }
@@ -72,10 +72,10 @@ func NewSSH(inner Executor, host string, opts ...SSHOption) Executor {
 // the local ssh process.
 func (s ssh) Exec(ctx context.Context, cmd Command) Execution {
 	if err := refuseSecrets("ssh", cmd); err != nil {
-		return Finished(cmd, err)
+		return NewExecError(cmd, err)
 	}
 	if err := refuseBadKeys("ssh", cmd); err != nil {
-		return Finished(cmd, err)
+		return NewExecError(cmd, err)
 	}
 	args := []string{"ssh"}
 	if s.tty {
@@ -88,6 +88,6 @@ func (s ssh) Exec(ctx context.Context, cmd Command) Execution {
 		args = append(args, "-o", "ExitOnForwardFailure=yes")
 	}
 	args = append(args, s.reverse...)
-	args = append(args, s.host, format(cmd))
+	args = append(args, s.host, cmd.Inline())
 	return s.inner.Exec(ctx, cmd.rewrapped(args))
 }

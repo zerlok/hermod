@@ -11,9 +11,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"sync"
+	"strings"
+	"time"
 
 	"github.com/zerlok/hermod/internal/env"
 )
@@ -24,25 +24,170 @@ type Command struct {
 	Dir  string   // working directory; "" is the current one
 	Env  env.Vars // variables added to the process environment
 
-	// A stream left nil is offered on the Execution instead: a pipe the
-	// caller writes the input to and closes, or reads the output from to its
-	// end, since the process blocks until its output is read.
-	Stdin  io.Reader
-	Stdout io.Writer
-	Stderr io.Writer
+	// The streams, each nil for the null device. A wrapper hands them to the
+	// leaf as they are, and only the leaf opens them.
+	Stdin  Input
+	Stdout Output
+	Stderr Output
 
 	// Interrupt, when set, is sent to the process once the context is done, in
 	// place of killing it at once, so a program that has children of its own
-	// can pass the signal on to them; one still running interruptGrace later
-	// is killed. Nil kills it at once.
+	// can pass the signal on to them.
 	Interrupt os.Signal
+
+	// WaitTimeout bounds how long the process is waited on once it exited or
+	// its context is done: one sent its Interrupt is then killed, and a child
+	// it left behind that holds its output open is no longer waited for. Zero
+	// is the default for the command: interruptGrace with an Interrupt, else
+	// waitDelay.
+	WaitTimeout time.Duration
+}
+
+// The default WaitTimeouts. waitDelay is short, as nothing the command wrote
+// is lost by it: a child left behind (an ssh control master, a shell's
+// background job) holds the output open after the command exited.
+// interruptGrace is the time a program has to act on its Interrupt.
+const (
+	waitDelay      = 500 * time.Millisecond
+	interruptGrace = 2 * time.Second
+)
+
+func (cmd Command) waitTimeout() time.Duration {
+	switch {
+	case cmd.WaitTimeout > 0:
+		return cmd.WaitTimeout
+	case cmd.Interrupt != nil:
+		return interruptGrace
+	default:
+		return waitDelay
+	}
+}
+
+// Inline renders a Command as one shell line, its directory and variables
+// included so the line runs on its own. Every value is revealed: it is for a
+// wrapper that has refused secret variables, since the line is readable in the
+// process list. The caller has refused a key that is not a shell name, since a
+// key is written unquoted.
+func (cmd Command) Inline() string {
+	return cmd.inline(func(v env.Value) string { return QuoteWord(v.Reveal()) })
+}
+
+// plan is the Command's line as a dry run prints it: a secret prints as its
+// mask, so a plan shows that a credential is passed and never the credential.
+func (cmd Command) plan() string {
+	return cmd.inline(func(v env.Value) string { return QuoteWord(v.String()) })
+}
+
+func (cmd Command) inline(render func(env.Value) string) string {
+	words := cmd.Env.Entries(render)
+	if len(cmd.Args) > 0 {
+		words = append(words, JoinArgs(cmd.Args))
+	}
+	run := strings.Join(words, " ")
+	if cmd.Dir == "" {
+		return run
+	}
+	cd := "cd " + QuoteWord(cmd.Dir)
+	// "&&" needs a command after it: a line ending in it is a syntax error.
+	if run == "" {
+		return cd
+	}
+	return cd + " && " + run
 }
 
 // rewrapped is cmd with a wrapper's arguments in place of its own. Dir and Env
-// are dropped, since the wrapper folded them into the arguments; the streams
-// and the interrupt carry through to the leaf that runs it.
+// are dropped, since the wrapper folded them into the arguments; the streams,
+// the interrupt and the wait timeout carry through to the leaf that runs it.
 func (cmd Command) rewrapped(args []string) Command {
-	return Command{Args: args, Stdin: cmd.Stdin, Stdout: cmd.Stdout, Stderr: cmd.Stderr, Interrupt: cmd.Interrupt}
+	return Command{
+		Args:        args,
+		Stdin:       cmd.Stdin,
+		Stdout:      cmd.Stdout,
+		Stderr:      cmd.Stderr,
+		Interrupt:   cmd.Interrupt,
+		WaitTimeout: cmd.WaitTimeout,
+	}
+}
+
+// apply makes a Command an option: the command built so far is replaced by it.
+func (cmd Command) apply(command *Command) { *command = cmd }
+
+// CommandOption builds a Command.
+type CommandOption interface {
+	apply(*Command)
+}
+
+type commandOptionFunc func(*Command)
+
+func (fn commandOptionFunc) apply(cmd *Command) { fn(cmd) }
+
+// NewCommand is the Command its options build, in order.
+func NewCommand(opts ...CommandOption) Command {
+	cmd := Command{}
+	for _, opt := range opts {
+		opt.apply(&cmd)
+	}
+	return cmd
+}
+
+func WithArgs(args ...string) CommandOption {
+	return commandOptionFunc(func(cmd *Command) { cmd.Args = args })
+}
+
+func WithArgsMore(more ...string) CommandOption {
+	return commandOptionFunc(func(cmd *Command) { cmd.Args = append(cmd.Args, more...) })
+}
+
+func WithDir(dir string) CommandOption {
+	return commandOptionFunc(func(cmd *Command) { cmd.Dir = dir })
+}
+
+func WithEnv(env env.Vars) CommandOption {
+	return commandOptionFunc(func(cmd *Command) { cmd.Env = env })
+}
+
+func WithStdin(in Input) CommandOption {
+	return commandOptionFunc(func(cmd *Command) { cmd.Stdin = in })
+}
+
+func WithStdinPipe() CommandOption { return WithStdin(Pipe) }
+
+// WithStdinStrings gives the lines as the whole input, each ended.
+func WithStdinStrings(lines ...string) CommandOption {
+	var b strings.Builder
+	for _, l := range lines {
+		b.WriteString(l)
+		b.WriteByte('\n')
+	}
+	return WithStdin(InputFrom(strings.NewReader(b.String())))
+}
+
+func WithStdinLines(ch <-chan string) CommandOption { return WithStdin(InputLines(ch, Strings)) }
+
+func WithStdout(out Output) CommandOption {
+	return commandOptionFunc(func(cmd *Command) { cmd.Stdout = out })
+}
+
+func WithStdoutPipe() CommandOption { return WithStdout(Pipe) }
+
+func WithStdoutLines(ch chan<- string) CommandOption { return WithStdout(OutputLines(ch, Strings)) }
+
+func WithStderr(out Output) CommandOption {
+	return commandOptionFunc(func(cmd *Command) { cmd.Stderr = out })
+}
+
+func WithStderrPipe() CommandOption { return WithStderr(Pipe) }
+
+func WithStderrLines(ch chan<- string) CommandOption { return WithStderr(OutputLines(ch, Strings)) }
+
+func WithStderrToStdout() CommandOption { return WithStderr(ToStdout) }
+
+func WithInterrupt(sig os.Signal) CommandOption {
+	return commandOptionFunc(func(cmd *Command) { cmd.Interrupt = sig })
+}
+
+func WithWaitTimeout(timeout time.Duration) CommandOption {
+	return commandOptionFunc(func(cmd *Command) { cmd.WaitTimeout = timeout })
 }
 
 // refuseSecrets is the error of a wrapper that would fold a secret variable of
@@ -89,90 +234,37 @@ func IsName(key string) bool {
 	return true
 }
 
-// Execution is a running command: the pipes of the streams its Command left
-// nil, each nil where the Command gave one, and its result.
-type Execution struct {
-	Stdin  io.WriteCloser
-	Stdout io.ReadCloser
-	Stderr io.ReadCloser
-	wait   func() error
-}
-
-// NewExecution is an execution over the given pipes whose result wait
-// returns; wait is called once however often Wait is.
-func NewExecution(stdin io.WriteCloser, stdout, stderr io.ReadCloser, wait func() error) Execution {
-	return Execution{Stdin: stdin, Stdout: stdout, Stderr: stderr, wait: sync.OnceValue(wait)}
-}
-
-// Finished is the execution of cmd that ran nothing and ended with err: its
-// pipes take no input and give no output.
-func Finished(cmd Command, err error) Execution {
-	var ex Execution
-	if cmd.Stdin == nil {
-		ex.Stdin = discard{}
-	}
-	if cmd.Stdout == nil {
-		ex.Stdout = io.NopCloser(bytes.NewReader(nil))
-	}
-	if cmd.Stderr == nil {
-		ex.Stderr = io.NopCloser(bytes.NewReader(nil))
-	}
-	ex.wait = func() error { return err }
-	return ex
-}
-
-// errNeverStarted is the result of an Execution no Executor returned.
-var errNeverStarted = errors.New("shell: the execution was never started")
-
-// Wait waits for the command to end and returns its result: nil when it
-// succeeded, else an error that ExitCode reads when the process ran.
-func (e Execution) Wait() error {
-	if e.wait == nil {
-		return errNeverStarted
-	}
-	return e.wait()
-}
-
 // Executor executes a command on a workstation.
 type Executor interface {
 	Exec(ctx context.Context, cmd Command) Execution
 }
 
-// Output is what a command wrote, as Run collects it.
-type Output struct {
+// Run executes cmd to its end.
+func Run(ctx context.Context, ex Executor, cmd Command) error {
+	return ex.Exec(ctx, cmd).Wait()
+}
+
+// RunCommand executes the command its options build to its end.
+func RunCommand(ctx context.Context, ex Executor, opts ...CommandOption) error {
+	return Run(ctx, ex, NewCommand(opts...))
+}
+
+// Text is what a command wrote, as RunText collects it.
+type Text struct {
 	Stdout string
 	Stderr string
 }
 
-// Run executes cmd to its end and collects what it wrote to the streams the
-// Command left nil. A nil Stdin is empty: a command that reads a state must
-// not consume input meant for something else.
-func Run(ctx context.Context, ex Executor, cmd Command) (Output, error) {
+// RunText executes cmd to its end and collects what it wrote to the outputs
+// it left nil.
+func RunText(ctx context.Context, ex Executor, cmd Command) (Text, error) {
 	var stdout, stderr bytes.Buffer
-	if cmd.Stdin == nil {
-		cmd.Stdin = NoInput
-	}
 	if cmd.Stdout == nil {
-		cmd.Stdout = &stdout
+		cmd.Stdout = OutputTo(&stdout)
 	}
 	if cmd.Stderr == nil {
-		cmd.Stderr = &stderr
+		cmd.Stderr = OutputTo(&stderr)
 	}
-	err := ex.Exec(ctx, cmd).Wait()
-	return Output{Stdout: stdout.String(), Stderr: stderr.String()}, err
+	err := Run(ctx, ex, cmd)
+	return Text{Stdout: stdout.String(), Stderr: stderr.String()}, err
 }
-
-// NoInput is an empty stdin. A setup command gets it so that it cannot consume
-// input meant for the program Hermod runs in its caller's place: ssh forwards
-// its stdin to the remote by default.
-var NoInput io.Reader = noInput{}
-
-type noInput struct{}
-
-func (noInput) Read([]byte) (int, error) { return 0, io.EOF }
-
-// discard is the stdin of a command that runs nothing.
-type discard struct{}
-
-func (discard) Write(p []byte) (int, error) { return len(p), nil }
-func (discard) Close() error                { return nil }
