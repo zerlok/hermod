@@ -9,6 +9,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/zerlok/hermod/internal/serder"
 )
 
 // Input is how a command's stdin is given: InputFrom a reader, a Pipe its caller
@@ -17,6 +19,10 @@ type Input interface {
 	openInput(ctx context.Context, s *Stdio) error
 }
 
+type InputFunc func(context.Context, *Stdio) error
+
+func (fn InputFunc) openInput(ctx context.Context, s *Stdio) error { return fn(ctx, s) }
+
 // Output is how a command's stdout or stderr is given: OutputTo a writer, a Pipe its
 // caller reads, OutputLines to a channel, or ToStdout for stderr. A nil Output
 // is the null device.
@@ -24,29 +30,28 @@ type Output interface {
 	openOutput(ctx context.Context, s *Stdio) (proc io.Writer, caller io.ReadCloser, err error)
 }
 
-// InputFrom gives r to the process as its stdin. An *os.File reaches the process
-// as it is, so a terminal stays a terminal.
-func InputFrom(r io.Reader) Input { return from{r} }
+type OutputFunc func(context.Context, *Stdio) (proc io.Writer, caller io.ReadCloser, err error)
 
-type from struct{ r io.Reader }
-
-func (f from) openInput(_ context.Context, s *Stdio) error {
-	s.Stdin = f.r
-	return nil
-}
-
-// OutputTo gives w to the process as its output. An *os.File reaches the process as
-// it is, so a terminal stays a terminal.
-func OutputTo(w io.Writer) Output { return to{w} }
-
-type to struct{ w io.Writer }
-
-func (t to) openOutput(context.Context, *Stdio) (io.Writer, io.ReadCloser, error) {
-	return t.w, nil, nil
+func (fn OutputFunc) openOutput(ctx context.Context, s *Stdio) (proc io.Writer, caller io.ReadCloser, err error) {
+	return fn(ctx, s)
 }
 
 // Tee gives the process an output that each of ws receives in full.
-func Tee(ws ...io.Writer) Output { return OutputTo(io.MultiWriter(ws...)) }
+func Tee(ws ...io.Writer) Output {
+	var w io.Writer
+	switch len(ws) {
+	case 0:
+		return nil
+	case 1:
+		w = ws[0]
+	default:
+		w = io.MultiWriter(ws...)
+	}
+	return OutputFunc(func(ctx context.Context, stdio *Stdio) (proc io.Writer, caller io.ReadCloser, err error) {
+		proc = w
+		return
+	})
+}
 
 // Pipe offers the stream on the Execution: the caller writes the input and
 // closes it, or reads the output to its end, since the process blocks while
@@ -62,15 +67,16 @@ func (pipe) openInput(_ context.Context, s *Stdio) error {
 	if err != nil {
 		return fmt.Errorf("shell: stdin pipe: %w", err)
 	}
+	// The caller closes its end: a write after the process ended fails with
+	// a broken pipe, as it does to any process that stopped reading.
 	s.Stdin, s.in = r, w
 	s.inherited = append(s.inherited, r)
-	s.ends = append(s.ends, func() error { return ignoreClosed(w.Close()) })
 	return nil
 }
 
 // openOutput pumps the process's pipe into the caller's: the caller may read
 // it after the process ended, and it ends once every writer closed it.
-func (pipe) openOutput(_ context.Context, s *Stdio) (io.Writer, io.ReadCloser, error) {
+func (pipe) openOutput(ctx context.Context, s *Stdio) (io.Writer, io.ReadCloser, error) {
 	r, w := io.Pipe()
 	p, err := newPumped(w, func(err error) { _ = w.CloseWithError(err) })
 	if err != nil {
@@ -80,7 +86,7 @@ func (pipe) openOutput(_ context.Context, s *Stdio) (io.Writer, io.ReadCloser, e
 	s.ends = append(s.ends, func() error {
 		// The caller drains its pipe when it chooses, so the run does not wait
 		// for it.
-		p.cutAfter(s.ctx, s.delay, func(err error) { _ = w.CloseWithError(err) })
+		p.cutAfter(ctx, s.delay, func(err error) { _ = w.CloseWithError(err) })
 		return nil
 	})
 	return p.child, r, nil
@@ -92,55 +98,35 @@ var ToStdout toStdout
 
 type toStdout struct{}
 
-func (toStdout) openOutput(context.Context, *Stdio) (io.Writer, io.ReadCloser, error) {
-	return nil, nil, errors.New("shell: stdout cannot go to stdout")
+func (toStdout) openOutput(_ context.Context, s *Stdio) (io.Writer, io.ReadCloser, error) {
+	return s.Stdout, nil, nil
 }
-
-// Codec turns a value into one line and back. A line holds no line end.
-type Codec[T any] interface {
-	Encode(v T) ([]byte, error)
-	Decode(line []byte) (T, error)
-}
-
-// Strings is the Codec of text lines.
-var Strings Codec[string] = stringCodec{}
-
-type stringCodec struct{}
-
-func (stringCodec) Encode(v string) ([]byte, error)    { return []byte(v), nil }
-func (stringCodec) Decode(line []byte) (string, error) { return string(line), nil }
-
-// Bytes is the Codec of raw lines. A decoded line is a copy the receiver owns.
-var Bytes Codec[[]byte] = bytesCodec{}
-
-type bytesCodec struct{}
-
-func (bytesCodec) Encode(v []byte) ([]byte, error)    { return v, nil }
-func (bytesCodec) Decode(line []byte) ([]byte, error) { return bytes.Clone(line), nil }
 
 var errLineEnd = errors.New("shell: a line holds a line end")
+
+// EncodeInput gives the process v, encoded by e, as its whole input. It is
+// encoded as the streams open, so a value that fails to encode fails the run
+// before the process starts.
+func EncodeInput[T any](e serder.Encoder[T], v T) Input {
+	return InputFunc(func(_ context.Context, s *Stdio) error {
+		b, err := e.Encode(v)
+		if err != nil {
+			return fmt.Errorf("shell: can't encode input: %w", err)
+		}
+		s.Stdin = bytes.NewReader(b)
+		return nil
+	})
+}
 
 // InputLines gives the process each value received on ch as one line, until
 // the caller closes ch: the process then reads the end of its input. Values
 // sent after the process ended are received and dropped, so a sender never
 // blocks on a process that is gone.
-func InputLines[T any](ch <-chan T, c Codec[T]) Input { return inputLines[T]{ch, c} }
-
-// InputSlice gives the process vs as its whole input, one line each. The
-// values are queued at once, so an Input never opened leaves nothing behind;
-// like any channel input it is read by one run.
-func InputSlice[T any](c Codec[T], vs ...T) Input {
-	ch := make(chan T, len(vs))
-	for _, v := range vs {
-		ch <- v
-	}
-	close(ch)
-	return InputLines(ch, c)
-}
+func InputLines[T any](ch <-chan T, e serder.Encoder[T]) Input { return inputLines[T]{ch, e} }
 
 type inputLines[T any] struct {
-	ch    <-chan T
-	codec Codec[T]
+	ch  <-chan T
+	enc serder.Encoder[T]
 }
 
 func (l inputLines[T]) openInput(ctx context.Context, s *Stdio) error {
@@ -188,7 +174,7 @@ func (l inputLines[T]) pump(ctx context.Context, w *os.File) error {
 			if !writing {
 				continue
 			}
-			line, err := l.codec.Encode(v)
+			line, err := l.enc.Encode(v)
 			if err == nil && bytes.IndexByte(line, '\n') >= 0 {
 				err = errLineEnd
 			}
@@ -206,61 +192,51 @@ func (l inputLines[T]) pump(ctx context.Context, w *os.File) error {
 	}
 }
 
+func DecodeOutput[T any](d serder.Decoder[T], v *T) Output {
+	return OutputFunc(func(_ context.Context, s *Stdio) (io.Writer, io.ReadCloser, error) {
+		var buf bytes.Buffer
+		s.ends = append(s.ends, func() error {
+			got, err := d.Decode(buf.Bytes())
+			if err != nil {
+				return fmt.Errorf("shell: can't decode output: %w", err)
+			}
+			*v = got
+			return nil
+		})
+		return &buf, nil, nil
+	})
+}
+
 // OutputLines sends each line the process writes on ch as one value, and
 // closes ch once the output ended; a last line without its line end is sent
 // too. The run waits for its lines: the caller receives until ch closes.
-func OutputLines[T any](ch chan<- T, c Codec[T]) Output { return outputLines[T]{ch, c} }
-
-func OutputSlice[T any](c Codec[T], vs []T) Output {
-	ch := make(chan T)
-	go func() {
-		defer func() {
-			for range ch {
-			}
-		}()
-		for i := range vs {
-			select {
-			case v, ok := <-ch:
-				if !ok {
-					return
-				}
-				vs[i] = v
-			}
+func OutputLines[T any](d serder.Decoder[T], ch chan<- T) Output {
+	return OutputFunc(func(ctx context.Context, s *Stdio) (io.Writer, io.ReadCloser, error) {
+		w := &lineWriter[T]{ctx: ctx, ch: ch, dec: d}
+		var failed error
+		p, err := newPumped(w, func(err error) { failed = errors.Join(err, w.finish()) })
+		if err != nil {
+			return nil, nil, fmt.Errorf("shell: output pipe: %w", err)
 		}
-	}()
-	return OutputLines(ch, c)
-}
-
-type outputLines[T any] struct {
-	ch    chan<- T
-	codec Codec[T]
-}
-
-func (l outputLines[T]) openOutput(ctx context.Context, s *Stdio) (io.Writer, io.ReadCloser, error) {
-	w := &lineWriter[T]{ctx: ctx, ch: l.ch, codec: l.codec}
-	var failed error
-	p, err := newPumped(w, func(err error) { failed = errors.Join(err, w.finish()) })
-	if err != nil {
-		return nil, nil, fmt.Errorf("shell: output pipe: %w", err)
-	}
-	s.inherited = append(s.inherited, p.child)
-	s.ends = append(s.ends, func() error {
-		// The run waits for its lines, so a line that fails to decode is its
-		// error; a receiver that stops reading is given up on with ctx.
-		p.cutAfter(s.ctx, s.delay, func(error) {})
-		<-p.done
-		return failed
+		s.inherited = append(s.inherited, p.child)
+		s.ends = append(s.ends, func() error {
+			// The run waits for its lines, so a line that fails to decode is its
+			// error; a receiver that stops reading is given up on with ctx.
+			p.cutAfter(ctx, s.delay, func(error) {})
+			<-p.done
+			return failed
+		})
+		return p.child, nil, nil
 	})
-	return p.child, nil, nil
 }
 
 // lineWriter turns what a pump copies into values sent on a channel. Only the
 // pump calls it.
 type lineWriter[T any] struct {
-	ctx   context.Context
-	ch    chan<- T
-	codec Codec[T]
-	buf   []byte
+	ctx context.Context
+	ch  chan<- T
+	dec serder.Decoder[T]
+	buf []byte
 }
 
 func (w *lineWriter[T]) Write(p []byte) (int, error) {
@@ -281,7 +257,7 @@ func (w *lineWriter[T]) Write(p []byte) (int, error) {
 }
 
 func (w *lineWriter[T]) send(line []byte) error {
-	v, err := w.codec.Decode(line)
+	v, err := w.dec.Decode(line)
 	if err != nil {
 		return err
 	}
@@ -336,7 +312,6 @@ type Stdio struct {
 	out io.ReadCloser
 	err io.ReadCloser
 
-	ctx       context.Context
 	delay     time.Duration  // how long a child left behind is waited for
 	inherited []io.Closer    // process-side files, for the parent to close once the child holds them
 	ends      []func() error // what ends each stream after the run
@@ -347,7 +322,7 @@ type Stdio struct {
 
 // OpenStdio opens cmd's streams. ctx bounds what a channel stream waits for.
 func OpenStdio(ctx context.Context, cmd Command) (*Stdio, error) {
-	s := &Stdio{ctx: ctx, delay: cmd.waitTimeout()}
+	s := &Stdio{delay: cmd.waitTimeout()}
 	err := s.open(ctx, cmd)
 	if err != nil {
 		return nil, errors.Join(err, s.Close())
@@ -356,21 +331,19 @@ func OpenStdio(ctx context.Context, cmd Command) (*Stdio, error) {
 }
 
 func (s *Stdio) open(ctx context.Context, cmd Command) error {
+	var err error
 	if cmd.Stdin != nil {
-		if err := cmd.Stdin.openInput(ctx, s); err != nil {
+		if err = cmd.Stdin.openInput(ctx, s); err != nil {
 			return err
 		}
 	}
-	var err error
 	if s.Stdout, s.out, err = s.openOutput(ctx, cmd.Stdout); err != nil {
 		return err
 	}
-	if cmd.Stderr == ToStdout {
-		s.Stderr = s.Stdout
-		return nil
+	if s.Stderr, s.err, err = s.openOutput(ctx, cmd.Stderr); err != nil {
+		return err
 	}
-	s.Stderr, s.err, err = s.openOutput(ctx, cmd.Stderr)
-	return err
+	return nil
 }
 
 func (s *Stdio) openOutput(ctx context.Context, o Output) (io.Writer, io.ReadCloser, error) {
@@ -380,9 +353,9 @@ func (s *Stdio) openOutput(ctx context.Context, o Output) (io.Writer, io.ReadClo
 	return o.openOutput(ctx, s)
 }
 
-// Started closes this process's copies of the files the child now holds, so
+// notifyStarted closes this process's copies of the files the child now holds, so
 // the child's exit is what ends them.
-func (s *Stdio) Started() {
+func (s *Stdio) notifyStarted() {
 	for _, f := range s.inherited {
 		_ = f.Close()
 	}

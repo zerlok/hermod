@@ -71,7 +71,7 @@ func WithResults(results ...Result) Option {
 	return WithEffect(func(ctx context.Context, ec *ExecCtx) error {
 		r, ok := table[shell.JoinArgs(ec.Cmd.Args)]
 		if !ok {
-			return fmt.Errorf("shelltest: no result for %q", ec.Cmd.Args)
+			return fmt.Errorf("shelltest: no result for %d, %q", ec.Id, ec.Cmd.Args)
 		}
 		return Plan{
 			StepFunc(func(_ context.Context, ec *ExecCtx) error {
@@ -304,8 +304,11 @@ func (s Snapshot) SelectDone() Snapshot {
 	return slices.DeleteFunc(slices.Clone(s), func(es ExecState) bool { return !es.IsDone })
 }
 
-// Commands are the commands, in order.
+// Commands are the commands, in order; nil for none.
 func (s Snapshot) Commands() []shell.Command {
+	if len(s) == 0 {
+		return nil
+	}
 	cmds := make([]shell.Command, len(s))
 	for i, es := range s {
 		cmds[i] = es.Cmd
@@ -313,8 +316,11 @@ func (s Snapshot) Commands() []shell.Command {
 	return cmds
 }
 
-// Args are the arguments of each command, in order.
+// Args are the arguments of each command, in order; nil for none.
 func (s Snapshot) Args() [][]string {
+	if len(s) == 0 {
+		return nil
+	}
 	args := make([][]string, len(s))
 	for i, es := range s {
 		args[i] = slices.Clone(es.Cmd.Args)

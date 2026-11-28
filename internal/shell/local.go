@@ -40,7 +40,7 @@ func (local) Exec(ctx context.Context, cmd Command) Execution {
 	if err := c.Start(); err != nil {
 		return finished(stdio, err)
 	}
-	stdio.Started()
+	stdio.notifyStarted()
 	return NewExec(stdio, func() error { return exited(c.Wait()) })
 }
 

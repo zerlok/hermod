@@ -11,11 +11,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/serder"
 )
 
 // Command is one command to execute, built once.
@@ -43,6 +45,43 @@ type Command struct {
 	WaitTimeout time.Duration
 }
 
+func (cmd Command) String() string { return cmd.plan() }
+
+// Inline renders a Command as one shell line, its directory and variables
+// included so the line runs on its own. Every value is revealed: it is for a
+// wrapper that has refused secret variables, since the line is readable in the
+// process list. The caller has refused a key that is not a shell name, since a
+// key is written unquoted.
+func (cmd Command) Inline() string {
+	return cmd.render(func(v env.Value) string { return QuoteWord(v.Reveal()) })
+}
+
+// plan is the Command's line as a dry run prints it: a secret prints as its
+// mask, so a plan shows that a credential is passed and never the credential.
+func (cmd Command) plan() string {
+	return cmd.render(func(v env.Value) string { return QuoteWord(v.String()) })
+}
+
+func (cmd Command) render(render func(env.Value) string) string {
+	words := cmd.Env.Entries(render)
+	if len(cmd.Args) > 0 {
+		words = append(words, JoinArgs(cmd.Args))
+	}
+	run := strings.Join(words, " ")
+	if cmd.Dir == "" {
+		return run
+	}
+	cd := "cd " + QuoteWord(cmd.Dir)
+	// "&&" needs a command after it: a line ending in it is a syntax error.
+	if run == "" {
+		return cd
+	}
+	return cd + " && " + run
+}
+
+// apply makes a Command an option: the command built so far is replaced by it.
+func (cmd Command) apply(command *Command) { *command = cmd }
+
 // The default WaitTimeouts. waitDelay is short, as nothing the command wrote
 // is lost by it: a child left behind (an ssh control master, a shell's
 // background job) holds the output open after the command exited.
@@ -63,55 +102,6 @@ func (cmd Command) waitTimeout() time.Duration {
 	}
 }
 
-// Inline renders a Command as one shell line, its directory and variables
-// included so the line runs on its own. Every value is revealed: it is for a
-// wrapper that has refused secret variables, since the line is readable in the
-// process list. The caller has refused a key that is not a shell name, since a
-// key is written unquoted.
-func (cmd Command) Inline() string {
-	return cmd.inline(func(v env.Value) string { return QuoteWord(v.Reveal()) })
-}
-
-// plan is the Command's line as a dry run prints it: a secret prints as its
-// mask, so a plan shows that a credential is passed and never the credential.
-func (cmd Command) plan() string {
-	return cmd.inline(func(v env.Value) string { return QuoteWord(v.String()) })
-}
-
-func (cmd Command) inline(render func(env.Value) string) string {
-	words := cmd.Env.Entries(render)
-	if len(cmd.Args) > 0 {
-		words = append(words, JoinArgs(cmd.Args))
-	}
-	run := strings.Join(words, " ")
-	if cmd.Dir == "" {
-		return run
-	}
-	cd := "cd " + QuoteWord(cmd.Dir)
-	// "&&" needs a command after it: a line ending in it is a syntax error.
-	if run == "" {
-		return cd
-	}
-	return cd + " && " + run
-}
-
-// rewrapped is cmd with a wrapper's arguments in place of its own. Dir and Env
-// are dropped, since the wrapper folded them into the arguments; the streams,
-// the interrupt and the wait timeout carry through to the leaf that runs it.
-func (cmd Command) rewrapped(args []string) Command {
-	return Command{
-		Args:        args,
-		Stdin:       cmd.Stdin,
-		Stdout:      cmd.Stdout,
-		Stderr:      cmd.Stderr,
-		Interrupt:   cmd.Interrupt,
-		WaitTimeout: cmd.WaitTimeout,
-	}
-}
-
-// apply makes a Command an option: the command built so far is replaced by it.
-func (cmd Command) apply(command *Command) { *command = cmd }
-
 // CommandOption builds a Command.
 type CommandOption interface {
 	apply(*Command)
@@ -130,12 +120,54 @@ func NewCommand(opts ...CommandOption) Command {
 	return cmd
 }
 
-func WithArgs(args ...string) CommandOption {
-	return commandOptionFunc(func(cmd *Command) { cmd.Args = args })
+// WithRewrapped is cmd with a wrapper's arguments in place of its own. Dir and Env
+// are dropped, since the wrapper folded them into the arguments; the streams,
+// the interrupt and the wait timeout carry through to the leaf that runs it.
+func WithRewrapped(orig Command) CommandOption {
+	return commandOptionFunc(func(cmd *Command) {
+		orig.apply(cmd)
+		cmd.Args = nil
+		cmd.Dir = ""
+		cmd.Env = env.Vars{}
+	})
 }
 
-func WithArgsMore(more ...string) CommandOption {
-	return commandOptionFunc(func(cmd *Command) { cmd.Args = append(cmd.Args, more...) })
+func WithDefaults(opts ...CommandOption) CommandOption {
+	command := NewCommand(opts...)
+	return commandOptionFunc(func(cmd *Command) {
+		if cmd.Args == nil {
+			cmd.Args = command.Args
+		}
+		if cmd.Dir == "" {
+			cmd.Dir = command.Dir
+		}
+		if cmd.Env.Len() == 0 {
+			cmd.Env = command.Env
+		}
+		if cmd.Stdin == nil {
+			cmd.Stdin = command.Stdin
+		}
+		if cmd.Stdout == nil {
+			cmd.Stdout = command.Stdout
+		}
+		if cmd.Stderr == nil {
+			cmd.Stderr = command.Stderr
+		}
+		if cmd.Interrupt == nil {
+			cmd.Interrupt = command.Interrupt
+		}
+		if cmd.WaitTimeout == 0 {
+			cmd.WaitTimeout = command.WaitTimeout
+		}
+	})
+}
+
+func WithArgs(args ...string) CommandOption {
+	return commandOptionFunc(func(cmd *Command) { cmd.Args = append(cmd.Args, args...) })
+}
+
+func WithArgsReset(args ...string) CommandOption {
+	return commandOptionFunc(func(cmd *Command) { cmd.Args = args })
 }
 
 func WithDir(dir string) CommandOption {
@@ -143,7 +175,15 @@ func WithDir(dir string) CommandOption {
 }
 
 func WithEnv(env env.Vars) CommandOption {
+	return commandOptionFunc(func(cmd *Command) { cmd.Env = cmd.Env.With(env.Pairs()...) })
+}
+
+func WithEnvReset(env env.Vars) CommandOption {
 	return commandOptionFunc(func(cmd *Command) { cmd.Env = env })
+}
+
+func WithEnvPairs(pairs ...env.Pair) CommandOption {
+	return commandOptionFunc(func(cmd *Command) { cmd.Env = cmd.Env.With(pairs...) })
 }
 
 func WithStdin(in Input) CommandOption {
@@ -152,17 +192,33 @@ func WithStdin(in Input) CommandOption {
 
 func WithStdinPipe() CommandOption { return WithStdin(Pipe) }
 
-// WithStdinStrings gives the lines as the whole input, each ended.
-func WithStdinStrings(lines ...string) CommandOption {
-	var b strings.Builder
-	for _, l := range lines {
-		b.WriteString(l)
-		b.WriteByte('\n')
-	}
-	return WithStdin(InputFrom(strings.NewReader(b.String())))
+func WithStdinReader(r io.Reader) CommandOption {
+	return WithStdin(InputFunc(func(ctx context.Context, s *Stdio) error {
+		s.Stdin = r
+		return nil
+	}))
 }
 
-func WithStdinLines(ch <-chan string) CommandOption { return WithStdin(InputLines(ch, Strings)) }
+func WithStdinBytes(lines ...[]byte) CommandOption {
+	return WithStdinSlice(serder.Bytes, lines...)
+}
+
+// WithStdinStrings gives the lines as the whole input, each ended.
+func WithStdinStrings(lines ...string) CommandOption {
+	return WithStdinSlice(serder.Strings, lines...)
+}
+
+func WithStdinSlice[T any](e serder.Encoder[T], vs ...T) CommandOption {
+	return WithStdinEncoder(serder.NewSliceEncoder(e, []byte{'\n'}), vs)
+}
+
+func WithStdinEncoder[T any](e serder.Encoder[T], v T) CommandOption {
+	return WithStdin(EncodeInput(e, v))
+}
+
+func WithStdinLines[T any](ch <-chan T, e serder.Encoder[T]) CommandOption {
+	return WithStdin(InputLines(ch, e))
+}
 
 func WithStdout(out Output) CommandOption {
 	return commandOptionFunc(func(cmd *Command) { cmd.Stdout = out })
@@ -170,7 +226,27 @@ func WithStdout(out Output) CommandOption {
 
 func WithStdoutPipe() CommandOption { return WithStdout(Pipe) }
 
-func WithStdoutLines(ch chan<- string) CommandOption { return WithStdout(OutputLines(ch, Strings)) }
+func WithStdoutWriter(ws ...io.Writer) CommandOption { return WithStdout(Tee(ws...)) }
+
+func WithStdoutBytes(vs *[][]byte) CommandOption {
+	return WithStdoutSlice(serder.Bytes, vs)
+}
+
+func WithStdoutStrings(vs *[]string) CommandOption {
+	return WithStdoutSlice(serder.Strings, vs)
+}
+
+func WithStdoutSlice[T any](d serder.Decoder[T], vs *[]T) CommandOption {
+	return WithStdoutDecode(serder.NewSliceDecoder(d, []byte{'\n'}), vs)
+}
+
+func WithStdoutDecode[T any](d serder.Decoder[T], v *T) CommandOption {
+	return WithStdout(DecodeOutput(d, v))
+}
+
+func WithStdoutLines[T any](d serder.Decoder[T], ch chan<- T) CommandOption {
+	return WithStdout(OutputLines(d, ch))
+}
 
 func WithStderr(out Output) CommandOption {
 	return commandOptionFunc(func(cmd *Command) { cmd.Stderr = out })
@@ -178,7 +254,27 @@ func WithStderr(out Output) CommandOption {
 
 func WithStderrPipe() CommandOption { return WithStderr(Pipe) }
 
-func WithStderrLines(ch chan<- string) CommandOption { return WithStderr(OutputLines(ch, Strings)) }
+func WithStderrWriter(ws ...io.Writer) CommandOption { return WithStderr(Tee(ws...)) }
+
+func WithStderrBytes(vs *[][]byte) CommandOption {
+	return WithStderrSlice(serder.Bytes, vs)
+}
+
+func WithStderrStrings(vs *[]string) CommandOption {
+	return WithStderrSlice(serder.Strings, vs)
+}
+
+func WithStderrSlice[T any](d serder.Decoder[T], vs *[]T) CommandOption {
+	return WithStderrDecode(serder.NewSliceDecoder(d, []byte{'\n'}), vs)
+}
+
+func WithStderrDecode[T any](d serder.Decoder[T], v *T) CommandOption {
+	return WithStderr(DecodeOutput(d, v))
+}
+
+func WithStderrLines[T any](d serder.Decoder[T], ch chan<- T) CommandOption {
+	return WithStderr(OutputLines(d, ch))
+}
 
 func WithStderrToStdout() CommandOption { return WithStderr(ToStdout) }
 
@@ -240,31 +336,34 @@ type Executor interface {
 }
 
 // Run executes cmd to its end.
-func Run(ctx context.Context, ex Executor, cmd Command) error {
-	return ex.Exec(ctx, cmd).Wait()
-}
-
-// RunCommand executes the command its options build to its end.
-func RunCommand(ctx context.Context, ex Executor, opts ...CommandOption) error {
-	return Run(ctx, ex, NewCommand(opts...))
+func Run(ctx context.Context, ex Executor, opts ...CommandOption) (Command, error) {
+	cmd := NewCommand(opts...)
+	return cmd, ex.Exec(ctx, cmd).Wait()
 }
 
 // Text is what a command wrote, as RunText collects it.
 type Text struct {
+	Cmd    Command
 	Stdout string
 	Stderr string
 }
 
-// RunText executes cmd to its end and collects what it wrote to the outputs
-// it left nil.
-func RunText(ctx context.Context, ex Executor, cmd Command) (Text, error) {
+// RunText executes the command to its end and collects what it wrote. The
+// command leaves its outputs nil: RunText owns them.
+func RunText(ctx context.Context, ex Executor, opts ...CommandOption) (txt Text, err error) {
+	txt.Cmd = NewCommand(opts...)
+
+	if txt.Cmd.Stdout != nil {
+		err = fmt.Errorf("shell can't run and return text with custom stdout at the same time: %v", txt.Cmd)
+		return
+	}
+	if txt.Cmd.Stderr != nil {
+		err = fmt.Errorf("shell can't run and return text with custom stderr at the same time: %v", txt.Cmd)
+		return
+	}
+
 	var stdout, stderr bytes.Buffer
-	if cmd.Stdout == nil {
-		cmd.Stdout = OutputTo(&stdout)
-	}
-	if cmd.Stderr == nil {
-		cmd.Stderr = OutputTo(&stderr)
-	}
-	err := Run(ctx, ex, cmd)
-	return Text{Stdout: stdout.String(), Stderr: stderr.String()}, err
+	txt.Cmd, err = Run(ctx, ex, txt.Cmd, WithStdoutWriter(&stdout), WithStderrWriter(&stderr))
+	txt.Stdout, txt.Stderr = stdout.String(), stderr.String()
+	return
 }

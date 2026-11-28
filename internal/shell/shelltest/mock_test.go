@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zerlok/hermod/internal/serder"
 	"github.com/zerlok/hermod/internal/shell"
 )
 
@@ -172,7 +173,7 @@ func TestLineChannels(t *testing.T) {
 				return err
 			})
 			in, out := make(chan string), make(chan string)
-			ex := m.Exec(context.Background(), shell.NewCommand(shell.WithArgs("cat"), shell.WithStdinLines(in), shell.WithStdoutLines(out)))
+			ex := m.Exec(context.Background(), shell.NewCommand(shell.WithArgs("cat"), shell.WithStdinLines(in, serder.Strings), shell.WithStdoutLines(serder.Strings, out)))
 			go func() {
 				for _, v := range tc.input {
 					in <- v

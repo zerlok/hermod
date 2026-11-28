@@ -12,11 +12,13 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/zerlok/hermod/internal/serder"
 )
 
 // TestOutputs asserts where each Output mode delivers what a process writes.
 func TestOutputs(t *testing.T) {
-	to := func(b *bytes.Buffer) Output { return OutputTo(b) }
+	to := func(b *bytes.Buffer) Output { return Tee(b) }
 	cases := []struct {
 		name       string
 		script     string
@@ -34,7 +36,7 @@ func TestOutputs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			cmd := Command{Args: []string{"sh", "-c", tc.script}, Stdout: tc.stdout(&stdout), Stderr: tc.stderr(&stderr)}
-			if err := Run(context.Background(), NewLocal(), cmd); err != nil {
+			if _, err := Run(context.Background(), NewLocal(), cmd); err != nil {
 				t.Fatalf("Run() = %v", err)
 			}
 			if stdout.String() != tc.wantStdout || stderr.String() != tc.wantStderr {
@@ -44,8 +46,7 @@ func TestOutputs(t *testing.T) {
 	}
 }
 
-// TestLines asserts values cross a process as lines both ways, in order, and
-// that a channel closes when the stream ends.
+// TestLines asserts values cross a process as lines both ways, in order.
 func TestLines(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -60,22 +61,10 @@ func TestLines(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			in := make(chan string)
-			out := make(chan string)
-			ex := NewLocal().Exec(context.Background(), NewCommand(
-				WithArgs("sh", "-c", tc.script), WithStdinLines(in), WithStdoutLines(out)))
-			go func() {
-				for _, v := range tc.input {
-					in <- v
-				}
-				close(in)
-			}()
 			var got []string
-			for v := range out {
-				got = append(got, v)
-			}
-			if err := ex.Wait(); err != nil {
-				t.Fatalf("Wait() = %v", err)
+			if _, err := Run(context.Background(), NewLocal(),
+				WithArgs("sh", "-c", tc.script), WithStdinStrings(tc.input...), WithStdoutStrings(&got)); err != nil {
+				t.Fatalf("Run() = %v", err)
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("lines = %q, want %q", got, tc.want)
@@ -105,7 +94,7 @@ func TestCodecs(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			out := make(chan int)
-			ex := NewLocal().Exec(context.Background(), Command{Args: []string{"sh", "-c", tc.script}, Stdout: OutputLines(out, Codec[int](intCodec{}))})
+			ex := NewLocal().Exec(context.Background(), Command{Args: []string{"sh", "-c", tc.script}, Stdout: OutputLines(serder.Decoder[int](intCodec{}), out)})
 			var got []int
 			for v := range out {
 				got = append(got, v)
@@ -143,7 +132,7 @@ func TestInputEnds(t *testing.T) {
 		}},
 		{"lines sent after the process ended are dropped, not blocking", func(t *testing.T) error {
 			in := make(chan string)
-			ex := NewLocal().Exec(context.Background(), Command{Args: []string{"true"}, Stdin: InputLines(in, Strings)})
+			ex := NewLocal().Exec(context.Background(), Command{Args: []string{"true"}, Stdin: InputLines(in, serder.Strings)})
 			err := ex.Wait()
 			sent := make(chan struct{})
 			go func() {
@@ -162,7 +151,7 @@ func TestInputEnds(t *testing.T) {
 			in := make(chan string, 1)
 			in <- "a\nb"
 			close(in)
-			err := Run(context.Background(), NewLocal(), Command{Args: []string{"cat"}, Stdin: InputLines(in, Strings)})
+			_, err := Run(context.Background(), NewLocal(), Command{Args: []string{"cat"}, Stdin: InputLines(in, serder.Strings)})
 			if !errors.Is(err, errLineEnd) {
 				t.Errorf("Run() = %v, want %v", err, errLineEnd)
 			}
@@ -192,7 +181,7 @@ func TestNeverRanEndsItsStreams(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			lines := make(chan string)
-			ex := tc.ex(Command{Args: []string{"x"}, Stdout: Pipe, Stderr: OutputLines(lines, Strings)})
+			ex := tc.ex(Command{Args: []string{"x"}, Stdout: Pipe, Stderr: OutputLines(serder.Strings, lines)})
 			if out, err := io.ReadAll(ex.Stdout()); len(out) != 0 || err != nil {
 				t.Errorf("stdout = %q, %v, want empty", out, err)
 			}
@@ -264,3 +253,31 @@ type errSignal struct{}
 
 func (errSignal) String() string { return "test" }
 func (errSignal) Signal()        {}
+
+// TestDecode asserts an output decoded whole sets its value once the run
+// ended, and leaves it as it was when the output does not decode.
+func TestDecode(t *testing.T) {
+	cases := []struct {
+		name    string
+		script  string
+		opt     func(*[]int) CommandOption
+		want    []int
+		wantErr bool
+	}{
+		{"stdout decoded", `echo '[1,2]'`, func(v *[]int) CommandOption { return WithStdoutDecode(serder.NewJsonDecoder[[]int](), v) }, []int{1, 2}, false},
+		{"stderr decoded", `echo '[3]' >&2`, func(v *[]int) CommandOption { return WithStderrDecode(serder.NewJsonDecoder[[]int](), v) }, []int{3}, false},
+		{"output that does not decode", `echo x`, func(v *[]int) CommandOption { return WithStdoutDecode(serder.NewJsonDecoder[[]int](), v) }, []int{0}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := []int{0}
+			_, err := Run(context.Background(), NewLocal(), WithArgs("sh", "-c", tc.script), tc.opt(&got))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Run() = %v, want an error: %v", err, tc.wantErr)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("value = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

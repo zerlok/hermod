@@ -77,17 +77,16 @@ func (s ssh) Exec(ctx context.Context, cmd Command) Execution {
 	if err := refuseBadKeys("ssh", cmd); err != nil {
 		return NewExecError(cmd, err)
 	}
-	args := []string{"ssh"}
+	opts := []CommandOption{WithRewrapped(cmd), WithArgs("ssh")}
 	if s.tty {
-		args = append(args, "-t")
+		opts = append(opts, WithArgs("-t"))
 	}
 	if s.noMaster {
-		args = append(args, "-o", "ControlPath=none")
+		opts = append(opts, WithArgs("-o", "ControlPath=none"))
 	}
 	if s.failFast {
-		args = append(args, "-o", "ExitOnForwardFailure=yes")
+		opts = append(opts, WithArgs("-o", "ExitOnForwardFailure=yes"))
 	}
-	args = append(args, s.reverse...)
-	args = append(args, s.host, cmd.Inline())
-	return s.inner.Exec(ctx, cmd.rewrapped(args))
+	opts = append(opts, WithArgs(s.reverse...), WithArgs(s.host, cmd.Inline()))
+	return s.inner.Exec(ctx, NewCommand(opts...))
 }

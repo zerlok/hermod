@@ -65,16 +65,16 @@ func NewTmux(inner Executor, session string, opts ...TmuxOption) Executor {
 // Exec hands the command inward as the tmux command line that makes its
 // session.
 func (t tmux) Exec(ctx context.Context, cmd Command) Execution {
-	args, err := t.newSession(cmd)
+	opts, err := t.newSession(cmd)
 	if err != nil {
 		return NewExecError(cmd, err)
 	}
-	return t.inner.Exec(ctx, cmd.rewrapped(args))
+	return t.inner.Exec(ctx, NewCommand(opts...))
 }
 
 // newSession is the tmux command line that makes the session running cmd. A
 // variable's value is on that line, so a secret one is refused.
-func (t tmux) newSession(cmd Command) ([]string, error) {
+func (t tmux) newSession(cmd Command) ([]CommandOption, error) {
 	if err := refuseSecrets("tmux", cmd); err != nil {
 		return nil, err
 	}
@@ -110,7 +110,7 @@ func (t tmux) newSession(cmd Command) ([]string, error) {
 	for _, o := range t.options {
 		args = append(args, ";", "set-option", "-t", t.session.target(), "-qo", o.Name, tmuxWord(o.Value))
 	}
-	return args, nil
+	return []CommandOption{WithRewrapped(cmd), WithArgs(args...)}, nil
 }
 
 // CheckSessionOption checks an option before any session is made with it: its
