@@ -326,7 +326,7 @@ func TestAttachWorkerDirectory(t *testing.T) {
 			var logged bytes.Buffer
 			req := conversation(f, Request{
 				Remote: f.remote(), Local: testLocal(t), Dir: api, Teardown: unbounded,
-				Environ:  env.Environ([]string{"AGENT_X=1", "SECRET=s"}),
+				Environ:  env.Parse([]string{"AGENT_X=1", "SECRET=s"}),
 				Identity: Identity{Name: "Me"},
 				Log:      log.New(&logged, "", 0),
 				Random:   bytes.NewReader(make([]byte, 1024)),
@@ -682,7 +682,7 @@ func TestOneShot(t *testing.T) {
 			err := Attach(context.Background(), Request{
 				Remote: f.remote(), Local: testLocal(t), Dir: tc.dir, Args: tc.args,
 				Agent:   fakeAgent{f: f, invocation: agent.InvokesOneShot},
-				Environ: env.Environ(tc.environ),
+				Environ: env.Parse(tc.environ),
 				Log:     log.New(&logged, "", 0),
 			})
 			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil) != (err == nil) {

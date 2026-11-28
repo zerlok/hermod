@@ -1242,11 +1242,11 @@ func TestHost(t *testing.T) {
 			cmd: shell.Command{
 				Args: []string{"claude", "--resume", "c1"},
 				Dir:  apiR,
-				Env:  env.New(env.Pair{Key: "TOKEN", Value: env.Secret(secret.FromString(hidden))}),
+				Env:  env.New(env.NewSecret("TOKEN", hidden)),
 			},
 			record: Record{
 				Files: []File{{Name: "hook-token", Content: secret.FromString(hidden)}},
-				Vars:  env.New(env.Pair{Key: "GIT_AUTHOR_NAME", Value: env.Plain("Me")}),
+				Vars:  env.New(env.NewPlain("GIT_AUTHOR_NAME", "Me")),
 			},
 			want: &workertest.Start{Dir: apiR, Form: "terminal", Command: []string{"claude", "--resume", "c1"}},
 			wantFiles: map[string]string{

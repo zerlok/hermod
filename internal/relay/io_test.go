@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/zerlok/hermod/internal/shell"
@@ -229,6 +230,9 @@ func TestTerminal(t *testing.T) {
 	}
 }
 
+// longLine is one line longer than an operating system pipe holds.
+var longLine = strings.Repeat("x", 2<<20) + "\n"
+
 func TestLinesReconnect(t *testing.T) {
 	// breaks is an In command that reads n bytes of a line and fails, never
 	// passing the head on, since its line has no newline yet.
@@ -250,9 +254,16 @@ func TestLinesReconnect(t *testing.T) {
 		wantSecond error // why the second serving stopped
 	}{
 		{
+			// Longer than a pipe holds, so the write is still under way when
+			// the In command fails, and fails with it.
 			name:    "a line whose write broke off reaches the next serving whole",
-			firstIn: breaks(3), firstOut: untilDone, before: "{\"a\":1}\n", waitFirst: true, wantFirst: io.ErrClosedPipe,
-			lines: "b\n", wantFIFO: "{\"a\":1}\nb\n", wantSecond: ErrLeft,
+			firstIn: breaks(3), firstOut: untilDone, before: longLine, waitFirst: true, wantFirst: syscall.EPIPE,
+			lines: "b\n", wantFIFO: longLine + "b\n", wantSecond: ErrLeft,
+		},
+		{
+			name:    "an In command that ends while no line is on its way stops the serving",
+			firstIn: ends("", errFake), firstOut: untilDone, waitFirst: true, wantFirst: errFake,
+			lines: "a\n", wantFIFO: "a\n", wantSecond: ErrLeft,
 		},
 		{
 			name:     "lines written while suspended reach the next serving",
@@ -325,8 +336,11 @@ func TestLinesReconnect(t *testing.T) {
 				t.Fatalf("second Suspend() error: %v", err)
 			}
 			if got := fifo.String(); got != tc.wantFIFO {
-				t.Errorf("FIFO got %q, want %q", got, tc.wantFIFO)
+				t.Errorf("FIFO got %d bytes ending %q, want %d ending %q", len(got), tail(got), len(tc.wantFIFO), tail(tc.wantFIFO))
 			}
 		})
 	}
 }
+
+// tail is the end of s, short enough to print.
+func tail(s string) string { return s[max(0, len(s)-16):] }

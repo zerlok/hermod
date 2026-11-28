@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/zerlok/hermod/internal/shell"
+	"github.com/zerlok/hermod/internal/shell/shelltest"
 )
 
 // script plays one command: it reads in, writes out and errOut, and returns
@@ -37,39 +38,15 @@ func (f *fakeExec) Exec(ctx context.Context, cmd shell.Command) shell.Execution 
 	f.live++
 	f.mu.Unlock()
 
-	var exIn io.WriteCloser
-	in := cmd.Stdin
-	if in == nil {
-		r, w := io.Pipe()
-		in, exIn = r, w
-	}
-	out, exOut, closeOut := outPipe(cmd.Stdout)
-	errOut, exErr, closeErr := outPipe(cmd.Stderr)
 	play := f.answer(cmd.Args)
-	done := make(chan error, 1)
-	go func() {
-		err := play(ctx, in, out, errOut)
-		closeOut()
-		closeErr()
-		if r, ok := in.(*io.PipeReader); ok && exIn != nil {
-			_ = r.Close()
-		}
-		f.mu.Lock()
-		f.live--
-		f.mu.Unlock()
-		done <- err
-	}()
-	return shell.NewExecution(exIn, exOut, exErr, func() error { return <-done })
-}
-
-// outPipe is where a script writes an output stream: the writer the command
-// gave, or a pipe the execution offers.
-func outPipe(given io.Writer) (io.Writer, io.ReadCloser, func()) {
-	if given != nil {
-		return given, nil, func() {}
-	}
-	r, w := io.Pipe()
-	return w, r, func() { _ = w.Close() }
+	return shelltest.Func(func(ctx context.Context, ec *shelltest.ExecCtx) error {
+		defer func() {
+			f.mu.Lock()
+			f.live--
+			f.mu.Unlock()
+		}()
+		return play(ctx, ec.Stdin, ec.Stdout, ec.Stderr)
+	}).Exec(ctx, cmd)
 }
 
 // commands is what f ran since the last call, and forgets it.

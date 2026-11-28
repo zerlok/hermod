@@ -6,8 +6,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/zerlok/hermod/internal/secret"
 )
 
 func TestEnvironSplits(t *testing.T) {
@@ -27,7 +25,7 @@ func TestEnvironSplits(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			v := Environ(tc.entries)
+			v := Parse(tc.entries)
 			if got := v.Keys(); !reflect.DeepEqual(got, tc.wantKeys) {
 				t.Errorf("Keys() = %q, want %q", got, tc.wantKeys)
 			}
@@ -39,18 +37,18 @@ func TestEnvironSplits(t *testing.T) {
 }
 
 func TestOperations(t *testing.T) {
-	base := New(Pair{"A", Plain("1")}, Pair{"KEY", Secret(secret.FromString("k"))}, Pair{"B", Plain("2")})
+	base := New(NewPlain("A", "1"), NewSecret("KEY", "k"), NewPlain("B", "2"))
 	cases := []struct {
 		name       string
 		vars       Vars
 		wantReveal []string
 	}{
 		{"new", base, []string{"A=1", "KEY=k", "B=2"}},
-		{"with appends", base.With(Pair{"C", Plain("3")}), []string{"A=1", "KEY=k", "B=2", "C=3"}},
-		{"with replaces in place", base.With(Pair{"A", Plain("9")}), []string{"A=9", "KEY=k", "B=2"}},
+		{"with appends", base.With(NewPlain("C", "3")), []string{"A=1", "KEY=k", "B=2", "C=3"}},
+		{"with replaces in place", base.With(NewPlain("A", "9")), []string{"A=9", "KEY=k", "B=2"}},
 		{"select by key", base.Select(func(k string) bool { return k != "A" }), []string{"KEY=k", "B=2"}},
 		{"select none", base.Select(func(string) bool { return false }), []string{}},
-		{"base unchanged by with", func() Vars { base.With(Pair{"A", Plain("9")}); return base }(), []string{"A=1", "KEY=k", "B=2"}},
+		{"base unchanged by with", func() Vars { base.With(NewPlain("A", "9")); return base }(), []string{"A=1", "KEY=k", "B=2"}},
 		{"zero", Vars{}, []string{}},
 	}
 	for _, tc := range cases {
@@ -66,7 +64,7 @@ func TestOperations(t *testing.T) {
 }
 
 func TestEntries(t *testing.T) {
-	vars := New(Pair{"A", Plain("x y")}, Pair{"KEY", Secret(secret.FromString("k"))})
+	vars := New(NewPlain("A", "x y"), NewSecret("KEY", "k"))
 	cases := []struct {
 		name   string
 		vars   Vars
@@ -88,7 +86,7 @@ func TestEntries(t *testing.T) {
 }
 
 func TestGet(t *testing.T) {
-	vars := New(Pair{"A", Plain("1")}, Pair{"KEY", Secret(secret.FromString("k"))})
+	vars := New(NewPlain("A", "1"), NewSecret("KEY", "k"))
 	cases := []struct {
 		name       string
 		key        string
@@ -113,7 +111,7 @@ func TestGet(t *testing.T) {
 
 func TestSecretsPrintMasked(t *testing.T) {
 	const credential = "sk-ant-secret"
-	vars := New(Pair{"ANTHROPIC_API_KEY", Secret(secret.FromString(credential))}, Pair{"A", Plain("1")})
+	vars := New(NewSecret("ANTHROPIC_API_KEY", credential), NewPlain("A", "1"))
 	value, _ := vars.Get("ANTHROPIC_API_KEY")
 	plain, _ := vars.Get("A")
 	cases := []struct {
@@ -135,7 +133,7 @@ func TestSecretsPrintMasked(t *testing.T) {
 		{"secret JSON", func() string { b, _ := json.Marshal(value); return string(b) }, credential, `"secret.Token(redacted)"`},
 		{"plain %q", func() string { return fmt.Sprintf("%q", plain) }, "", `"1"`},
 		{"plain %5s", func() string { return fmt.Sprintf("%5s", plain) }, "", "    1"},
-		{"environ masks every value", func() string { return Environ([]string{"HOME=/home/u"}).String() }, "/home/u", "env.Vars[HOME=secret.Token(redacted)]"},
+		{"environ masks every value", func() string { return Parse([]string{"HOME=/home/u"}).String() }, "/home/u", "env.Vars[HOME=secret.Token(redacted)]"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

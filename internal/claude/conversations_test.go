@@ -230,10 +230,10 @@ func TestList(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ex := &fakeExec{out: string(tc.out), err: tc.fails}
+			ex := answering(string(tc.out), tc.fails)
 			got, err := New(Config{Exec: ex}).List(context.Background(), tc.dir)
-			if want := [][]string{tc.wantCommand}; !reflect.DeepEqual(ex.args(), want) {
-				t.Errorf("commands %q, want %q", ex.args(), want)
+			if want := [][]string{tc.wantCommand}; !reflect.DeepEqual(ex.Snapshot().Args(), want) {
+				t.Errorf("commands %q, want %q", ex.Snapshot().Args(), want)
 			}
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("List() error = %v, want error %v", err, tc.wantErr)
@@ -344,10 +344,10 @@ func TestLookup(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ex := &fakeExec{out: string(tc.out), err: tc.fails}
+			ex := answering(string(tc.out), tc.fails)
 			got, err := New(Config{Exec: ex}).Lookup(context.Background(), tc.id)
-			if want := [][]string{tc.wantCommand}; !reflect.DeepEqual(ex.args(), want) {
-				t.Errorf("commands %q, want %q", ex.args(), want)
+			if want := [][]string{tc.wantCommand}; !reflect.DeepEqual(ex.Snapshot().Args(), want) {
+				t.Errorf("commands %q, want %q", ex.Snapshot().Args(), want)
 			}
 			if !matches(err, tc.wantErr) {
 				t.Fatalf("Lookup() error = %v, want %v", err, tc.wantErr)

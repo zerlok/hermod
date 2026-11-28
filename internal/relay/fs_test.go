@@ -511,7 +511,7 @@ func TestFSOutput(t *testing.T) {
 	}
 }
 
-func TestParseList(t *testing.T) {
+func TestListReads(t *testing.T) {
 	type read struct {
 		Name   string
 		Roots  Roots
@@ -568,16 +568,22 @@ func TestParseList(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sessions, err := parseList([]byte(tc.out))
+			probe := &fakeExec{answer: func([]string) script {
+				return func(_ context.Context, _ io.Reader, out, _ io.Writer) error {
+					_, err := io.WriteString(out, tc.out)
+					return err
+				}
+			}}
+			sessions, _, err := list(context.Background(), probe)
 			if (err != nil) != tc.wantErr {
-				t.Fatalf("parseList() error = %v, want an error: %v", err, tc.wantErr)
+				t.Fatalf("list() error = %v, want an error: %v", err, tc.wantErr)
 			}
 			var got []read
 			for _, s := range sessions {
 				got = append(got, read{Name: s.Name, Roots: s.roots(), Paused: s.Paused, Labels: s.Labels})
 			}
 			if !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("parseList() = %+v, want %+v", got, tc.want)
+				t.Errorf("list() = %+v, want %+v", got, tc.want)
 			}
 		})
 	}

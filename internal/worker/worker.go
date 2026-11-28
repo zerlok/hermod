@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/serder"
 	"github.com/zerlok/hermod/internal/shell"
 )
 
@@ -270,7 +271,7 @@ func (s Spec) check() error {
 func envDocument(vars env.Vars) []byte {
 	var b bytes.Buffer
 	for _, p := range vars.Pairs() {
-		fmt.Fprintf(&b, "export %s=%s\n", p.Key, shell.Quote(p.Value.Reveal()))
+		fmt.Fprintf(&b, "export %s=%s\n", p.Key, shell.QuoteWord(p.Value.Reveal()))
 	}
 	return b.Bytes()
 }
@@ -366,7 +367,7 @@ func Start(ctx context.Context, remote Remote, spec Spec) (Worker, error) {
 	pane := append([]string{
 		"sh", "-c", string(paneScript), "pane",
 		w.key.underHome(), staging, spec.Dir, env.WorkerDir, pidFile, envFile,
-		spec.Form.String(), fifo, outLog, errLog, shell.Line(session.KeepFailedPane()),
+		spec.Form.String(), fifo, outLog, errLog, shell.JoinArgs(session.KeepFailedPane()),
 	}, spec.Command...)
 	newSession, err := handed(ctx, func(in shell.Executor) shell.Executor {
 		return shell.NewLogin(shell.NewTmux(in, w.key.name, shell.Detached(), shell.WithSessionOptions(options...)))
@@ -374,7 +375,7 @@ func Start(ctx context.Context, remote Remote, spec Spec) (Worker, error) {
 	if err != nil {
 		return Worker{}, fmt.Errorf("start worker %s: %w", w.key, err)
 	}
-	keep := append([]string{w.key.underHome(), staging, strconv.Itoa(refusedStatus), shell.Line(session.Has())}, newSession...)
+	keep := append([]string{w.key.underHome(), staging, strconv.Itoa(refusedStatus), shell.JoinArgs(session.Has())}, newSession...)
 	err = w.exec(ctx, "start", script(keepScript, keep...))
 	if refused(err) {
 		return Worker{}, fmt.Errorf("start %s: %w", w.key, ErrPresent)
@@ -401,7 +402,7 @@ type capture struct{ args []string }
 
 func (c *capture) Exec(_ context.Context, cmd shell.Command) shell.Execution {
 	c.args = cmd.Args
-	return shell.Finished(cmd, nil)
+	return shell.NewExecError(cmd, nil)
 }
 
 // writeDir writes the variables and spec's files into staging, each name
@@ -409,13 +410,14 @@ func (c *capture) Exec(_ context.Context, cmd shell.Command) shell.Execution {
 // on stdin.
 func (w Worker) writeDir(ctx context.Context, staging string, spec Spec) error {
 	files := append([]File{{Name: envFile, Content: envDocument(spec.Vars)}}, spec.Files...)
-	args := []string{"sh", "-c", string(writeScript), "write", staging}
-	var payload bytes.Buffer
+	opts := []shell.CommandOption{shell.WithArgs("sh", "-c", string(writeScript), "write", staging)}
+	var contents []byte
 	for _, f := range files {
-		args = append(args, f.Name, strconv.Itoa(len(f.Content)))
-		payload.Write(f.Content)
+		opts = append(opts, shell.WithArgs(f.Name, strconv.Itoa(len(f.Content))))
+		contents = append(contents, f.Content...)
 	}
-	return w.exec(ctx, "write the directory of", shell.Command{Args: args, Stdin: &payload})
+	opts = append(opts, shell.WithStdinEncoder(serder.Bytes, contents))
+	return w.exec(ctx, "write the directory of", shell.NewCommand(opts...))
 }
 
 // listEnd is the line act.sh's list ends a complete listing with.
@@ -441,9 +443,9 @@ func list(ctx context.Context, remote Remote, tags ...string) ([]shell.TmuxListe
 	if err != nil {
 		return nil, err
 	}
-	out, err := shell.Run(ctx, remote.Read, act("list", shell.Line(listing.Command())))
+	out, err := shell.RunText(ctx, remote.Read, act("list", shell.JoinArgs(listing.Command())))
 	if err != nil {
-		return nil, fmt.Errorf("list tmux sessions: %w%s", err, detail(out.Stderr))
+		return nil, fmt.Errorf("list tmux sessions: %w%s", err, detail(out))
 	}
 	sessions, ended := complete(out.Stdout)
 	if !ended {
@@ -547,12 +549,12 @@ func (w Worker) Look(ctx context.Context, cmd []string, files ...string) (Look, 
 		if err != nil {
 			return Look{}, fmt.Errorf("look at worker %s: %w", w.key, err)
 		}
-		line = shell.Line(login)
+		line = shell.JoinArgs(login)
 	}
-	args := []string{shell.Line(w.key.session().PaneDead()), w.key.underHome(), line}
-	out, err := shell.Run(ctx, w.remote.Read, act("look", append(args, files...)...))
+	args := []string{shell.JoinArgs(w.key.session().PaneDead()), w.key.underHome(), line}
+	out, err := shell.RunText(ctx, w.remote.Read, act("look", append(args, files...)...))
 	if err != nil {
-		return Look{}, fmt.Errorf("look at worker %s: %w%s", w.key, err, detail(out.Stderr))
+		return Look{}, fmt.Errorf("look at worker %s: %w%s", w.key, err, detail(out))
 	}
 	look, err := parseLook(out.Stdout)
 	if err != nil {
@@ -617,12 +619,12 @@ func FreePort(ctx context.Context, remote Remote, record string, candidates []in
 	for _, p := range candidates {
 		args = append(args, strconv.Itoa(p))
 	}
-	out, err := shell.Run(ctx, remote.Read, act("port", args...))
+	out, err := shell.RunText(ctx, remote.Read, act("port", args...))
 	if refused(err) {
 		return 0, ErrNoPort
 	}
 	if err != nil {
-		return 0, fmt.Errorf("pick a port: %w%s", err, detail(out.Stderr))
+		return 0, fmt.Errorf("pick a port: %w%s", err, detail(out))
 	}
 	port, err := strconv.Atoi(strings.TrimSpace(out.Stdout))
 	if err != nil || !slices.Contains(candidates, port) {
@@ -638,7 +640,7 @@ func FreePort(ctx context.Context, remote Remote, record string, candidates []in
 func (w Worker) Close(ctx context.Context) error {
 	session := w.key.session()
 	err := w.exec(ctx, "close", act("close",
-		shell.Line(session.PaneDead()), shell.Line(session.Kill()),
+		shell.JoinArgs(session.PaneDead()), shell.JoinArgs(session.Kill()),
 		w.key.underHome(), pidFile, env.WorkerDir))
 	switch code, _ := shell.ExitCode(err); {
 	case err == nil:
@@ -655,7 +657,7 @@ func (w Worker) Close(ctx context.Context) error {
 // has nothing to remove, and a tmux that cannot tell is an error.
 func (w Worker) Remove(ctx context.Context) error {
 	session := w.key.session()
-	err := w.exec(ctx, "remove", act("remove", shell.Line(session.PaneDead()), shell.Line(session.Kill())))
+	err := w.exec(ctx, "remove", act("remove", shell.JoinArgs(session.PaneDead()), shell.JoinArgs(session.Kill())))
 	if refused(err) {
 		return fmt.Errorf("remove %s: %w", w.key, ErrRunning)
 	}
@@ -690,11 +692,11 @@ func (w Worker) Stdio(form Form) (Stdio, error) {
 	session := w.key.session()
 	switch form {
 	case Terminal:
-		return Attach{Command: act("attach", shell.Line(session.Has()), shell.Line(session.Attach()))}, nil
+		return Attach{Command: act("attach", shell.JoinArgs(session.Has()), shell.JoinArgs(session.Attach()))}, nil
 	case LineStream:
 		dir := w.key.underHome()
 		logOf := func(log string) shell.Command {
-			return act("log", shell.Line(session.PaneDead()), path.Join(dir, log), path.Join(dir, log+posSuffix))
+			return act("log", shell.JoinArgs(session.PaneDead()), path.Join(dir, log), path.Join(dir, log+posSuffix))
 		}
 		return Lines{
 			In:  act("feed", path.Join(dir, fifo)),
@@ -714,22 +716,26 @@ func refused(err error) bool {
 // script is the command that runs a remote script: sh reads it from stdin and
 // takes args as its positional parameters.
 func script(text []byte, args ...string) shell.Command {
-	return shell.Command{Args: append([]string{"sh", "-s", "--"}, args...), Stdin: bytes.NewReader(text)}
+	return shell.NewCommand(
+		shell.WithArgs("sh", "-s", "--"),
+		shell.WithArgs(args...),
+		shell.WithStdinEncoder(serder.Bytes, text),
+	)
 }
 
 // exec runs one command that changes the remote, collecting its output so a
 // failure names what tmux or the script said.
 func (w Worker) exec(ctx context.Context, what string, cmd shell.Command) error {
-	out, err := shell.Run(ctx, w.remote.Exec, cmd)
+	out, err := shell.RunText(ctx, w.remote.Exec, cmd)
 	if err != nil {
-		return fmt.Errorf("%s worker %s: %w%s", what, w.key, err, detail(out.Stderr))
+		return fmt.Errorf("%s worker %s: %w%s", what, w.key, err, detail(out))
 	}
 	return nil
 }
 
 // detail is a command's stderr as the tail of an error message.
-func detail(stderr string) string {
-	if s := strings.TrimSpace(stderr); s != "" {
+func detail(out shell.Text) string {
+	if s := strings.TrimSpace(out.Stderr); s != "" {
 		return ": " + s
 	}
 	return ""

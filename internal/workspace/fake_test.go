@@ -12,6 +12,7 @@ import (
 
 	"github.com/zerlok/hermod/internal/relay/relaytest"
 	"github.com/zerlok/hermod/internal/shell"
+	"github.com/zerlok/hermod/internal/shell/shelltest"
 	"github.com/zerlok/hermod/internal/worker"
 	"github.com/zerlok/hermod/internal/worker/workertest"
 )
@@ -125,33 +126,9 @@ func (f *fake) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
 		p = f.onLocal(args)
 	}
 
-	var exIn io.WriteCloser
-	in := cmd.Stdin
-	if in == nil {
-		r, w := io.Pipe()
-		in, exIn = r, w
-	}
-	out, exOut, closeOut := outPipe(cmd.Stdout)
-	errOut, exErr, closeErr := outPipe(cmd.Stderr)
-	done := make(chan error, 1)
-	go func() {
-		err := p(ctx, in, out, errOut)
-		closeOut()
-		closeErr()
-		if r, ok := in.(*io.PipeReader); ok {
-			_ = r.Close()
-		}
-		done <- err
-	}()
-	return shell.NewExecution(exIn, exOut, exErr, func() error { return <-done })
-}
-
-func outPipe(given io.Writer) (io.Writer, io.ReadCloser, func()) {
-	if given != nil {
-		return given, nil, func() {}
-	}
-	r, w := io.Pipe()
-	return w, r, func() { _ = w.Close() }
+	return shelltest.Func(func(ctx context.Context, ec *shelltest.ExecCtx) error {
+		return p(ctx, ec.Stdin, ec.Stdout, ec.Stderr)
+	}).Exec(ctx, cmd)
 }
 
 func ok(context.Context, io.Reader, io.Writer, io.Writer) error { return nil }

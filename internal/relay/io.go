@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sync"
 
 	"github.com/zerlok/hermod/internal/shell"
@@ -78,35 +79,39 @@ func (r *IO) release(context.Context) error { return nil }
 func (r *IO) serve(ctx context.Context) (*serving, error) {
 	srv, ctx := newServing(ctx)
 	r.input.start()
-	errOut := &lockedWriter{w: orDiscard(r.local.Err)}
+	// The remote's error streams share the local one, each written from its
+	// own command. A nil writer is the null device.
+	var errOut io.Writer
+	if r.local.Err != nil {
+		errOut = shell.Synced(r.local.Err)
+	}
 	switch remote := r.remote.(type) {
 	case Terminal:
-		cmd := remote.Attach
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, orDiscard(r.local.Out), errOut
-		ex := r.ex.Exec(ctx, cmd)
+		// The input is fed from the relay's own reader, which outlives each
+		// serving.
+		ex := r.ex.Exec(ctx, shell.NewCommand(
+			remote.Attach,
+			shell.WithStdinPipe(),
+			shell.WithStdoutWriter(r.local.Out),
+			shell.WithStderrWriter(errOut),
+		))
 		srv.run(func() error { return ended(ex.Wait()) })
 		srv.run(func() error {
-			left, _ := r.input.copyTo(ctx, ex.Stdin)
+			left, _ := r.input.copyTo(ctx, ex.Stdin())
 			if left != nil {
 				// Finished before the attach's input closes: an attach that ends
 				// on it has not seen its remote side end.
 				srv.finish(left)
 			}
-			_ = ex.Stdin.Close()
+			_ = ex.Stdin().Close()
 			// A failed write is the attach ending, which its Wait reports.
 			<-ctx.Done()
 			return nil
 		})
 	case Lines:
-		in := remote.In
-		in.Stdin, in.Stdout, in.Stderr = nil, io.Discard, errOut
-		inEx := r.ex.Exec(ctx, in)
-		out := remote.Out
-		out.Stdin, out.Stdout, out.Stderr = shell.NoInput, orDiscard(r.local.Out), errOut
-		outEx := r.ex.Exec(ctx, out)
-		logs := remote.Err
-		logs.Stdin, logs.Stdout, logs.Stderr = shell.NoInput, errOut, errOut
-		errEx := r.ex.Exec(ctx, logs)
+		inEx := r.ex.Exec(ctx, shell.NewCommand(remote.In, shell.WithStdinPipe(), shell.WithStderrWriter(errOut)))
+		outEx := r.ex.Exec(ctx, shell.NewCommand(remote.Out, shell.WithStdoutWriter(r.local.Out), shell.WithStderrWriter(errOut)))
+		errEx := r.ex.Exec(ctx, shell.NewCommand(remote.Err, shell.WithStdoutWriter(errOut), shell.WithStderrWriter(errOut)))
 		srv.run(func() error { return ended(outEx.Wait()) })
 		srv.run(func() error { return ended(errEx.Wait()) })
 		srv.run(func() error { return feed(ctx, r.input, inEx) })
@@ -119,20 +124,41 @@ func (r *IO) serve(ctx context.Context) (*serving, error) {
 
 // feed copies the local input into a line stream's In command and is why the
 // relay stopped: ErrLeft once the input ended and every complete line has
-// reached the remote, the failure, or nil when the serving stopped first.
+// reached the remote, the In command's end or failure, a failed write, or nil
+// when the serving stopped first.
 func feed(ctx context.Context, src *input, in shell.Execution) error {
-	left, err := src.copyTo(ctx, in.Stdin)
+	// The In command can end while no line is on its way, which a write would
+	// show only at the next line: its end stops the copy too.
+	copyCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-in.Done():
+			cancel()
+		case <-copyCtx.Done():
+		}
+	}()
+	left, err := src.copyTo(copyCtx, in.Stdin())
 	// Closing the input lets the command deliver what it was given and end;
-	// stopping it earlier could lose the last line on its way.
-	closeErr := in.Stdin.Close()
+	// stopping it earlier could lose the last line on its way. An input its
+	// ended command already closed needs no closing.
+	closeErr := in.Stdin().Close()
+	if errors.Is(closeErr, os.ErrClosed) {
+		closeErr = nil
+	}
 	waitErr := in.Wait()
-	if left == nil {
+	switch {
+	case left != nil:
+		if err := errors.Join(closeErr, waitErr); err != nil {
+			return err
+		}
+		return left
+	case err != nil:
 		return err
+	case ctx.Err() == nil:
+		return ended(waitErr)
 	}
-	if err := errors.Join(closeErr, waitErr); err != nil {
-		return err
-	}
-	return left
+	return nil
 }
 
 // input is an IO relay's one reader of its local input. It outlives each
@@ -274,24 +300,4 @@ func ended(err error) error {
 		return err
 	}
 	return ErrEnded
-}
-
-func orDiscard(w io.Writer) io.Writer {
-	if w == nil {
-		return io.Discard
-	}
-	return w
-}
-
-// lockedWriter serializes the writes of several commands into one stream, so
-// their lines do not interleave mid-write.
-type lockedWriter struct {
-	mu sync.Mutex
-	w  io.Writer
-}
-
-func (l *lockedWriter) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.w.Write(p)
 }

@@ -1,7 +1,6 @@
 package relay
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -13,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zerlok/hermod/internal/serder"
 	"github.com/zerlok/hermod/internal/shell"
 )
 
@@ -118,44 +118,51 @@ func (r *Net) serve(ctx context.Context) (*serving, error) {
 func (r *Net) forward(ctx, sctx context.Context, srv *serving, port int) error {
 	ssh := shell.NewSSH(r.ex, r.host,
 		shell.WithoutSharedMaster(), shell.WithExitOnForwardFailure(), shell.WithReverseForward(r.remotePort, port))
-	stderr := &lockedBuffer{}
-	ex := ssh.Exec(sctx, shell.Command{
+	var stderr bytes.Buffer
+	lines := make(chan string)
+	ex := ssh.Exec(sctx, shell.NewCommand(
 		// cat keeps the connection open until this process ends it, and never
 		// reads anything: the input is a pipe nothing is written to.
-		Args:   []string{"sh", "-c", "echo " + readyLine + " && exec cat >/dev/null"},
-		Stderr: stderr,
-	})
+		shell.WithArgs("sh", "-c", "echo "+readyLine+" && exec cat >/dev/null"),
+		shell.WithStdinPipe(),
+		shell.WithStdoutLines(serder.Strings, lines),
+		shell.WithStderrWriter(&stderr),
+	))
 	ready := make(chan bool, 1)
 	go func() {
 		// A remote's rc files may print before the command runs, so the line is
-		// looked for rather than expected first.
-		sc := bufio.NewScanner(ex.Stdout)
+		// looked for rather than expected first. The run waits for its lines,
+		// so every one is received until the channel closes.
 		ok := false
-		for !ok && sc.Scan() {
-			ok = sc.Text() == readyLine
+		for line := range lines {
+			if !ok && line == readyLine {
+				ok = true
+				ready <- true
+			}
 		}
-		ready <- ok
-		_, _ = io.Copy(io.Discard, ex.Stdout)
+		if !ok {
+			ready <- false
+		}
 	}()
 	select {
 	case ok := <-ready:
 		if !ok {
 			// Closing the input ends a command still running, so the wait cannot
 			// outlast a connection whose output ended early.
-			_ = ex.Stdin.Close()
+			_ = ex.Stdin().Close()
 			err := ex.Wait()
 			return fmt.Errorf("relay: forward remote port %d: %w: %s", r.remotePort, ended(err), strings.TrimSpace(stderr.String()))
 		}
 	case <-ctx.Done():
 		// sctx ends with ctx, which stops the connection; it is reaped here,
 		// since the serving does not wait for it yet.
-		_ = ex.Stdin.Close()
+		_ = ex.Stdin().Close()
 		_ = ex.Wait()
 		return fmt.Errorf("relay: forward remote port %d: %w", r.remotePort, ctx.Err())
 	}
 	srv.run(func() error {
 		err := ex.Wait()
-		_ = ex.Stdin.Close()
+		_ = ex.Stdin().Close()
 		return ended(err)
 	})
 	return nil

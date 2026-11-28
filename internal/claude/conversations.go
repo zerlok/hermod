@@ -1,8 +1,6 @@
 package claude
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -16,6 +14,7 @@ import (
 
 	"github.com/zerlok/hermod/internal/agent"
 	"github.com/zerlok/hermod/internal/pathmap"
+	"github.com/zerlok/hermod/internal/serder"
 	"github.com/zerlok/hermod/internal/shell"
 )
 
@@ -28,20 +27,25 @@ var conversationsScript string
 
 // conversations runs conversationsScript with args on the workstation this
 // Agent answers for, where it reads Claude's config directory as Claude there
-// does, and returns what the script printed.
-func (a Agent) conversations(ctx context.Context, args ...string) ([]byte, error) {
+// does, and returns the lines the script printed.
+func (a Agent) conversations(ctx context.Context, args ...string) ([]string, error) {
 	if a.cfg.Exec == nil {
 		return nil, errors.New("claude: no executor to ask Claude with")
 	}
-	cmd := shell.Command{Args: append([]string{"sh", "-c", conversationsScript, "conversations"}, args...)}
-	out, err := shell.Run(ctx, a.cfg.Exec, cmd)
+	var (
+		lines  []string
+		stderr string
+	)
+	_, err := shell.Run(ctx, a.cfg.Exec,
+		shell.WithArgs("sh", "-c", conversationsScript, "conversations"), shell.WithArgs(args...),
+		shell.WithStdoutStrings(&lines), shell.WithStderrDecode(serder.Strings, &stderr))
 	if err != nil {
-		if detail := strings.TrimSpace(out.Stderr); detail != "" {
+		if detail := strings.TrimSpace(stderr); detail != "" {
 			err = fmt.Errorf("%w: %s", err, detail)
 		}
 		return nil, fmt.Errorf("claude: conversations %s: %w", args[0], err)
 	}
-	return []byte(out.Stdout), nil
+	return lines, nil
 }
 
 // StateDir is where Claude keeps the transcripts of the conversations run in
@@ -65,11 +69,10 @@ func (a Agent) report(ctx context.Context, op string) (string, error) {
 		return "", err
 	}
 	_, after, found := cutLine(out, reportMarker)
-	line, _, _ := strings.Cut(string(after), "\n")
-	if !found || !path.IsAbs(line) {
+	if !found || len(after) == 0 || !path.IsAbs(after[0]) {
 		return "", fmt.Errorf("claude: conversations %s: unexpected answer %q", op, out)
 	}
-	return line, nil
+	return after[0], nil
 }
 
 // List asks Claude for the conversations of dir and of the directories under
@@ -158,17 +161,17 @@ func (t transcript) title() string {
 	return t.aiTitle
 }
 
+// reportMarker is the line conversations.sh prints before its answer to any
+// operation: a login profile may print lines of its own around it.
+const reportMarker = "conversations:"
+
 // readConversations reads the script's report into conversations, newest
 // first; asked is the directory listed, if any. A conversation is Running when
 // `claude agents` lists it and Stopped otherwise. A transcript whose file is
 // not named by a UUID is not a conversation's, and a conversation with no
 // absolute, clean directory cannot be placed, so both are left out rather than
 // failing the rest.
-// reportMarker is the line conversations.sh prints before its answer to any
-// operation: a login profile may print lines of its own around it.
-const reportMarker = "conversations:"
-
-func readConversations(out []byte, asked string) ([]agent.Conversation, error) {
+func readConversations(out []string, asked string) ([]agent.Conversation, error) {
 	_, out, found := cutLine(out, reportMarker)
 	if !found {
 		return nil, fmt.Errorf("claude: conversations: no report in the answer")
@@ -181,7 +184,7 @@ func readConversations(out []byte, asked string) ([]agent.Conversation, error) {
 	if err != nil {
 		return nil, err
 	}
-	running, err := readAgents(agentsJSON)
+	running, err := readAgents([]byte(strings.Join(agentsJSON, "\n")))
 	if err != nil {
 		return nil, err
 	}
@@ -223,11 +226,12 @@ func readConversations(out []byte, asked string) ([]agent.Conversation, error) {
 }
 
 // cutLine splits out around its first line that reads exactly line.
-func cutLine(out []byte, line string) (before, after []byte, found bool) {
-	if rest, ok := bytes.CutPrefix(out, []byte(line+"\n")); ok {
-		return nil, rest, true
+func cutLine(out []string, line string) (before, after []string, found bool) {
+	i := slices.Index(out, line)
+	if i < 0 {
+		return out, nil, false
 	}
-	return bytes.Cut(out, []byte("\n"+line+"\n"))
+	return out[:i], out[i+1:], true
 }
 
 func fromMillis(ms int64) time.Time {
@@ -240,12 +244,10 @@ func fromMillis(ms int64) time.Time {
 // readTranscripts reads the transcript lines of the script's report. A line
 // the script does not write means the answer is another program's, so it fails
 // the reading.
-func readTranscripts(report []byte) ([]transcript, error) {
+func readTranscripts(report []string) ([]transcript, error) {
 	var all []transcript
-	sc := bufio.NewScanner(bytes.NewReader(report))
-	sc.Buffer(nil, 1<<20)
-	for sc.Scan() {
-		key, value, _ := strings.Cut(sc.Text(), " ")
+	for _, line := range report {
+		key, value, _ := strings.Cut(line, " ")
 		if key == "transcript" {
 			all = append(all, transcript{
 				id:      strings.TrimSuffix(path.Base(value), ".jsonl"),
@@ -275,9 +277,6 @@ func readTranscripts(report []byte) ([]transcript, error) {
 		if err != nil {
 			return nil, fmt.Errorf("claude: conversations: transcript %s: %w", t.id, err)
 		}
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("claude: conversations: %w", err)
 	}
 	return slices.DeleteFunc(all, func(t transcript) bool { return !isSessionID(t.id) }), nil
 }

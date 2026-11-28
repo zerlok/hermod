@@ -18,6 +18,7 @@ import (
 	"github.com/zerlok/hermod/internal/claude"
 	"github.com/zerlok/hermod/internal/env"
 	"github.com/zerlok/hermod/internal/git"
+	"github.com/zerlok/hermod/internal/serder"
 	"github.com/zerlok/hermod/internal/session"
 	"github.com/zerlok/hermod/internal/shell"
 	"github.com/zerlok/hermod/internal/workspace"
@@ -97,7 +98,7 @@ func (a app) runAttach(ctx context.Context, in attachIntent, out attachOutput) e
 		Args:       in.args,
 		Name:       name,
 		Forwards:   in.forwards,
-		Environ:    env.Environ(a.environ()),
+		Environ:    env.Parse(a.environ()),
 		Identity:   session.Identity{Name: identity.Name, Email: identity.Email},
 		Streams:    workspace.Streams{In: a.stdin, Out: a.stdout, Err: a.stderr},
 		Teardown:   a.teardown(in.teardown),
@@ -129,7 +130,7 @@ func (a app) runChat(ctx context.Context, host string, teardown time.Duration) e
 		Remote:  remote,
 		Local:   a.workspaceLocal(l.home, nil),
 		Agent:   chats,
-		Environ: env.Environ(a.environ()),
+		Environ: env.Parse(a.environ()),
 		Identity: func(ctx context.Context, dir string) session.Identity {
 			id := git.Read(ctx, a.local, dir)
 			return session.Identity{Name: id.Name, Email: id.Email}
@@ -269,19 +270,26 @@ const remoteHome = `printf '%s\n' "$HOME"`
 // readRemote reads the remote user's home through the remote's reader. The
 // remote's commands that change a state run on exec.
 func (a app) readRemote(ctx context.Context, host string, exec shell.Executor) (workspace.Remote, error) {
-	out, err := shell.Run(ctx, a.remoteReader(host), shell.Command{Args: []string{"sh", "-c", remoteHome}})
+	var lines []string
+	var stderr string
+	_, err := shell.Run(ctx, a.remoteReader(host),
+		shell.WithArgs("sh", "-c", remoteHome),
+		shell.WithStdoutStrings(&lines),
+		shell.WithStderrDecode(serder.Strings, &stderr))
 	if err != nil {
-		if detail := strings.TrimSpace(out.Stderr); detail != "" {
+		if detail := strings.TrimSpace(stderr); detail != "" {
 			err = fmt.Errorf("%w: %s", err, detail)
 		}
 		return workspace.Remote{}, fmt.Errorf("read the home on %s: %w", host, err)
 	}
 	// A login profile may print lines of its own first, so the answer is the
 	// last line.
-	lines := strings.Split(strings.TrimSuffix(out.Stdout, "\n"), "\n")
-	home := lines[len(lines)-1]
+	var home string
+	if len(lines) > 0 {
+		home = lines[len(lines)-1]
+	}
 	if !path.IsAbs(home) {
-		return workspace.Remote{}, fmt.Errorf("read the home on %s: unexpected answer %q", host, out.Stdout)
+		return workspace.Remote{}, fmt.Errorf("read the home on %s: unexpected answer %q", host, lines)
 	}
 	return workspace.Remote{Host: host, Home: home, Exec: exec, Read: a.local}, nil
 }

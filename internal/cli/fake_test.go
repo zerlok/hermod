@@ -16,6 +16,7 @@ import (
 	"github.com/zerlok/hermod/internal/air"
 	"github.com/zerlok/hermod/internal/session"
 	"github.com/zerlok/hermod/internal/shell"
+	"github.com/zerlok/hermod/internal/shell/shelltest"
 	"github.com/zerlok/hermod/internal/workspace"
 )
 
@@ -61,7 +62,7 @@ type workstation struct {
 	ran       []string
 }
 
-func (w *workstation) Exec(_ context.Context, cmd shell.Command) shell.Execution {
+func (w *workstation) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
 	line := strings.Join(cmd.Args, " ")
 	w.ran = append(w.ran, line)
 	out, err := "", errNoRepo
@@ -74,10 +75,10 @@ func (w *workstation) Exec(_ context.Context, cmd shell.Command) shell.Execution
 			out, err = runRemote(cmd.Args[len(cmd.Args)-1], w.remoteEnv)
 		}
 	}
-	if cmd.Stdout != nil {
-		_, _ = io.WriteString(cmd.Stdout, out)
-	}
-	return shell.Finished(cmd, err)
+	return shelltest.Func(func(_ context.Context, ec *shelltest.ExecCtx) error {
+		_, _ = io.WriteString(ec.Stdout, out)
+		return err
+	}).Exec(ctx, cmd)
 }
 
 // runRemote runs line as ssh has the remote run it: by the user's shell, as
@@ -93,7 +94,7 @@ func runRemote(line string, environ []string) (string, error) {
 type planner struct{ plan io.Writer }
 
 func (planner) Exec(_ context.Context, cmd shell.Command) shell.Execution {
-	return shell.Finished(cmd, nil)
+	return shell.NewExecError(cmd, nil)
 }
 
 // goneWriter is a stream whose reader has gone.

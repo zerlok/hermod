@@ -85,10 +85,10 @@ type Identity struct {
 func (i Identity) vars() []env.Pair {
 	var pairs []env.Pair
 	if i.Name != "" {
-		pairs = append(pairs, env.Pair{Key: "GIT_AUTHOR_NAME", Value: env.Plain(i.Name)}, env.Pair{Key: "GIT_COMMITTER_NAME", Value: env.Plain(i.Name)})
+		pairs = append(pairs, env.NewPlain("GIT_AUTHOR_NAME", i.Name), env.NewPlain("GIT_COMMITTER_NAME", i.Name))
 	}
 	if i.Email != "" {
-		pairs = append(pairs, env.Pair{Key: "GIT_AUTHOR_EMAIL", Value: env.Plain(i.Email)}, env.Pair{Key: "GIT_COMMITTER_EMAIL", Value: env.Plain(i.Email)})
+		pairs = append(pairs, env.NewPlain("GIT_AUTHOR_EMAIL", i.Email), env.NewPlain("GIT_COMMITTER_EMAIL", i.Email))
 	}
 	return pairs
 }
@@ -265,7 +265,8 @@ func startWorker(ctx context.Context, req Request, ws *workspace.Workspace, key 
 	dir := ws.PathMap().ToRemote(req.Dir)
 	if id == "" {
 		host := ws.Host(key, workspace.Terminal, identityRecord(req.Identity))
-		return nil, host.Exec(ctx, shell.Command{Args: req.Args, Dir: dir}).Wait()
+		_, err := shell.Run(ctx, host, shell.WithArgs(req.Args...), shell.WithDir(dir))
+		return nil, err
 	}
 	if req.LocalAgent == nil {
 		return nil, errors.New("session: a conversation needs the agent of this workstation too")

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/zerlok/hermod/internal/serder"
 	"github.com/zerlok/hermod/internal/shell"
 )
 
@@ -43,19 +44,15 @@ func Read(ctx context.Context, ex shell.Executor, dir string) Identity {
 // submodule, whose first entry is its git dir under the superproject's
 // .git/modules rather than its working tree.
 func MainWorktree(ctx context.Context, ex shell.Executor, dir string) (main, root string, ok bool) {
-	out, ok := output(ctx, ex, dir, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel")
-	if !ok {
-		return "", "", false
-	}
-	lines := strings.Split(out, "\n")
-	if len(lines) != 3 || lines[2] == "" {
+	lines, ok := outputLines(ctx, ex, dir, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel")
+	if !ok || len(lines) != 3 || lines[2] == "" {
 		return "", "", false
 	}
 	gitDir, commonDir, top := filepath.Clean(lines[0]), filepath.Clean(lines[1]), lines[2]
 	if gitDir == commonDir {
 		return "", "", false
 	}
-	list, ok := output(ctx, ex, dir, "worktree", "list", "--porcelain")
+	list, ok := outputLines(ctx, ex, dir, "worktree", "list", "--porcelain")
 	if !ok {
 		return "", "", false
 	}
@@ -71,11 +68,13 @@ func MainWorktree(ctx context.Context, ex shell.Executor, dir string) (main, roo
 // firstWorktree reads the main working tree from `git worktree list
 // --porcelain`, which git always lists first; false when there is none, or
 // when it is bare.
-func firstWorktree(list string) (string, bool) {
-	record, _, _ := strings.Cut(list, "\n\n")
+func firstWorktree(list []string) (string, bool) {
 	var path string
-	for _, line := range strings.Split(record, "\n") {
+	// The first record ends at the first empty line.
+	for _, line := range list {
 		switch {
+		case line == "":
+			return path, path != ""
 		case strings.HasPrefix(line, "worktree "):
 			path = strings.TrimPrefix(line, "worktree ")
 		case line == "bare":
@@ -85,17 +84,24 @@ func firstWorktree(list string) (string, bool) {
 	return path, path != ""
 }
 
+// configValue is the value of key, "" when git cannot read it.
 func configValue(ctx context.Context, ex shell.Executor, dir, key string) string {
-	value, _ := output(ctx, ex, dir, "config", "--get", key)
-	return value
+	var value string
+	if _, err := shell.Run(ctx, ex, gitIn(dir, "config", "--get", key), shell.WithStdoutDecode(serder.Strings, &value)); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(value)
 }
 
-// output runs one git command in dir and returns what it printed, trimmed;
+// outputLines runs one git command in dir and returns the lines it printed;
 // false when it failed.
-func output(ctx context.Context, ex shell.Executor, dir string, args ...string) (string, bool) {
-	out, err := shell.Run(ctx, ex, shell.Command{Args: append([]string{"git"}, args...), Dir: dir})
-	if err != nil {
-		return "", false
-	}
-	return strings.TrimSpace(out.Stdout), true
+func outputLines(ctx context.Context, ex shell.Executor, dir string, args ...string) ([]string, bool) {
+	var lines []string
+	_, err := shell.Run(ctx, ex, gitIn(dir, args...), shell.WithStdoutStrings(&lines))
+	return lines, err == nil
+}
+
+// gitIn is the git command of args, run in dir.
+func gitIn(dir string, args ...string) shell.CommandOption {
+	return shell.NewCommand(shell.WithArgs("git"), shell.WithArgs(args...), shell.WithDir(dir))
 }

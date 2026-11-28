@@ -17,6 +17,7 @@ import (
 	"github.com/zerlok/hermod/internal/relay/relaytest"
 	"github.com/zerlok/hermod/internal/secret"
 	"github.com/zerlok/hermod/internal/shell"
+	"github.com/zerlok/hermod/internal/shell/shelltest"
 	"github.com/zerlok/hermod/internal/worker/workertest"
 	"github.com/zerlok/hermod/internal/workspace"
 )
@@ -131,25 +132,9 @@ func (f *fake) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
 	} else {
 		p = f.onLocal(args)
 	}
-	var exIn io.WriteCloser
-	in := cmd.Stdin
-	if in == nil {
-		r, w := io.Pipe()
-		in, exIn = r, w
-	}
-	out, exOut, closeOut := outPipe(cmd.Stdout)
-	errOut, exErr, closeErr := outPipe(cmd.Stderr)
-	done := make(chan error, 1)
-	go func() {
-		err := p(ctx, in, out, errOut)
-		closeOut()
-		closeErr()
-		if r, ok := in.(*io.PipeReader); ok {
-			_ = r.Close()
-		}
-		done <- err
-	}()
-	return shell.NewExecution(exIn, exOut, exErr, func() error { return <-done })
+	return shelltest.Func(func(ctx context.Context, ec *shelltest.ExecCtx) error {
+		return p(ctx, ec.Stdin, ec.Stdout, ec.Stderr)
+	}).Exec(ctx, cmd)
 }
 
 // forwarded is the remote port an ssh command line forwards, "" for none.
@@ -593,7 +578,7 @@ func (a fakeAgent) Adapter(ctx context.Context, ex shell.Executor, l agent.Launc
 }
 
 func (a fakeAgent) run(ctx context.Context, ex shell.Executor, args []string, l agent.Launch) error {
-	_, err := shell.Run(ctx, ex, shell.Command{
+	_, err := shell.RunText(ctx, ex, shell.Command{
 		Args: args,
 		Dir:  l.Paths.ToRemote(l.Dir),
 		Env:  l.Environ.Select(func(key string) bool { return strings.HasPrefix(key, "AGENT_") }),

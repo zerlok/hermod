@@ -12,6 +12,7 @@ import (
 	"github.com/zerlok/hermod/internal/env"
 	"github.com/zerlok/hermod/internal/pathmap"
 	"github.com/zerlok/hermod/internal/secret"
+	"github.com/zerlok/hermod/internal/serder"
 	"github.com/zerlok/hermod/internal/shell"
 )
 
@@ -92,11 +93,11 @@ func (a Agent) Start(ctx context.Context, ex shell.Executor, l agent.Launch) err
 	if err != nil {
 		return err
 	}
-	return run(ctx, ex, shell.Command{
-		Args: args,
-		Dir:  l.Paths.ToRemote(path.Clean(l.Dir)),
-		Env:  l.Environ.Select(declared),
-	})
+	return run(ctx, ex,
+		shell.WithArgs(args...),
+		shell.WithDir(l.Paths.ToRemote(path.Clean(l.Dir))),
+		shell.WithEnv(l.Environ.Select(declared)),
+	)
 }
 
 // Hooks are the `type: http` hooks of the settings the Launch's arguments
@@ -145,19 +146,22 @@ func (a Agent) Adapter(ctx context.Context, ex shell.Executor, l agent.Launch) e
 	if err != nil {
 		return err
 	}
-	return run(ctx, ex, shell.Command{
-		Args: []string{adapterProgram},
-		Dir:  l.Paths.ToRemote(path.Clean(l.Dir)),
-		Env:  l.Environ.Select(declared).With(env.Pair{Key: envExecutable, Value: env.Plain(executable)}),
-	})
+	return run(ctx, ex,
+		shell.WithArgs(adapterProgram),
+		shell.WithDir(l.Paths.ToRemote(path.Clean(l.Dir))),
+		shell.WithEnv(l.Environ.Select(declared)),
+		shell.WithEnvPairs(env.NewPlain(envExecutable, executable)),
+	)
 }
 
 // run executes a start command through ex to its end, with no input: the
-// started program's stdin is not the start command's.
-func run(ctx context.Context, ex shell.Executor, cmd shell.Command) error {
-	out, err := shell.Run(ctx, ex, cmd)
+// started program's stdin is not the start command's. Its stderr is kept for
+// the error.
+func run(ctx context.Context, ex shell.Executor, opts ...shell.CommandOption) error {
+	var stderr string
+	_, err := shell.Run(ctx, ex, append(opts, shell.WithStderrDecode(serder.Strings, &stderr))...)
 	if err != nil {
-		if detail := strings.TrimSpace(out.Stderr); detail != "" {
+		if detail := strings.TrimSpace(stderr); detail != "" {
 			err = fmt.Errorf("%w: %s", err, detail)
 		}
 		return fmt.Errorf("claude: start: %w", err)
@@ -199,7 +203,7 @@ type file struct {
 }
 
 // rewriter carries a conversation's arguments to where it runs.
-type rewriter struct {
+type rewriter struct { // []shell.CommandOption ?
 	agent    Agent
 	dir      string // the caller's directory, which a relative file is under
 	paths    pathmap.Map

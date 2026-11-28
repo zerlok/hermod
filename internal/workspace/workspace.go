@@ -608,7 +608,7 @@ type host struct {
 }
 
 func (h host) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
-	return shell.Finished(cmd, h.start(ctx, cmd))
+	return shell.NewExecError(cmd, h.start(ctx, cmd))
 }
 
 func (h host) start(ctx context.Context, cmd shell.Command) error {

@@ -3,40 +3,53 @@ package git
 import (
 	"context"
 	"errors"
-	"io"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/zerlok/hermod/internal/shell"
+	"github.com/zerlok/hermod/internal/shell/shelltest"
 )
 
-// reply is what the fake prints for one git command, or the error it ends with.
+var errNotRepo = errors.New("exit status 128")
+
+// reply is what git prints for one command, or the error it ends with.
 type reply struct {
 	out string
 	err error
 }
 
-// fakeExec answers each command by its arguments after "git" and records every
-// command it was asked to run, with the directory it ran in.
-type fakeExec struct {
-	replies map[string]reply
-	ran     []shell.Command
+// mock answers each command by its arguments after "git"; any other command
+// fails, as git does outside a repository.
+func mock(replies map[string]reply) *shelltest.Mock {
+	results := make([]shelltest.Result, 0, len(replies))
+	for args, r := range replies {
+		results = append(results, shelltest.Result{
+			Args:   append([]string{"git"}, strings.Fields(args)...),
+			Stdout: lines(r.out),
+			Err:    r.err,
+		})
+	}
+	return shelltest.New(shelltest.WithResults(results...))
 }
 
-func (f *fakeExec) Exec(_ context.Context, cmd shell.Command) shell.Execution {
-	f.ran = append(f.ran, shell.Command{Args: cmd.Args, Dir: cmd.Dir})
-	r, known := f.replies[strings.Join(cmd.Args[1:], " ")]
-	if !known {
-		r.err = errNotRepo
+// lines splits printed output into the lines a Result writes back.
+func lines(out string) []string {
+	if out == "" {
+		return nil
 	}
-	if cmd.Stdout != nil {
-		_, _ = io.WriteString(cmd.Stdout, r.out)
-	}
-	return shell.Finished(cmd, r.err)
+	return strings.Split(strings.TrimSuffix(out, "\n"), "\n")
 }
 
-var errNotRepo = errors.New("exit status 128")
+// ran is what each recorded command asked git for: its arguments and
+// directory, without the streams RunText gives it.
+func ran(m *shelltest.Mock) []shell.Command {
+	var cmds []shell.Command
+	for _, c := range m.Snapshot().Commands() {
+		cmds = append(cmds, shell.Command{Args: c.Args, Dir: c.Dir})
+	}
+	return cmds
+}
 
 func gitCmd(dir string, args ...string) shell.Command {
 	return shell.Command{Args: append([]string{"git"}, args...), Dir: dir}
@@ -93,13 +106,13 @@ func TestRead(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeExec{replies: tc.replies}
-			got := Read(context.Background(), f, dir)
+			m := mock(tc.replies)
+			got := Read(context.Background(), m, dir)
 			if got != tc.want {
 				t.Errorf("Read() = %+v, want %+v", got, tc.want)
 			}
-			if !reflect.DeepEqual(f.ran, tc.wantRan) {
-				t.Errorf("ran %v, want %v", f.ran, tc.wantRan)
+			if got := ran(m); !reflect.DeepEqual(got, tc.wantRan) {
+				t.Errorf("ran %v, want %v", got, tc.wantRan)
 			}
 		})
 	}
@@ -208,13 +221,13 @@ func TestMainWorktree(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeExec{replies: tc.replies}
-			main, root, ok := MainWorktree(context.Background(), f, tc.dir)
+			m := mock(tc.replies)
+			main, root, ok := MainWorktree(context.Background(), m, tc.dir)
 			if main != tc.wantMain || root != tc.wantRoot || ok != tc.wantOK {
 				t.Errorf("MainWorktree() = %q, %q, %v, want %q, %q, %v", main, root, ok, tc.wantMain, tc.wantRoot, tc.wantOK)
 			}
-			if !reflect.DeepEqual(f.ran, tc.wantRan) {
-				t.Errorf("ran %v, want %v", f.ran, tc.wantRan)
+			if got := ran(m); !reflect.DeepEqual(got, tc.wantRan) {
+				t.Errorf("ran %v, want %v", got, tc.wantRan)
 			}
 		})
 	}

@@ -15,8 +15,8 @@ import (
 	"testing"
 
 	"github.com/zerlok/hermod/internal/env"
-	"github.com/zerlok/hermod/internal/secret"
 	"github.com/zerlok/hermod/internal/shell"
+	"github.com/zerlok/hermod/internal/shell/shelltest"
 	"github.com/zerlok/hermod/internal/worker/workertest"
 )
 
@@ -54,18 +54,18 @@ type remote struct {
 	calls    []call
 }
 
-func (r *remote) Exec(_ context.Context, cmd shell.Command) shell.Execution {
-	var stdin string
-	if cmd.Stdin != nil {
-		b, _ := io.ReadAll(cmd.Stdin)
-		stdin = string(b)
-	}
-	r.calls = append(r.calls, call{args: cmd.Args, stdin: stdin})
-	out, err := r.answer(cmd.Args, stdin)
-	if cmd.Stdout != nil {
-		_, _ = io.WriteString(cmd.Stdout, out)
-	}
-	return shell.Finished(shell.Command{Stdin: cmd.Stdin, Stdout: cmd.Stdout, Stderr: cmd.Stderr}, err)
+func (r *remote) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
+	return shelltest.Func(r.play).Exec(ctx, cmd)
+}
+
+// play answers one command as the remote's process: it reads stdin whole,
+// then writes what the command's script prints there.
+func (r *remote) play(_ context.Context, ec *shelltest.ExecCtx) error {
+	b, _ := io.ReadAll(ec.Stdin)
+	r.calls = append(r.calls, call{args: ec.Cmd.Args, stdin: string(b)})
+	out, err := r.answer(ec.Cmd.Args, string(b))
+	_, _ = io.WriteString(ec.Stdout, out)
+	return err
 }
 
 func (r *remote) answer(args []string, stdin string) (string, error) {
@@ -366,8 +366,8 @@ func actArgs(op string, args ...string) []string {
 // The tmux command lines the scripts are handed for the session hermod-k, as
 // shell, whose own tests check them, makes them.
 var (
-	hasK  = shell.Line(shell.NewTmuxSession("hermod-k").Has())
-	deadK = shell.Line(shell.NewTmuxSession("hermod-k").PaneDead())
+	hasK  = shell.JoinArgs(shell.NewTmuxSession("hermod-k").Has())
+	deadK = shell.JoinArgs(shell.NewTmuxSession("hermod-k").PaneDead())
 	killK = "tmux kill-session -t =hermod-k:"
 )
 
@@ -377,7 +377,7 @@ func listOf(tags ...string) []string {
 	if err != nil {
 		panic(err)
 	}
-	return actArgs("list", shell.Line(listing.Command()))
+	return actArgs("list", shell.JoinArgs(listing.Command()))
 }
 
 // keepArgs are keep.sh's arguments for a start under key: its own, then the
@@ -385,9 +385,9 @@ func listOf(tags ...string) []string {
 // as its arguments under the login shell, and then sets options, each a
 // name and a value.
 func keepArgs(key string, pane []string, options ...string) []string {
-	args := []string{"sh", "-s", "--", ".hermod/s/" + key, staged, "3", shell.Line(shell.NewTmuxSession(key).Has()),
+	args := []string{"sh", "-s", "--", ".hermod/s/" + key, staged, "3", shell.JoinArgs(shell.NewTmuxSession(key).Has()),
 		"tmux", "new-session", "-d", "-s", key, "--",
-		"sh", "-c", `exec "$SHELL" -lc "$1"`, "sh", shell.Line(append([]string{"sh", "-c", string(paneScript), "pane"}, pane...)),
+		"sh", "-c", `exec "$SHELL" -lc "$1"`, "sh", shell.JoinArgs(append([]string{"sh", "-c", string(paneScript), "pane"}, pane...)),
 	}
 	for i := 0; i+1 < len(options); i += 2 {
 		args = append(args, ";", "set-option", "-t", "="+key+":", "-qo", options[i], options[i+1])
@@ -426,7 +426,7 @@ func TestStartCommands(t *testing.T) {
 					Key:     mustKey(t, "hermod-k"),
 					Dir:     "/srv/api",
 					Command: []string{"claude", "--resume", "id"},
-					Vars:    env.New(env.Pair{Key: "GIT_AUTHOR_NAME", Value: env.Plain("Jane O'Neil")}),
+					Vars:    env.New(env.NewPlain("GIT_AUTHOR_NAME", "Jane O'Neil")),
 					Tags:    []Tag{mustTag(t, "@hermod-workspace", "ws"), mustTag(t, "@hermod-origin", "my box;")},
 					Form:    Terminal,
 				}
@@ -505,7 +505,7 @@ func TestNoSecretInArgs(t *testing.T) {
 			func(t *testing.T, value string) Spec {
 				return Spec{
 					Key:  mustKey(t, "hermod-k"),
-					Vars: env.New(env.Pair{Key: "ANTHROPIC_API_KEY", Value: env.Secret(secret.FromString(value))}),
+					Vars: env.New(env.NewSecret("ANTHROPIC_API_KEY", value)),
 				}
 			},
 		},
@@ -817,11 +817,11 @@ func TestSpecRefused(t *testing.T) {
 			return Spec{Key: mustKey(t, "k"), Files: []File{{Name: "a.json"}, {Name: "a.json"}}}
 		}},
 		{"a variable no shell can set", func(t *testing.T) Spec {
-			return Spec{Key: mustKey(t, "k"), Vars: env.New(env.Pair{Key: "A.B", Value: env.Plain("1")})}
+			return Spec{Key: mustKey(t, "k"), Vars: env.New(env.NewPlain("A.B", "1"))}
 		}},
 		{"a zero tag", func(t *testing.T) Spec { return Spec{Key: mustKey(t, "k"), Tags: []Tag{{}}} }},
 		{"the variable the worker sets itself", func(t *testing.T) Spec {
-			return Spec{Key: mustKey(t, "k"), Vars: env.New(env.Pair{Key: env.WorkerDir, Value: env.Plain("/elsewhere")})}
+			return Spec{Key: mustKey(t, "k"), Vars: env.New(env.NewPlain(env.WorkerDir, "/elsewhere"))}
 		}},
 	}
 	for _, tc := range cases {
@@ -866,12 +866,12 @@ type canned struct {
 	calls []call
 }
 
-func (c *canned) Exec(_ context.Context, cmd shell.Command) shell.Execution {
-	c.calls = append(c.calls, call{args: cmd.Args})
-	if cmd.Stdout != nil {
-		_, _ = io.WriteString(cmd.Stdout, c.out)
-	}
-	return shell.Finished(shell.Command{Stdin: cmd.Stdin, Stdout: cmd.Stdout, Stderr: cmd.Stderr}, c.err)
+func (c *canned) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
+	return shelltest.Func(func(_ context.Context, ec *shelltest.ExecCtx) error {
+		c.calls = append(c.calls, call{args: ec.Cmd.Args})
+		_, _ = io.WriteString(ec.Stdout, c.out)
+		return c.err
+	}).Exec(ctx, cmd)
 }
 
 func TestLook(t *testing.T) {

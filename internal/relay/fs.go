@@ -3,12 +3,12 @@ package relay
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"sort"
 	"strings"
 
+	"github.com/zerlok/hermod/internal/serder"
 	"github.com/zerlok/hermod/internal/shell"
 )
 
@@ -51,7 +51,7 @@ type FS struct {
 func NewFS(exec, probe shell.Executor, locks string, roots Roots, name string, output io.Writer, labels ...Label) *FS {
 	if output != nil {
 		// Mutagen writes stdout and stderr at once, and output receives both.
-		output = &lockedWriter{w: output}
+		output = shell.Synced(output)
 	}
 	f := &FS{exec: exec, probe: probe, roots: roots, name: name, output: output, labels: labels}
 	f.leases = leases{name: name, locks: locks}
@@ -115,9 +115,9 @@ func (f *FS) make(ctx context.Context) error {
 func (f *FS) serve(ctx context.Context) (*serving, error) {
 	srv, ctx := newServing(ctx)
 	srv.run(func() error {
-		args := []string{"mutagen", "sync", "monitor", f.name}
-		out, err := shell.Run(ctx, f.exec, shell.Command{Args: args, Stdout: io.Discard})
-		if err := failed(args, out, err); err != nil {
+		// Its status lines go to the null device, and only stderr is kept,
+		// for the error.
+		if err := run(ctx, f.exec, shell.WithArgs("mutagen", "sync", "monitor", f.name)); err != nil {
 			return err
 		}
 		return ErrEnded
@@ -142,53 +142,54 @@ func (f *FS) release(ctx context.Context) error {
 func (f *FS) create(ctx context.Context) error {
 	// Through shell's ssh, which quotes the path for the remote's shell: ssh
 	// joins its arguments for that shell to parse again.
-	if err := f.run(ctx, shell.NewSSH(f.exec, f.roots.Host), "mkdir", "-p", "--", f.roots.Remote); err != nil {
+	if err := run(ctx, shell.NewSSH(f.exec, f.roots.Host), shell.WithArgs("mkdir", "-p", "--", f.roots.Remote)); err != nil {
 		return err
 	}
-	if err := f.run(ctx, f.exec, "mkdir", "-p", "--", f.roots.Local); err != nil {
+	if err := run(ctx, f.exec, shell.WithArgs("mkdir", "-p", "--", f.roots.Local)); err != nil {
 		return err
 	}
-	args := []string{"mutagen", "sync", "create", "--name", f.name}
+	opts := []shell.CommandOption{shell.WithArgs("mutagen", "sync", "create", "--name", f.name)}
 	for _, l := range f.labels {
-		args = append(args, "--label", l.String())
+		opts = append(opts, shell.WithArgs("--label", l.String()))
 	}
-	args = append(args, "--mode", "two-way-safe", f.roots.Local, f.roots.endpoint())
-	return f.mutagen(ctx, args...)
+	opts = append(opts, shell.WithArgs("--mode", "two-way-safe", f.roots.Local, f.roots.endpoint()))
+	return f.mutagen(ctx, opts...)
 }
 
 func (f *FS) verb(ctx context.Context, verb string) error {
-	return f.mutagen(ctx, "mutagen", "sync", verb, f.name)
+	return f.mutagen(ctx, shell.WithArgs("mutagen", "sync", verb, f.name))
 }
 
-// run runs one command to its end. It reads no input: this process's stdin
-// belongs to what Hermod attaches, and an ssh would otherwise consume it.
-func (f *FS) run(ctx context.Context, ex shell.Executor, args ...string) error {
-	out, err := shell.Run(ctx, ex, shell.Command{Args: args})
-	return failed(args, out, err)
+// run runs one command to its end, its stdout dropped and its stderr kept
+// for its error. It reads no input: this process's stdin belongs to what
+// Hermod attaches, and an ssh would otherwise consume it.
+func run(ctx context.Context, ex shell.Executor, opts ...shell.CommandOption) error {
+	var stderr string
+	cmd, err := shell.Run(ctx, ex, append(opts, shell.WithStderrDecode(serder.Strings, &stderr))...)
+	return failed(cmd, stderr, err)
 }
 
 // mutagen runs a Mutagen command that changes a state, as run does, and
 // hands what it prints to the relay's output too.
-func (f *FS) mutagen(ctx context.Context, args ...string) error {
+func (f *FS) mutagen(ctx context.Context, opts ...shell.CommandOption) error {
 	if f.output == nil {
-		return f.run(ctx, f.exec, args...)
+		return run(ctx, f.exec, opts...)
 	}
 	var stderr bytes.Buffer
-	cmd := shell.Command{Args: args, Stdout: f.output, Stderr: io.MultiWriter(&stderr, f.output)}
-	_, err := shell.Run(ctx, f.exec, cmd)
-	return failed(args, shell.Output{Stderr: stderr.String()}, err)
+	cmd, err := shell.Run(ctx, f.exec, append(opts, shell.WithStdoutWriter(f.output), shell.WithStderrWriter(&stderr, f.output))...)
+	return failed(cmd, stderr.String(), err)
 }
 
 // failed is a command's error with what it wrote to stderr, nil when it
 // succeeded.
-func failed(args []string, out shell.Output, err error) error {
+func failed(cmd shell.Command, logText string, err error) error {
 	if err == nil {
 		return nil
 	}
-	if msg := strings.TrimSpace(out.Stderr); msg != "" {
-		return fmt.Errorf("%s: %w: %s", strings.Join(args, " "), err, msg)
+	if msg := strings.TrimSpace(logText); msg != "" {
+		return fmt.Errorf("%s: %w: %s", cmd, err, msg)
 	}
-	return fmt.Errorf("%s: %w", strings.Join(args, " "), err)
+	return fmt.Errorf("%s: %w", cmd, err)
 }
 
 // notFoundMarker is what `mutagen sync list <name>` reports when no session
@@ -200,8 +201,8 @@ const notFoundMarker = "unable to locate requested sessions"
 // Any other failure is returned, so an ambiguous reading stops the connect
 // rather than creating a second session over an existing one.
 func (f *FS) find(ctx context.Context) (*session, error) {
-	sessions, out, err := list(ctx, f.probe, f.name)
-	if strings.Contains(out.Stdout, notFoundMarker) || strings.Contains(out.Stderr, notFoundMarker) {
+	sessions, stderr, err := list(ctx, f.probe, f.name)
+	if strings.Contains(stderr, notFoundMarker) {
 		return nil, nil
 	}
 	if err != nil {
@@ -258,19 +259,25 @@ func List(ctx context.Context, probe shell.Executor, locks string, label Label) 
 const listTemplate = "{{json .}}"
 
 // list runs `mutagen sync list` for selection on probe and reads its
-// sessions. The output is returned beside them for a caller that reads a
-// failure's message.
-func list(ctx context.Context, probe shell.Executor, selection ...string) ([]session, shell.Output, error) {
-	args := append(append([]string{"mutagen", "sync", "list"}, selection...), "--template", listTemplate)
-	out, err := shell.Run(ctx, probe, shell.Command{Args: args})
-	if err := failed(args, out, err); err != nil {
-		return nil, out, err
+// sessions. What it wrote to stderr is returned beside them for a caller that
+// reads a failure's message; output that is not its JSON array is an error,
+// not an empty listing.
+func list(ctx context.Context, probe shell.Executor, selection ...string) ([]session, string, error) {
+	var (
+		sessions []session
+		stderr   string
+	)
+	cmd, err := shell.Run(ctx, probe,
+		shell.WithArgs("mutagen", "sync", "list"),
+		shell.WithArgs(selection...),
+		shell.WithArgs("--template", listTemplate),
+		shell.WithStdoutDecode(serder.NewJsonDecoder[[]session](), &sessions),
+		shell.WithStderrDecode(serder.Strings, &stderr),
+	)
+	if err := failed(cmd, stderr, err); err != nil {
+		return nil, stderr, err
 	}
-	sessions, err := parseList([]byte(out.Stdout))
-	if err != nil {
-		return nil, out, fmt.Errorf("%s: %w", strings.Join(args, " "), err)
-	}
-	return sessions, out, nil
+	return sessions, stderr, nil
 }
 
 // session is one Mutagen session, the fields of Mutagen's model that Hermod
@@ -327,14 +334,4 @@ func (s session) roots() Roots {
 		local = h + ":" + local
 	}
 	return Roots{Local: local, Host: s.Beta.host(), Remote: s.Beta.Path}
-}
-
-// parseList reads the sessions of a templated `mutagen sync list`; output
-// that is not its JSON array is an error, not an empty listing.
-func parseList(out []byte) ([]session, error) {
-	var sessions []session
-	if err := json.Unmarshal(out, &sessions); err != nil {
-		return nil, fmt.Errorf("read the listing: %w", err)
-	}
-	return sessions, nil
 }

@@ -3,6 +3,7 @@ package claude
 import (
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -14,7 +15,17 @@ import (
 	"github.com/zerlok/hermod/internal/env"
 	"github.com/zerlok/hermod/internal/pathmap"
 	"github.com/zerlok/hermod/internal/secret"
+	"github.com/zerlok/hermod/internal/shell/shelltest"
 )
+
+// answering is a workstation that answers every command with out on its
+// stdout and err as its result, and records the commands.
+func answering(out string, err error) *shelltest.Mock {
+	return shelltest.Func(func(_ context.Context, ec *shelltest.ExecCtx) error {
+		_, _ = io.WriteString(ec.Stdout, out)
+		return err
+	})
+}
 
 // credential marks every secret a case's documents hold, so a test can tell
 // that none reached a command line or an error.
@@ -222,7 +233,7 @@ func TestStart(t *testing.T) {
 			if dir == "" {
 				dir = localDir
 			}
-			ex := &fakeExec{err: tc.fails}
+			ex := answering("", tc.fails)
 			p := &placer{}
 			launch := agent.Launch{Args: tc.argv, Dir: dir, Paths: paths(t), Hook: tc.hook, Place: p.place}
 			if tc.noPlace {
@@ -239,15 +250,15 @@ func TestStart(t *testing.T) {
 				t.Errorf("placed =\n %q\nwant\n %q", p.got, tc.wantFiles)
 			}
 			if tc.want == nil {
-				if len(ex.got) != 0 {
-					t.Errorf("executed %q, want nothing", ex.args())
+				if len(ex.Snapshot().Commands()) != 0 {
+					t.Errorf("executed %q, want nothing", ex.Snapshot().Args())
 				}
 				return
 			}
-			if len(ex.got) != 1 {
-				t.Fatalf("executed %q, want one command", ex.args())
+			if len(ex.Snapshot().Commands()) != 1 {
+				t.Fatalf("executed %q, want one command", ex.Snapshot().Args())
 			}
-			cmd := ex.got[0]
+			cmd := ex.Snapshot().Commands()[0]
 			if !reflect.DeepEqual(cmd.Args, tc.want) {
 				t.Errorf("command =\n %q\nwant\n %q", cmd.Args, tc.want)
 			}
@@ -319,26 +330,26 @@ func TestAdapter(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			resolver := &fakeExec{out: tc.answer, err: tc.resolveFails}
-			ex := &fakeExec{err: tc.startFails}
-			launch := agent.Launch{Dir: tc.dir, Paths: paths(t), Environ: env.Environ(tc.environ)}
+			resolver := answering(tc.answer, tc.resolveFails)
+			ex := answering("", tc.startFails)
+			launch := agent.Launch{Dir: tc.dir, Paths: paths(t), Environ: env.Parse(tc.environ)}
 			err := New(Config{Exec: resolver}).Adapter(context.Background(), ex, launch)
 			if !matches(err, tc.wantErr) {
 				t.Fatalf("Adapter() error = %v, want %v", err, tc.wantErr)
 			}
-			if !reflect.DeepEqual(resolver.args(), tc.wantResolve) {
-				t.Errorf("resolved with %q, want %q", resolver.args(), tc.wantResolve)
+			if !reflect.DeepEqual(resolver.Snapshot().Args(), tc.wantResolve) {
+				t.Errorf("resolved with %q, want %q", resolver.Snapshot().Args(), tc.wantResolve)
 			}
-			if !reflect.DeepEqual(ex.args(), tc.want) {
-				t.Fatalf("executed %q, want %q", ex.args(), tc.want)
+			if !reflect.DeepEqual(ex.Snapshot().Args(), tc.want) {
+				t.Fatalf("executed %q, want %q", ex.Snapshot().Args(), tc.want)
 			}
-			if len(ex.got) != 1 {
+			if len(ex.Snapshot().Commands()) != 1 {
 				return
 			}
-			if ex.got[0].Dir != tc.wantDir {
-				t.Errorf("directory %q, want %q", ex.got[0].Dir, tc.wantDir)
+			if ex.Snapshot().Commands()[0].Dir != tc.wantDir {
+				t.Errorf("directory %q, want %q", ex.Snapshot().Commands()[0].Dir, tc.wantDir)
 			}
-			if got := ex.got[0].Env.Entries(env.Value.Reveal); !reflect.DeepEqual(got, tc.wantEnv) {
+			if got := ex.Snapshot().Commands()[0].Env.Entries(env.Value.Reveal); !reflect.DeepEqual(got, tc.wantEnv) {
 				t.Errorf("variables %q, want %q", got, tc.wantEnv)
 			}
 		})
@@ -411,9 +422,9 @@ func TestDeclaredVars(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			launch := agent.Launch{Args: []string{"claude", "--session-id", uuid}, Dir: localDir, Paths: paths(t), Environ: env.Environ(tc.environ)}
-			ex := &fakeExec{}
-			a := New(Config{Exec: &fakeExec{out: "conversations:\n/usr/local/bin/claude\n"}})
+			launch := agent.Launch{Args: []string{"claude", "--session-id", uuid}, Dir: localDir, Paths: paths(t), Environ: env.Parse(tc.environ)}
+			ex := answering("", nil)
+			a := New(Config{Exec: answering("conversations:\n/usr/local/bin/claude\n", nil)})
 			if err := a.Start(context.Background(), ex, launch); err != nil {
 				t.Fatalf("Start() error: %v", err)
 			}
@@ -421,7 +432,7 @@ func TestDeclaredVars(t *testing.T) {
 				t.Fatalf("Adapter() error: %v", err)
 			}
 			for i, want := range [][]string{tc.want, tc.wantAdapter} {
-				if got := ex.got[i].Env.Entries(env.Value.Reveal); !reflect.DeepEqual(got, want) {
+				if got := ex.Snapshot().Commands()[i].Env.Entries(env.Value.Reveal); !reflect.DeepEqual(got, want) {
 					t.Errorf("start %d: variables %q, want %q", i, got, want)
 				}
 			}
@@ -449,7 +460,7 @@ func TestStateDir(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ex := &fakeExec{out: tc.out, err: tc.fails}
+			ex := answering(tc.out, tc.fails)
 			got, err := New(Config{Exec: ex}).StateDir(context.Background(), tc.dir)
 			if !matches(err, tc.wantErr) {
 				t.Fatalf("StateDir() error = %v, want %v", err, tc.wantErr)
@@ -457,8 +468,8 @@ func TestStateDir(t *testing.T) {
 			if got != tc.want {
 				t.Errorf("StateDir() = %q, want %q", got, tc.want)
 			}
-			if !reflect.DeepEqual(ex.args(), tc.wantCommand) {
-				t.Errorf("executed %q, want %q", ex.args(), tc.wantCommand)
+			if !reflect.DeepEqual(ex.Snapshot().Args(), tc.wantCommand) {
+				t.Errorf("executed %q, want %q", ex.Snapshot().Args(), tc.wantCommand)
 			}
 		})
 	}

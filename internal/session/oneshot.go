@@ -3,7 +3,6 @@ package session
 import (
 	"context"
 	"fmt"
-	"io"
 
 	"github.com/zerlok/hermod/internal/shell"
 	"github.com/zerlok/hermod/internal/workspace"
@@ -31,17 +30,15 @@ func oneShot(ctx context.Context, req Request) error {
 	} else {
 		dir = paths.ToRemote(req.Dir)
 	}
-	in := req.Streams.In
-	if in == nil {
-		in = shell.NoInput
-	}
-	cmd := shell.Command{
-		Args:   append([]string{"sh", "-c", inDir, "sh", dir}, req.Args...),
-		Stdin:  in,
-		Stdout: orDiscard(req.Streams.Out),
-		Stderr: orDiscard(req.Streams.Err),
-	}
-	err = shell.NewLogin(shell.NewSSH(req.Remote.Exec, req.Remote.Host)).Exec(ctx, cmd).Wait()
+	_, err = shell.Run(
+		ctx,
+		shell.NewLogin(shell.NewSSH(req.Remote.Exec, req.Remote.Host)),
+		shell.WithArgs("sh", "-c", inDir, "sh", dir),
+		shell.WithArgs(req.Args...),
+		shell.WithStdinReader(req.Streams.In),
+		shell.WithStdoutWriter(req.Streams.Out),
+		shell.WithStderrWriter(req.Streams.Err),
+	)
 	if err == nil {
 		return nil
 	}
@@ -50,11 +47,4 @@ func oneShot(ctx context.Context, req Request) error {
 		return ExitStatus(code)
 	}
 	return fmt.Errorf("run %q on %s: %w", req.Args, req.Remote.Host, err)
-}
-
-func orDiscard(w io.Writer) io.Writer {
-	if w == nil {
-		return io.Discard
-	}
-	return w
 }

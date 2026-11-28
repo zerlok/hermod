@@ -5,8 +5,10 @@
 package env
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/zerlok/hermod/internal/secret"
@@ -18,12 +20,6 @@ type Value struct {
 	token  secret.Token
 	secret bool
 }
-
-// Plain is a value that may be printed as it is.
-func Plain(text string) Value { return Value{text: text} }
-
-// Secret is a value that prints as the token's mask.
-func Secret(token secret.Token) Value { return Value{token: token, secret: true} }
 
 // IsSecret reports whether the value prints masked.
 func (v Value) IsSecret() bool { return v.secret }
@@ -71,6 +67,26 @@ type Pair struct {
 	Value Value
 }
 
+func NewPlain(key, value string) Pair {
+	return Pair{
+		Key: key,
+		Value: Value{
+			text:   value,
+			secret: false,
+		},
+	}
+}
+
+func NewSecret(key, value string) Pair {
+	return Pair{
+		Key: key,
+		Value: Value{
+			token:  secret.FromString(value),
+			secret: true,
+		},
+	}
+}
+
 // Vars is an ordered set of variables, each key at most once. Its zero value
 // holds none. It is never changed in place: every operation returns new Vars.
 type Vars struct {
@@ -81,18 +97,22 @@ type Vars struct {
 // the place of the first, as a process environment resolves a repeated key.
 func New(pairs ...Pair) Vars { return Vars{}.With(pairs...) }
 
-// Environ builds variables from a process environment, as KEY=VALUE entries.
+func Environ() Vars { return Parse(os.Environ()) }
+
+// Parse builds variables from a process environment, as KEY=VALUE entries.
 // Every value is a secret: the environment holds credentials such as
 // ANTHROPIC_API_KEY beside everything else, and nothing tells them apart. An
 // entry without a key is not a variable and is left out.
-func Environ(entries []string) Vars {
+func Parse(entries []string) Vars {
+	return ParseWithFunc(entries, func(key, value string) Pair { return NewSecret(key, value) })
+}
+
+func ParseWithFunc(entries []string, fn func(key, value string) Pair) Vars {
 	pairs := make([]Pair, 0, len(entries))
 	for _, e := range entries {
-		key, value, ok := strings.Cut(e, "=")
-		if !ok || key == "" {
-			continue
+		if key, value, ok := strings.Cut(e, "="); ok && key != "" {
+			pairs = append(pairs, fn(key, value))
 		}
-		pairs = append(pairs, Pair{Key: key, Value: Secret(secret.FromString(value))})
 	}
 	return New(pairs...)
 }
@@ -131,6 +151,11 @@ func (v Vars) Select(keep func(key string) bool) Vars {
 	return Vars{pairs: out}
 }
 
+// Drop is the opposite to Select
+func (v Vars) Drop(drop func(key string) bool) Vars {
+	return v.Select(func(key string) bool { return !drop(key) })
+}
+
 // Len is the number of variables.
 func (v Vars) Len() int { return len(v.pairs) }
 
@@ -141,6 +166,25 @@ func (v Vars) Keys() []string {
 		keys[i] = p.Key
 	}
 	return keys
+}
+
+func (v Vars) Validate(fn func(Pair) error) error {
+	for _, pair := range v.pairs {
+		if err := fn(pair); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (v Vars) ValidateAll(fn func(Pair) error) error {
+	var errs []error
+	for _, pair := range v.pairs {
+		if err := fn(pair); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Pairs are the variables, in order, each value still masked when printed.
