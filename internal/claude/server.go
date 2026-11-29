@@ -132,6 +132,8 @@ func (s Server) Connect(ctx context.Context) (proxy.Connection, error) {
 		home:         acp.NewConn(cctx, out, in, s.cfg.ACP, acp.Agent, s.log).Channel(),
 		finds:        make(chan find),
 		joins:        make(chan join),
+		abandons:     make(chan proxy.Path),
+		attaching:    map[proxy.Path][]find{},
 		fromProjects: make(chan proxy.Inbound),
 		forgets:      make(chan forget),
 		mapped:       make(chan mapped),
@@ -158,6 +160,7 @@ type connection struct {
 
 	finds        chan find          // Chat's lookups of a directory's project
 	joins        chan join          // projects attached, to be held
+	abandons     chan proxy.Path    // attaches that failed before their project joined
 	fromProjects chan proxy.Inbound // what a project's adapter sent of no chat it holds
 	forgets      chan forget        // projects given up, or whose loop returned
 	mapped       chan mapped        // lists whose directory is mapped to the remote
@@ -169,9 +172,13 @@ type connection struct {
 	hellos   map[proxy.Token]bool        // the hellos passed on to the home adapter
 	lists    map[proxy.Token]pathmap.Map // the lists passed on, by the map their answers go back by
 	projects map[proxy.Path]*project     // by directory, until given up
-	live     int                         // projects joined whose loop has not returned
-	mapping  int                         // lists whose directory is being mapped
-	toProxy  []proxy.Inbound             // what In has not taken yet, in order
+	// attaching is the directories whose project is being attached, with the
+	// lookups that wait for it: one attach runs for a directory at a time.
+	attaching map[proxy.Path][]find
+	live      int              // projects joined whose loop has not returned
+	mapping   int              // lists whose directory is being mapped
+	toProxy   []proxy.Inbound  // what In has not taken yet, in order
+	toHome    []proxy.Outbound // what the home adapter's Out has not taken yet, in order
 }
 
 // find is a lookup of dir's project.
@@ -180,10 +187,12 @@ type find struct {
 	reply chan held
 }
 
-// held is what a lookup finds: the project, nil when none is held, and what
-// a new one's adapter is greeted with and must cover.
+// held is what a lookup finds: the project, or, when none is held, that the
+// one who looked is to attach it, and what a new one's adapter is greeted
+// with and must cover.
 type held struct {
 	project *project
+	attach  bool
 	hello   proxy.Message
 	offered proxy.Handshake
 }
@@ -215,11 +224,13 @@ func (c *connection) Channel() proxy.Channel {
 }
 
 // run is the loop: it waits for whatever comes first of what the proxy or the
-// home adapter sends, a list mapped, a project's message, join or end, a
-// lookup, and the connection's end. It reads the home adapter only once In
-// has taken what came before. The home adapter's Out closes once the proxy's
-// does and no list is being mapped; In closes once the connection has ended,
-// the home adapter with it, and no project sends any more.
+// home adapter sends, In or the home adapter taking what is held for it, a
+// list mapped, a project's message, join, failed attach or end, a lookup, and
+// the connection's end. It reads the home adapter only once In has taken what
+// came before. The home adapter's Out closes once the proxy's does, no list is
+// being mapped and the home adapter has taken what was held for it; In closes
+// once the connection has ended, the home adapter with it, and no project
+// sends any more.
 func (c *connection) run(stdin io.Closer, wait func() error) {
 	defer close(c.done)
 	out := (<-chan proxy.Outbound)(c.out)
@@ -227,7 +238,7 @@ func (c *connection) run(stdin io.Closer, wait func() error) {
 	ending := c.ctx.Done()
 	homeOutClosed, inClosed := false, false
 	for {
-		if out == nil && c.mapping == 0 && !homeOutClosed {
+		if out == nil && c.mapping == 0 && len(c.toHome) == 0 && !homeOutClosed {
 			close(c.home.Out)
 			homeOutClosed = true
 		}
@@ -242,11 +253,16 @@ func (c *connection) run(stdin io.Closer, wait func() error) {
 			fromHome <-chan proxy.Inbound
 			toProxy  chan<- proxy.Inbound
 			next     proxy.Inbound
+			toHome   chan<- proxy.Outbound
+			nextHome proxy.Outbound
 		)
 		if len(c.toProxy) > 0 {
 			toProxy, next = c.in, c.toProxy[0]
 		} else {
 			fromHome = homeIn
+		}
+		if len(c.toHome) > 0 {
+			toHome, nextHome = c.home.Out, c.toHome[0]
 		}
 		select {
 		case <-ending:
@@ -269,8 +285,10 @@ func (c *connection) run(stdin io.Closer, wait func() error) {
 			c.fromHome(in)
 		case toProxy <- next:
 			c.toProxy = c.toProxy[1:]
+		case toHome <- nextHome:
+			c.toHome = c.toHome[1:]
 		case f := <-c.finds:
-			f.reply <- held{project: c.projects[f.dir], hello: c.hello, offered: c.offered}
+			c.find(f)
 		case j := <-c.joins:
 			ok := c.ctx.Err() == nil
 			if ok {
@@ -278,6 +296,9 @@ func (c *connection) run(stdin io.Closer, wait func() error) {
 				c.live++
 			}
 			j.reply <- ok
+			c.attached(j.project.dir)
+		case dir := <-c.abandons:
+			c.attached(dir)
 		case in := <-c.fromProjects:
 			c.toProxy = append(c.toProxy, in)
 		case f := <-c.forgets:
@@ -291,12 +312,38 @@ func (c *connection) run(stdin io.Closer, wait func() error) {
 	}
 }
 
+// find answers a lookup of a directory's project: the project held, else
+// that the lookup is to attach it, unless an attach of the directory runs
+// already, whose end the lookup waits for.
+func (c *connection) find(f find) {
+	if p := c.projects[f.dir]; p != nil {
+		f.reply <- held{project: p, hello: c.hello, offered: c.offered}
+		return
+	}
+	if waiting, ok := c.attaching[f.dir]; ok {
+		c.attaching[f.dir] = append(waiting, f)
+		return
+	}
+	c.attaching[f.dir] = nil
+	f.reply <- held{attach: true, hello: c.hello, offered: c.offered}
+}
+
+// attached is the end of dir's attach, joined or not: the lookups that waited
+// for it are answered anew.
+func (c *connection) attached(dir proxy.Path) {
+	waiting := c.attaching[dir]
+	delete(c.attaching, dir)
+	for _, f := range waiting {
+		c.find(f)
+	}
+}
+
 // fromProxy passes on what the proxy sends of no chat to the home adapter: the
 // client's hello without its own workstation's capabilities, and a list once
 // its directory is mapped to the remote.
 func (c *connection) fromProxy(o proxy.Outbound) {
 	if o.Request == 0 || o.Message == nil {
-		c.home.Out <- o
+		c.toHome = append(c.toHome, o)
 		return
 	}
 	switch o.Message.Kind() {
@@ -318,7 +365,7 @@ func (c *connection) fromProxy(o proxy.Outbound) {
 		}()
 		return
 	}
-	c.home.Out <- o
+	c.toHome = append(c.toHome, o)
 }
 
 // listMapped passes a list on to the home adapter with its directory mapped,
@@ -330,7 +377,7 @@ func (c *connection) listMapped(m mapped) {
 	}
 	c.lists[m.list.Request] = m.paths
 	m.list.Message = m.list.Message.Mapped(toRemote(m.paths))
-	c.home.Out <- m.list
+	c.toHome = append(c.toHome, m.list)
 }
 
 // fromHome passes on what the home adapter sends: the answer to the hello,
@@ -388,7 +435,7 @@ func (c *connection) Chat(ctx context.Context, msg proxy.Message) (proxy.Channel
 			return proxy.Channel{}, err
 		}
 		p := h.project
-		if p == nil {
+		if h.attach {
 			if p, err = c.attach(ctx, dir, h.hello, h.offered); err != nil {
 				return proxy.Channel{}, err
 			}
@@ -405,11 +452,40 @@ func (c *connection) held(ctx context.Context, dir proxy.Path) (held, error) {
 	f := find{dir: dir, reply: make(chan held, 1)}
 	select {
 	case c.finds <- f:
-		return <-f.reply, nil
 	case <-c.done:
 		return held{}, errClosed
 	case <-ctx.Done():
 		return held{}, ctx.Err()
+	}
+	select {
+	case h := <-f.reply:
+		if h.attach && ctx.Err() != nil {
+			// Nobody attaches for a lookup that gave up: the next one does.
+			c.abandon(dir)
+			return held{}, ctx.Err()
+		}
+		return h, nil
+	case <-c.done:
+		return held{}, errClosed
+	case <-ctx.Done():
+		go func() {
+			select {
+			case h := <-f.reply:
+				if h.attach {
+					c.abandon(dir)
+				}
+			case <-c.done:
+			}
+		}()
+		return held{}, ctx.Err()
+	}
+}
+
+// abandon tells the loop that dir's attach ended before its project joined.
+func (c *connection) abandon(dir proxy.Path) {
+	select {
+	case c.abandons <- dir:
+	case <-c.done:
 	}
 }
 

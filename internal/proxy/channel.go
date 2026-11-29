@@ -59,7 +59,8 @@ type Channel struct {
 	In <-chan Inbound
 	// Out holds OutBuffer messages, so a sender rarely waits. The side takes
 	// from it until it is closed, dropping what it can no longer send, so a
-	// send never waits on a side that has ended.
+	// send never waits on a side that has ended. A loop that sends to several
+	// sides holds what each has not taken, so it never waits on one.
 	Out chan<- Outbound
 	// Err is why In closed: nil when the side ended as it is meant to. A nil
 	// Err says nothing.

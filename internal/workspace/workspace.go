@@ -198,6 +198,15 @@ func (ls *leases) watch() func(ctx context.Context) error {
 	}
 }
 
+// closing is a lease whose relay is closed once the lease is given up.
+type closing struct {
+	relay.Lease
+	close func()
+}
+
+func (c closing) Suspend(ctx context.Context) error { defer c.close(); return c.Lease.Suspend(ctx) }
+func (c closing) Release(ctx context.Context) error { defer c.close(); return c.Lease.Release(ctx) }
+
 // held is one lease this process took through the workspace. owner is the
 // workspace that made the relay: its workers decide whether the relay stays,
 // which for an FS relay leased from another workspace is not this one.
@@ -750,11 +759,14 @@ func (w *Workspace) Join(ctx context.Context, key Key, form Form, streams Stream
 		return nil, fmt.Errorf("workspace: unhandled stdio %T", stdio)
 	}
 	name := ioName(w.remote.Host, key)
-	lease, err := relay.NewIO(shell.NewSSH(w.remote.Exec, w.remote.Host, opts...), w.local.Locks, name, remote, streams).Connect(ctx)
+	r := relay.NewIO(shell.NewSSH(w.remote.Exec, w.remote.Host, opts...), w.local.Locks, name, remote, streams)
+	lease, err := r.Connect(ctx)
 	if err != nil {
+		r.Close()
 		return nil, err
 	}
-	w.leases.add(held{name: name, owner: w.name, lease: lease})
+	// The relay is the join's alone, so giving its lease up is its end.
+	w.leases.add(held{name: name, owner: w.name, lease: closing{Lease: lease, close: r.Close}})
 	watch := w.leases.watch()
 	return func() error { return watch(ctx) }, nil
 }

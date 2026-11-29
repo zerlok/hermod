@@ -145,10 +145,18 @@ func (s unwatched) Close(sm ChatSM, _ *chatContext) (bool, error) {
 }
 
 // watched is embedded by the states the client waits in: output reaches it,
-// and suspending or closing the chat is the same from each of them.
+// and opening, suspending or closing the chat is the same from each of them.
 type watched struct {
 	refused
 	held []Inbound
+}
+
+// Open again is the client asking for a chat it waits on, as a reload does:
+// the chat opens for the later request, and the answer to an earlier one
+// opens nothing.
+func (s watched) Open(sm ChatSM, _ *chatContext) error {
+	sm.SetState(newChatOpening(s.held))
+	return nil
 }
 
 func (s watched) Output(_ ChatSM, chat *chatContext, in Inbound) error { return chat.toClient(in) }

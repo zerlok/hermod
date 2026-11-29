@@ -15,13 +15,42 @@ type side struct {
 	ch    Channel
 	chat  *chat // the chat this side is; nil for the client and the connection
 	ended bool  // In is closed: nothing more is sent to it
+	// queue is what the side has not taken from Out yet, in order. The loop
+	// sends it only while the side takes it, so a side slow to take waits on
+	// no other.
+	queue []Outbound
 }
 
-// send hands out to the side, unless it has ended.
+// send hands out to the side, after what it has not taken yet, unless it has
+// ended.
 func (s *side) send(out Outbound) {
 	if !s.ended {
-		s.ch.Out <- out
+		s.queue = append(s.queue, out)
 	}
+}
+
+// taking is the arm that hands the side the first of its queue, when it holds
+// any.
+func (s *side) taking(arms []arm) []arm {
+	if len(s.queue) == 0 {
+		return arms
+	}
+	return append(arms, arm{
+		c: reflect.SelectCase{Dir: reflect.SelectSend, Chan: reflect.ValueOf(s.ch.Out), Send: reflect.ValueOf(s.queue[0])},
+		handle: func(reflect.Value, bool) (bool, error) {
+			s.queue = s.queue[1:]
+			return false, nil
+		},
+	})
+}
+
+// flush hands the side what it has not taken yet, then closes its Out.
+func (s *side) flush() {
+	for _, o := range s.queue {
+		s.ch.Out <- o
+	}
+	s.queue = nil
+	close(s.ch.Out)
 }
 
 // callKind is what the router does when a request it passed on is answered.
@@ -137,7 +166,8 @@ func (r *router) run(ctx context.Context) error {
 }
 
 // arms are what the loop waits on now: ctx's end, the client, the chats
-// looked up, the agent's connection once there is one, and every chat.
+// looked up, the agent's connection once there is one, and every chat, and
+// each side taking what is queued for it.
 func (r *router) arms(ctx context.Context) []arm {
 	arms := []arm{
 		recv(ctx.Done(), func(struct{}, bool) (bool, error) { return true, nil }),
@@ -167,13 +197,20 @@ func (r *router) arms(ctx context.Context) []arm {
 			return false, r.fromChat(s, in)
 		}))
 	}
+	arms = r.client.taking(arms)
+	if r.connSide != nil {
+		arms = r.connSide.taking(arms)
+	}
+	for _, s := range r.sides {
+		arms = s.taking(arms)
+	}
 	return arms
 }
 
-// stop ends the agent's connection and every chat, and waits until each side
-// it opened has ended: the agent gives up what it started within its own
-// teardown. Every side is drained at once, since one side's end may wait for
-// another's message to be taken.
+// stop ends the agent's connection and every chat, hands each side what is
+// queued for it, and waits until each side it opened has ended: the agent
+// gives up what it started within its own teardown. Every side is drained at
+// once, since one side's end may wait for another's message to be taken.
 func (r *router) stop() error {
 	if r.connCancel != nil {
 		r.connCancel()
@@ -181,7 +218,7 @@ func (r *router) stop() error {
 	r.lookups.Wait()
 	var drained sync.WaitGroup
 	drain := func(s *side) {
-		close(s.ch.Out)
+		drained.Go(s.flush)
 		drained.Go(func() {
 			for range s.ch.In {
 			}
@@ -191,7 +228,7 @@ func (r *router) stop() error {
 		s.chat.cancel()
 		drain(s)
 	}
-	close(r.client.ch.Out)
+	drained.Go(r.client.flush)
 	if r.connSide != nil && !r.connSide.ended {
 		drain(r.connSide)
 	} else if r.connSide != nil {
@@ -485,6 +522,7 @@ func (r *router) chatEnded(s *side) {
 	}
 	r.forget(c)
 	c.cancel()
+	s.queue = nil
 	close(s.ch.Out)
 	for i, held := range r.sides {
 		if held == s {

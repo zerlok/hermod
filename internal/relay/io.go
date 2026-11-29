@@ -70,6 +70,12 @@ func NewIO(ex shell.Executor, locks, name string, remote Stdio, local Streams) *
 // remote side does.
 func (r *IO) Connect(ctx context.Context) (Lease, error) { return r.leases.connect(ctx, r) }
 
+// Close ends the relay's reading of its local input for good, for an owner
+// that will connect it no more: a line read and not taken by a serving is
+// dropped, and a read under way ends when the input does. Close the input as
+// well, or that read waits for it.
+func (r *IO) Close() { r.input.close() }
+
 func (r *IO) make(context.Context) error { return nil }
 
 func (r *IO) suspend(context.Context) error { return nil }
@@ -173,6 +179,9 @@ type input struct {
 	once   sync.Once
 	chunks chan []byte
 	ended  chan struct{}
+	// stopped is closed by close: no serving will take a chunk any more.
+	stopped   chan struct{}
+	closeOnce sync.Once
 	// why the input ended, set before ended is closed
 	dropped int
 	err     error
@@ -183,7 +192,7 @@ type input struct {
 }
 
 func newInput(src io.Reader, lines bool) *input {
-	return &input{src: src, lines: lines, chunks: make(chan []byte), ended: make(chan struct{}), held: make(chan []byte, 1)}
+	return &input{src: src, lines: lines, chunks: make(chan []byte), ended: make(chan struct{}), stopped: make(chan struct{}), held: make(chan []byte, 1)}
 }
 
 // start starts reading, for the relay's first serving.
@@ -207,14 +216,16 @@ func (in *input) read() {
 				in.end(len(line), err)
 				return
 			}
-			in.chunks <- line
+			if !in.handOn(line) {
+				return
+			}
 		}
 	}
 	buf := make([]byte, inputChunk)
 	for {
 		n, err := in.src.Read(buf)
-		if n > 0 {
-			in.chunks <- bytes.Clone(buf[:n])
+		if n > 0 && !in.handOn(bytes.Clone(buf[:n])) {
+			return
 		}
 		if err != nil {
 			in.end(0, err)
@@ -222,6 +233,20 @@ func (in *input) read() {
 		}
 	}
 }
+
+// handOn waits for a serving to take chunk, and reports false when the input
+// was closed first, which ends it.
+func (in *input) handOn(chunk []byte) bool {
+	select {
+	case in.chunks <- chunk:
+		return true
+	case <-in.stopped:
+		in.end(0, nil)
+		return false
+	}
+}
+
+func (in *input) close() { in.closeOnce.Do(func() { close(in.stopped) }) }
 
 // inputChunk bounds one read of a terminal's input, in bytes.
 const inputChunk = 32 << 10

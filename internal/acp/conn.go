@@ -154,11 +154,11 @@ type queues struct {
 // message on Out, In or the writer taking what is held for it, a request
 // the writer could not write or whose context ended, and the connection's
 // end. It reads the next line only once In has taken what came before, and
-// takes from Out while the writer keeps up. Once the connection has ended it
-// drops what it takes, and writes only what it held already. The writer ends
-// once Out is closed and it has taken what was held, and In closes once
-// reading has ended and In has taken what was read; the loop returns once
-// both have.
+// takes from Out while the writer keeps up. Once reading has ended it still
+// writes what it holds and takes; once its context has ended it drops both.
+// The writer ends once Out is closed and it has taken what was held, and In
+// closes once reading has ended and In has taken what was read; the loop
+// returns once both have.
 func (c *Conn) run() {
 	defer close(c.stopped)
 	var q queues

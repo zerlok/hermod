@@ -93,6 +93,7 @@ type fakeSide struct {
 	own      map[Token]string // the name of each request it sent, by its token
 	outDone  chan struct{}
 	inClosed bool
+	paused   chan struct{} // while set, the side takes nothing from Out
 }
 
 func newFakeSide() *fakeSide {
@@ -108,7 +109,17 @@ func (s *fakeSide) channel() Channel {
 
 func (s *fakeSide) drain() {
 	defer close(s.outDone)
-	for out := range s.out {
+	for {
+		s.mu.Lock()
+		paused := s.paused
+		s.mu.Unlock()
+		if paused != nil {
+			<-paused
+		}
+		out, ok := <-s.out
+		if !ok {
+			return
+		}
 		s.mu.Lock()
 		switch {
 		case out.Answers != 0:
@@ -129,6 +140,21 @@ func (s *fakeSide) drain() {
 			s.recordLocked(notify(out.Message.(fakeMsg)))
 		}
 		s.mu.Unlock()
+	}
+}
+
+// pause stops the side taking from Out, after at most the message it is
+// taking, until resume is called.
+func (s *fakeSide) pause() (resume func()) {
+	paused := make(chan struct{})
+	s.mu.Lock()
+	s.paused = paused
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		s.paused = nil
+		s.mu.Unlock()
+		close(paused)
 	}
 }
 

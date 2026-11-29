@@ -176,7 +176,8 @@ type world struct {
 	running  map[string]bool   // directories whose adapter runs before the attach
 	projects map[string]string // how each project's adapter answers the initialize
 	conv     map[string]agent.Conversation
-	runs     bool // a conversation runs in the directory a closed project's adapter serves
+	runs     bool          // a conversation runs in the directory a closed project's adapter serves
+	hold     chan struct{} // when set, an attach is ready only once it closes
 
 	mu       sync.Mutex
 	changed  *sync.Cond
@@ -262,6 +263,9 @@ func (w *world) server() Server {
 			w.changed.Broadcast()
 			w.mu.Unlock()
 			go a.read(req.Streams.In)
+			if w.hold != nil {
+				<-w.hold
+			}
 			srv.Ready <- started
 			<-ctx.Done()
 			if errors.Is(context.Cause(ctx), session.ErrServed) {
@@ -361,6 +365,7 @@ func TestServerChats(t *testing.T) {
 		attaches []string       // the attach lines then awaited
 		gets     []string       // the adapter's lines then awaited
 		airGets  []string       // Air's lines then awaited
+		release  bool           // or the held attaches go on
 	}
 	ask := func(method, params string) func(*peer) { return func(a *peer) { a.ask(method, params) } }
 	answer := func(method, result string) func(*peer) { return func(p *peer) { p.answer(method, result) } }
@@ -374,6 +379,8 @@ func TestServerChats(t *testing.T) {
 		running     bool   // the project's adapter runs before the attach
 		hello       string // how the project's adapter answers the initialize
 		runs        bool   // a conversation still runs once the last chat is closed
+		hold        bool   // an attach is ready only once a step releases it
+		anyOrder    bool   // the adapter's lines may come in any order
 		conv        map[string]agent.Conversation
 		steps       []step
 		wantAttach  []string // every attach line, in order, once Air has gone
@@ -429,6 +436,16 @@ func TestServerChats(t *testing.T) {
 				{adapter: answer("_session/archive", `{}`), airGets: []string{`return 2 {}`}, attaches: []string{"end /home/me/w/sub"}},
 			}, wantAttach: []string{"attach /home/me/w/sub", "end /home/me/w/sub"},
 			wantAdapter: []string{`call _session/archive {"sessionId":"s9"}`}},
+		{name: "two chats opened at once in one directory attach it once", hold: true, anyOrder: true, steps: []step{
+			{air: ask("session/new", newChat), attaches: []string{"attach /home/me/w", "start"}},
+			{air: ask("session/load", `{"sessionId":"s5","cwd":"/home/me/w","mcpServers":[]}`)},
+			{release: true, gets: []string{`call initialize {"clientCapabilities":{},"protocolVersion":1}`, `call session/new {"cwd":"/home/u/w","mcpServers":[]}`,
+				`call session/load {"cwd":"/home/u/w","mcpServers":[],"sessionId":"s5"}`}},
+			{adapter: answer("session/new", `{"sessionId":"s1"}`), airGets: []string{`return 2 {"sessionId":"s1"}`}},
+			{adapter: answer("session/load", `{}`), airGets: []string{`return 3 {}`}},
+		}, wantAttach: []string{"attach /home/me/w", "start", "detach /home/me/w"},
+			wantAdapter: []string{`call initialize {"clientCapabilities":{},"protocolVersion":1}`,
+				`call session/new {"cwd":"/home/u/w","mcpServers":[]}`, `call session/load {"cwd":"/home/u/w","mcpServers":[],"sessionId":"s5"}`}},
 		{name: "a chat the program does not have fails", steps: []step{
 			{air: ask("_session/archive", `{"sessionId":"s9"}`), airGets: []string{"error 2 -32603"}},
 		}},
@@ -437,6 +454,9 @@ func TestServerChats(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld(t)
 			w.runs = tc.runs
+			if tc.hold {
+				w.hold = make(chan struct{})
+			}
 			if tc.conv != nil {
 				w.conv = tc.conv
 			}
@@ -453,6 +473,8 @@ func TestServerChats(t *testing.T) {
 					s.air(a)
 				case s.adapter != nil:
 					s.adapter(w.adapter(dir))
+				case s.release:
+					close(w.hold)
 				}
 				for _, l := range s.attaches {
 					w.awaitAttach(l)
@@ -477,12 +499,22 @@ func TestServerChats(t *testing.T) {
 				t.Errorf("attaches %q, want %q", got, tc.wantAttach)
 			}
 			if dir != "" {
-				if got := w.adapter(dir).recorded(); !slices.Equal(got, tc.wantAdapter) {
+				got, want := w.adapter(dir).recorded(), tc.wantAdapter
+				if tc.anyOrder {
+					got, want = sorted(got), sorted(want)
+				}
+				if !slices.Equal(got, want) {
 					t.Errorf("adapter got\n%q\nwant\n%q", got, tc.wantAdapter)
 				}
 			}
 		})
 	}
+}
+
+func sorted(lines []string) []string {
+	lines = slices.Clone(lines)
+	slices.Sort(lines)
+	return lines
 }
 
 // TestAdapterCapabilities offers an adapter none of the client's capabilities

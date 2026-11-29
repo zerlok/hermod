@@ -36,9 +36,12 @@ type project struct {
 	all     map[*chat]bool         // every chat whose Out the proxy has not closed
 	calls   map[proxy.Token]call   // the requests passed on to the adapter, by token
 	toProxy []delivery             // what the chats' In and the connection have not taken yet, in order
-	closing int                    // closes whose answers have not come back
-	closed  bool                   // the last chat to leave was closed, not suspended
-	over    bool                   // the attach is being given up
+	// toAdapter is what the adapter's Out has not taken yet, in order: the
+	// loop never waits on the adapter, which may itself wait to be read.
+	toAdapter []proxy.Outbound
+	closing   int  // closes whose answers have not come back
+	closed    bool // the last chat to leave was closed, not suspended
+	over      bool // the attach is being given up
 }
 
 // call is a request a chat passed on to the adapter: the chat its answer goes
@@ -73,6 +76,14 @@ var errGivenUp = errors.New("claude: the project is given up")
 // by the connection that started it.
 func (c *connection) attach(ctx context.Context, dir proxy.Path, hello proxy.Message, offered proxy.Handshake) (*project, error) {
 	s := c.server
+	// Until the project joins, the loop holds the directory as being
+	// attached, and a failed attach must say it ended.
+	joined := false
+	defer func() {
+		if !joined {
+			c.abandon(dir)
+		}
+	}()
 	actx, stop := context.WithCancelCause(c.ctx)
 	in, toAdapter := io.Pipe()
 	fromAdapter, out := io.Pipe()
@@ -120,6 +131,7 @@ func (c *connection) attach(ctx context.Context, dir proxy.Path, hello proxy.Mes
 	}
 	p.paths = paths
 	p.adapt = acp.NewConn(actx, fromAdapter, toAdapter, s.cfg.ACP, acp.Agent, s.log).Channel()
+	joined = true
 	if !c.join(p) {
 		stop(nil)
 		close(p.adapt.Out)
@@ -207,9 +219,9 @@ func send[T any](ch chan<- T, v T, sent func()) arm {
 }
 
 // run is the loop: it waits for whatever comes first of what the adapter
-// sends, a new chat, the proxy taking what is held for it, what the proxy
-// sends a chat, and a chat's end. It reads the adapter only once what came
-// before is taken. Once the adapter's connection has ended it ends every
+// sends, a new chat, the proxy or the adapter taking what is held for it,
+// what the proxy sends a chat, and a chat's end. It reads the adapter only
+// once what came before is taken. Once the adapter's connection has ended it ends every
 // chat, and returns once the proxy has closed each chat's Out: the adapter's
 // Out closes then.
 func (p *project) run() {
@@ -243,6 +255,9 @@ func (p *project) run() {
 				}
 				p.fromAdapter(in)
 			}))
+		}
+		if len(p.toAdapter) > 0 {
+			arms = append(arms, send(p.adapt.Out, p.toAdapter[0], func() { p.toAdapter = p.toAdapter[1:] }))
 		}
 		for ch := range p.all {
 			arms = append(arms, recv(ch.out, func(o proxy.Outbound, ok bool) {
@@ -336,8 +351,14 @@ func (p *project) inbound(in proxy.Inbound) proxy.Inbound {
 
 // fromChat passes on what the proxy sends a chat, its paths mapped to the
 // remote. An open shows the chat, and a suspend hides it: a suspend never
-// reaches the adapter, which would end the chat, and is answered here.
+// reaches the adapter, which would end the chat, and is answered here. What
+// the proxy sends a chat that has ended is dropped: its In is closing, so
+// nothing could be answered, and the proxy fails what it asked once In has
+// closed.
 func (p *project) fromChat(ch *chat, o proxy.Outbound) {
+	if ch.ended {
+		return
+	}
 	if o.Message != nil {
 		o.Message = o.Message.Mapped(toRemote(p.paths))
 	}
@@ -345,16 +366,14 @@ func (p *project) fromChat(ch *chat, o proxy.Outbound) {
 		o.Err = mapError(o.Err, toRemote(p.paths))
 	}
 	if o.Request == 0 {
-		p.adapt.Out <- o
+		p.toAdapter = append(p.toAdapter, o)
 		return
 	}
 	kind := o.Message.Kind()
 	ch.fresh = false
 	switch kind {
 	case proxy.Suspend:
-		if !ch.ended {
-			p.deliver(ch.in, proxy.Inbound{Answers: o.Request, Reply: proxy.EmptyResult{}})
-		}
+		p.deliver(ch.in, proxy.Inbound{Answers: o.Request, Reply: proxy.EmptyResult{}})
 		p.leave(ch, false)
 		return
 	case proxy.Open:
@@ -363,7 +382,7 @@ func (p *project) fromChat(ch *chat, o proxy.Outbound) {
 		p.closing++
 	}
 	p.calls[o.Request] = call{chat: ch, kind: kind}
-	p.adapt.Out <- o
+	p.toAdapter = append(p.toAdapter, o)
 }
 
 // ended ends every chat of the project, and the attach, once the adapter's

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/zerlok/hermod/internal/shell"
 )
@@ -344,3 +345,42 @@ func TestLinesReconnect(t *testing.T) {
 
 // tail is the end of s, short enough to print.
 func tail(s string) string { return s[max(0, len(s)-16):] }
+
+// TestIOClose checks that a closed relay's reader of its local input ends,
+// whether it waited to hand a line to a serving or was reading, once the
+// input is closed too.
+func TestIOClose(t *testing.T) {
+	cases := []struct {
+		name    string
+		pending string // written while no serving takes it
+	}{
+		{name: "a line no serving takes is dropped", pending: "a\n"},
+		{name: "a read under way ends with the input", pending: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := &fakeExec{answer: func([]string) script { return untilDone }}
+			r, w := io.Pipe()
+			relay := NewIO(ex, t.TempDir(), "hermod-io", lineStdio, Streams{In: r})
+			l, err := relay.Connect(context.Background())
+			if err != nil {
+				t.Fatalf("Connect() error: %v", err)
+			}
+			if err := l.Suspend(context.Background()); err != nil {
+				t.Fatalf("Suspend() error: %v", err)
+			}
+			if tc.pending != "" {
+				if _, err := io.WriteString(w, tc.pending); err != nil {
+					t.Fatalf("write: %v", err)
+				}
+			}
+			relay.Close()
+			_ = r.Close()
+			select {
+			case <-relay.input.ended:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the reader of the input did not end")
+			}
+		})
+	}
+}

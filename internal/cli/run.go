@@ -124,6 +124,7 @@ func (a app) runProxy(ctx context.Context, host string, teardown time.Duration) 
 		return err
 	}
 	logger := log.New(a.stderr, "", 0)
+	tearDown := a.teardown(teardown)
 	registry := acp.Standard()
 	air.Register(registry)
 	server := a.newServer(a.remoteClaude(host), claude.ServerConfig{
@@ -132,7 +133,7 @@ func (a app) runProxy(ctx context.Context, host string, teardown time.Duration) 
 			session.WithRemote(remote),
 			session.WithLocal(a.workspaceLocal(l.home, nil)),
 			session.WithEnv(envs.Parse(a.environ())),
-			session.WithTeardown(a.teardown(teardown)),
+			session.WithTeardown(tearDown),
 			session.WithLog(logger),
 		},
 		Identity: func(ctx context.Context, dir string) session.Identity {
@@ -151,7 +152,14 @@ func (a app) runProxy(ctx context.Context, host string, teardown time.Duration) 
 		proxy.WithAgent(server),
 		proxy.WithLog(logger),
 	)
-	<-client.Done()
+	// What was answered last is still written, within the teardown: a client
+	// that stopped reading must not keep the process.
+	td, cancel := tearDown()
+	defer cancel()
+	select {
+	case <-client.Done():
+	case <-td.Done():
+	}
 	return err
 }
 

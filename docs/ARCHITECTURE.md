@@ -621,7 +621,7 @@ given up, as [Leases](#leases) describes.
 | Implementation | Constructed from                                                   | Adds                                                                                   |
 |----------------|--------------------------------------------------------------------|----------------------------------------------------------------------------------------|
 | fs             | `Roots` (a local root and a root on a remote, named by its ssh alias), a name, labels, a writer for Mutagen's output | `Flush`; `List`, which reads the relays under a label with their ends and states from Mutagen's structured listing (`--template`) |
-| io             | a remote stdio (a command that reaches it), local streams          | —                                                                                      |
+| io             | a remote stdio (a command that reaches it), local streams          | `Close`, for an owner that connects it no more: its one reader of the local input, which outlives each serving, stops waiting for a serving to take what it read, and ends once the input does. `workspace` closes the IO relay a `Join` made when it gives up the lease. |
 | net            | a remote port, a local address, an optional `Filter`               | —                                                                                      |
 
 Reading a relay's state can fail. That is an error, not a fourth state.
@@ -682,7 +682,7 @@ side's connection as two Go channels:
 | Field | What it carries                                                                                         |
 |-------|---------------------------------------------------------------------------------------------------------|
 | `In`  | What the side sends, `Inbound`, in the order it sent it, answers among the rest. It is closed when the side ends, and `Err` then says why. |
-| `Out` | What is sent to the side, `Outbound`. It holds `OutBuffer` messages, so a sender rarely waits; the side takes from it until it is closed, dropping what it can no longer send once it has ended, so a send never waits on a side that has gone. |
+| `Out` | What is sent to the side, `Outbound`. It holds `OutBuffer` messages, so a sender rarely waits; the side takes from it until it is closed, dropping what it can no longer send once it has ended, so a send never waits on a side that has gone; a loop that sends to several sides holds what each has not taken, so it never waits on one either. |
 
 `Inbound` and `Outbound` are a request, a notification or an answer:
 
@@ -948,8 +948,9 @@ flowchart LR
 ```
 
 `Serve` is one loop that waits, with `reflect.Select`, for whatever any side sends first: the client, the
-connection, a chat, or a lookup that found a chat's `Channel`. It changes what it keeps by what arrived, and
-sends it on:
+connection, a chat, or a lookup that found a chat's `Channel`, and for any side taking what is queued for it. It
+changes what it keeps by what arrived, and queues what it sends each side, in order, so a side slow to take holds
+up no other:
 
 - **The client's messages, by kind.** `Connect` opens the agent's connection, once, and goes on to its `Channel`, as
   `List` does. An `Open` or a `Close` goes to the `Channel` of the chat the proxy holds under the chat's ID, else
@@ -966,8 +967,8 @@ sends it on:
   connection's or the client's ends the serving.
 
 A new chat has no ID until the answer to its `Open` names it, and the proxy holds it under that ID from then on.
-When the serving ends, the proxy ends the connection's context, closes every `Out` and waits for every side's `In`
-to close, so the agent has given up what it started.
+When the serving ends, the proxy ends the connection's context, hands each side what is queued for it, closes
+every `Out` and waits for every side's `In` to close, so the agent has given up what it started.
 
 #### Chat states
 
@@ -987,6 +988,8 @@ stateDiagram-v2
     Unopened --> Opening: Open
     Unopened --> Unopened: Suspend
     Opening --> Open: Answered (the answer to its request)
+    Opening --> Opening: Open
+    Open --> Opening: Open
     Opening --> Suspended: Suspend
     Open --> Suspended: Suspend
     Suspended --> Suspended: Suspend
@@ -1002,6 +1005,9 @@ stateDiagram-v2
   answer to the client first and then passes each question it held to the client, bringing its answer back
   to the agent; it takes the chat ID the answer names, and is Open. `Answered` reports whether the answer opened
   the chat: one that comes after a suspend, for an earlier open, opens nothing.
+- **An open of a chat the client waits on opens it again**, as a reload does: the chat is Opening for the later
+  request, keeps the questions it held, and the answer to the earlier open still reaches the client but opens
+  nothing.
 - **A suspend reaches the agent's side of the chat**, which counts the chat as no longer shown, and the chat
   lasts until its project is given up.
 - **Any other event is refused**: it is an error, which ends `Serve`; the chat's state is not changed.
@@ -1021,8 +1027,10 @@ is the handshake the client gets. The same adapter answers every list, the direc
 remote's path map (`workspace.Map`: an existing relay, else the root a new workspace would join, nothing leased)
 and the chats' directories mapped back. When it ends, the connection ends with it. One loop owns what the
 connection keeps: the client's hello and the handshake it got, the lists waiting for their answers, and the
-projects by directory. The proxy, the home adapter, the projects and `Chat`'s lookups reach it on channels, and
-mapping a list's directory, which may ask the remote, runs off it.
+projects by directory. The proxy, the home adapter, the projects and `Chat`'s lookups reach it on channels, it
+holds what the proxy and the home adapter have not taken yet, and mapping a list's directory, which may ask the
+remote, runs off it. One attach of a directory runs at a time: a lookup of a directory being attached waits for
+that attach, and takes its project, or attaches anew when that attach failed.
 
 A chat runs in its project's adapter: one per local directory, the exact directory an `Open` names, or, for a
 chat that a message names and no project holds, the directory the agent's `Lookup` reports, mapped to the local
@@ -1046,7 +1054,9 @@ the project's path map; the client's answer to an adapter's question is mapped b
 waits, with `reflect.Select`, on the adapter's connection, every chat's `Out` and context, and new chats. It sends
 each message the adapter sends on the `Channel` of its chat, an answer on the `Channel` of the chat whose request it
 answers, and what names no chat held on the connection's; it holds what is not taken yet in order and reads the
-adapter only once it is, so it always takes what the proxy sends a chat, and puts it on the adapter's connection. It
+adapter only once it is, so it always takes what the proxy sends a chat, and holds it, in order, for the adapter's
+connection: an adapter slow to read, which may itself wait to be read, never stops the loop. What the proxy sends
+a chat that has ended is dropped, as the chat's `In` is closing. It
 is the only sender on a chat's `In`, and closes it when the chat ends. A chat that joins a project given up
 meanwhile joins a new attach. A `Suspend` never reaches the adapter, which would end the chat: it is answered with
 an `EmptyResult` there.
@@ -1197,7 +1207,7 @@ end.
 | Context  | Ends                                                                                               | Handed to |
 |----------|----------------------------------------------------------------------------------------------------|-----------|
 | run      | at the first SIGINT or SIGTERM                                                                     | everything a command does until its work ends: an attach, `Serve`'s loop |
-| teardown | at its deadline, counted from the start of the teardown or the first signal, whichever is first, or at a second SIGINT or SIGTERM | what gives up what the run holds: `Workspace.Detach`, the detach of every project a chat connection holds, a lease's `Suspend` and `Release`, a Net relay's shutdown |
+| teardown | at its deadline, counted from the start of the teardown or the first signal, whichever is first, or at a second SIGINT or SIGTERM | what gives up what the run holds: `Workspace.Detach`, the detach of every project a chat connection holds, a lease's `Suspend` and `Release`, a Net relay's shutdown, and `air acp`'s wait for the last lines written to the client |
 
 - **The deadline is configurable.** `--teardown-timeout`, or `HERMOD_TEARDOWN_TIMEOUT` when the flag is not given,
   10 s when neither is. `cli` names both. The stand-in takes the variable only, since all its arguments are

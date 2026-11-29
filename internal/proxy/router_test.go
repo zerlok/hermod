@@ -3,6 +3,8 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"log"
 	"strings"
 	"testing"
@@ -123,6 +125,19 @@ func TestServe(t *testing.T) {
 			fromClient(reopen("o2", "c1")).then(map[sideName][]string{sChat1: {call(reopen("o2", "c1"))}}),
 			answerOn(sChat1, "o2", msg("r2", "c1")).then(map[sideName][]string{sClient: {returns("o2", msg("r2", "c1"))}}),
 		)},
+		{name: "an open of a chat the client shows goes to its chat, and the chat stays served", steps: with(opened,
+			fromClient(reopen("o2", "c1")).then(map[sideName][]string{sChat1: {call(reopen("o2", "c1"))}}),
+			answerOn(sChat1, "o2", msg("r2", "c1")).then(map[sideName][]string{sClient: {returns("o2", msg("r2", "c1"))}}),
+			fromClient(msg("p1", "c1")).then(map[sideName][]string{sChat1: {call(msg("p1", "c1"))}}),
+		)},
+		{name: "two opens of a chat being found both go to it, and each answer returns", gated: true, steps: with(nil,
+			fromClient(reopen("o1", "c9")).then(map[sideName][]string{sLog: {"chat o1 chat=c9"}}),
+			fromClient(reopen("o2", "c9")).then(nil),
+			pstep{release: true}.then(map[sideName][]string{sChat1: {call(reopen("o1", "c9")), call(reopen("o2", "c9"))}}),
+			answerOn(sChat1, "o1", msg("r1", "c9")).then(map[sideName][]string{sClient: {returns("o1", msg("r1", "c9"))}}),
+			answerOn(sChat1, "o2", msg("r2", "c9")).then(map[sideName][]string{sClient: {returns("o2", msg("r2", "c9"))}}),
+			fromClient(msg("p1", "c9")).then(map[sideName][]string{sChat1: {call(msg("p1", "c9"))}}),
+		)},
 		{name: "a suspend of a chat the client shows nothing of is answered without the agent", steps: with(nil,
 			fromClient(suspendReq("s1", "c9")).then(map[sideName][]string{sClient: {replies("s1", "empty")}}),
 		)},
@@ -237,6 +252,62 @@ func TestServe(t *testing.T) {
 			}
 			if got := nonEmpty(logged.String()); !sameLines(got, tc.wantLog) {
 				t.Errorf("logged %q, want %q", got, tc.wantLog)
+			}
+		})
+	}
+}
+
+// TestServeWaitsOnNoSlowSide checks that a chat that takes nothing from its
+// Out for a while holds up no other side: the client is still read, and the
+// agent's connection still handed what is for it, and the chat is handed all
+// that queued for it once it takes again.
+func TestServeWaitsOnNoSlowSide(t *testing.T) {
+	cases := []struct {
+		name    string
+		pending int // the messages for the chat while it takes nothing
+	}{
+		{name: "just more than its Out holds", pending: OutBuffer + 2},
+		{name: "several times what its Out holds", pending: 3 * OutBuffer},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, conn := newFakeSide(), newFakeConn()
+			done := make(chan error, 1)
+			go func() {
+				done <- Serve(context.Background(), WithClient(client.channel()), WithAgent(fakeAgent{conn: conn}),
+					WithLog(log.New(io.Discard, "", 0)))
+			}()
+			client.send(hello, true)
+			conn.answer("c1", msg("handshake", ""), false)
+			client.send(openIn("o1", "/w"), true)
+			chat := conn.chat(1)
+			chat.answer("o1", msg("r", "c1"), false)
+			client.await(returns("o1", msg("r", "c1")))
+
+			resume := chat.pause()
+			var want []string
+			for i := range tc.pending {
+				m := msg(fmt.Sprintf("n%d", i), "c1")
+				want = append(want, notify(m))
+			}
+			go func() {
+				for i := range tc.pending {
+					client.send(msg(fmt.Sprintf("n%d", i), "c1"), false)
+				}
+				client.send(listReq("l1", "/w"), true)
+			}()
+			listed := make(chan struct{})
+			go func() { conn.await(call(listReq("l1", "/w"))); close(listed) }()
+			select {
+			case <-listed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the connection was not handed the list while the chat took nothing")
+			}
+			resume()
+			chat.await(want...)
+			client.end(nil)
+			if err := <-done; err != nil {
+				t.Errorf("Serve() = %v", err)
 			}
 		})
 	}
