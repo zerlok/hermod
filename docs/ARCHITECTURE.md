@@ -726,13 +726,17 @@ the `Registry` it is built with. It uses the standard library only.
   `Context` is derived from it, ended by a `$/cancel_request` that names that request. The connection's end ends
   every call and every arrived request's `Context`.
 - **A registry types every method.** The `Registry` holds a typed handler for each method: it decodes the params
-  into the method's Go type and checks them with that type's `Validate`, and, for a request, names the type a
-  `Call` decodes its answer into. `acp.Standard` registers ACP's methods; `air.Register` adds Air's own to the same
+  into the method's Go type in one decode and validates them, and, for a request, names the type a `Call` decodes
+  its answer into. It also knows each method by its params' Go type, so `Call`, `Notify` and `Return` send any
+  `session.Message` whose type is registered for a request or notification of that kind, validated as an arrived
+  one is; any other is refused before it reaches the wire. `acp.Standard` registers ACP's methods; `air.Register` adds Air's own to the same
   registry ([Air's messages](#airs-messages)). A request whose method has no handler is answered `-32601`, method
   not found, and one whose params do not decode or validate `-32602`, invalid params; a notification either way is
   logged and dropped. Nothing reaches `Receive` undecoded.
-- **One type per message.** Each type gives its own `Kind`, `Chat` and `Dir`, and maps the fields it declares as
-  paths. Every type declares ACP's `_meta`, kept as a decoded JSON value whose strings `pathmap.Value` takes through
+- **One type per message, its rules in tags.** Each type gives its own `Kind`, `Chat` and `Dir`. A field says by
+  its `acp` tag whether it holds a `path`, a `uri`, or is `required`; one walker maps the paths and one validator
+  checks the required members, that each union holds one variant, and the few rules of a type's own that no tag
+  says. A JSON-RPC ID is a typed `ID`, a number or a string. Every type declares ACP's `_meta`, kept as a decoded JSON value whose strings `pathmap.Value` takes through
   the function `Mapped` is handed, as
   is any other field ACP leaves free-form; so `initialize`'s `_meta.jetbrains.air` reaches each adapter and a path
   in Air's extensions crosses mapped.
