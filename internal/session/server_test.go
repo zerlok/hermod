@@ -41,14 +41,14 @@ type errLog struct {
 
 func (l *errLog) Close() error { l.closed = true; return nil }
 
-// TestAttachServer checks that a Server's attach starts the program as a
+// TestServe checks that a Server's attach starts the program as a
 // line stream in the workspace's root when no worker runs it, removes and
 // starts again an Exited one, joins a Running one, and says which once the
 // caller's streams reach it; that it detaches when the program's stream ends
 // or the caller's context does, and ends the worker too when that context
 // ended with ErrServed; and that an attach that cannot open the workspace, or
 // whose line stream another reader holds, reports nothing ready.
-func TestAttachServer(t *testing.T) {
+func TestServe(t *testing.T) {
 	stream := workspace.LineStream.String()
 	cases := []struct {
 		name        string
@@ -111,7 +111,7 @@ func TestAttachServer(t *testing.T) {
 				ready := make(chan bool, 1)
 				done := make(chan error, 1)
 				go func() {
-					done <- Attach(ctx, append(base, WithServer(Server{Start: fakeAgent{f: f}.Adapter, Ready: ready}),
+					done <- Serve(ctx, Server{Start: fakeAgent{f: f}.Adapter, Ready: ready}, append(base,
 						WithStreams(workspace.Streams{In: strings.NewReader(""), Out: io.Discard}))...)
 				}()
 				<-ready
@@ -125,7 +125,7 @@ func TestAttachServer(t *testing.T) {
 			fromServer, out := io.Pipe()
 			done := make(chan error, 1)
 			go func() {
-				done <- Attach(ctx, append(base, WithServer(Server{Start: fakeAgent{f: f}.Adapter, Ready: ready}),
+				done <- Serve(ctx, Server{Start: fakeAgent{f: f}.Adapter, Ready: ready}, append(base,
 					WithStreams(workspace.Streams{In: in, Out: out}))...)
 				_ = out.Close()
 				_ = in.Close()
@@ -214,11 +214,11 @@ func TestAttachServerErrors(t *testing.T) {
 					return l, nil
 				}
 			}
-			err := Attach(context.Background(), WithRemote(f.remote()), WithLocal(testLocal(t)), WithDir(api, workspace.Worktree{}),
-				WithTeardown(unbounded), WithLog(log.New(&logged, "", 0)), WithServer(server),
+			err := Serve(context.Background(), server, WithRemote(f.remote()), WithLocal(testLocal(t)), WithDir(api, workspace.Worktree{}),
+				WithTeardown(unbounded), WithLog(log.New(&logged, "", 0)),
 				WithStreams(workspace.Streams{In: strings.NewReader(""), Out: io.Discard}))
 			if err != nil {
-				t.Fatalf("Attach: %v", err)
+				t.Fatalf("Serve: %v", err)
 			}
 			for _, want := range tc.wantLog {
 				if !strings.Contains(logged.String(), want) {

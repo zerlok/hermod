@@ -55,8 +55,8 @@ type Server struct {
 type serverDeps struct {
 	// home starts the adapter that serves no project.
 	home func(ctx context.Context) (in io.WriteCloser, out io.Reader, wait func() error, err error)
-	// attach runs one project's attach, as session.Attach does.
-	attach func(ctx context.Context, opts ...session.AttachOption) error
+	// serve runs one project's attach of its adapter, as session.Serve does.
+	serve func(ctx context.Context, s session.Server, opts ...session.AttachOption) error
 	// paths is the path map of the remote's workspaces that maps dirs too.
 	paths func(ctx context.Context, dirs ...string) (pathmap.Map, error)
 	// locate is where a chat runs: its directory on the remote.
@@ -75,8 +75,8 @@ func NewServer(a Agent, cfg ServerConfig) Server {
 		s.log = log.New(io.Discard, "", 0)
 	}
 	s.deps = serverDeps{
-		home:   s.startHome,
-		attach: session.Attach,
+		home:  s.startHome,
+		serve: session.Serve,
 		paths: func(ctx context.Context, dirs ...string) (pathmap.Map, error) {
 			return workspace.Map(ctx, s.base.Remote, s.base.Local, dirs...)
 		},
@@ -301,7 +301,7 @@ func (c *connection) fromProxy(o proxy.Outbound) {
 	}
 	switch o.Message.Kind() {
 	case proxy.Connect:
-		hello := acp.WithoutClientCapabilities(o.Message) // the claude should provide capabilities; for now acp knows which capabilities should be dropped (terminal & fs)
+		hello := acp.WithClientCapabilities(o.Message, adapterCapabilities)
 		c.hello = hello
 		c.hellos[o.Request] = true
 		o.Message = hello
@@ -442,6 +442,16 @@ func (c *connection) locate(ctx context.Context, id proxy.ChatID) (proxy.Path, e
 		return "", err
 	}
 	return proxy.Path(paths.ToLocal(conv.Dir)), nil
+}
+
+// adapterCapabilities are what of the client's capabilities every adapter
+// is offered: none that acts on the client's own workstation, its files and
+// its terminals. An adapter runs on the remote, and would ask the client to
+// read, write or run there under the remote's paths; what it runs, it runs
+// where it is.
+func adapterCapabilities(c acp.ClientCapabilities) acp.ClientCapabilities {
+	c.FS, c.Terminal = nil, nil
+	return c
 }
 
 // mappedError is an error the other side answered with that names paths.

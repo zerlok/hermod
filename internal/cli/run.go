@@ -33,6 +33,7 @@ type attachIntent struct {
 	forwards []session.Forward
 	dryRun   bool
 	teardown time.Duration // bounds the detach
+	once     bool          // a call that ends by itself: run once, with no worker and no relay
 }
 
 // local is what a command reads of this workstation, resolved once.
@@ -63,8 +64,9 @@ type attachOutput struct {
 }
 
 // runAttach builds the session's request and runs it, writing Hermod's own
-// output to out. The request is that of a long-running process, with more
-// after it, such as those of the command line of an agent the stand-in runs.
+// output to out: attached, or run once when the intent says so. The request
+// is that of a long-running process, with more after it, such as those of the
+// command line of an agent the stand-in runs.
 func (a app) runAttach(ctx context.Context, in attachIntent, out attachOutput, more ...session.AttachOption) error {
 	l, err := a.readLocal()
 	if err != nil {
@@ -88,7 +90,11 @@ func (a app) runAttach(ctx context.Context, in attachIntent, out attachOutput, m
 	if main, root, ok := git.MainWorktree(ctx, a.local, dir); ok {
 		tree = workspace.Worktree{Main: main, Root: root}
 	}
-	return a.attach(ctx, append([]session.AttachOption{
+	start := a.attach
+	if in.once {
+		start = a.run
+	}
+	return start(ctx, append([]session.AttachOption{
 		session.WithRemote(remote),
 		session.WithLocal(a.workspaceLocal(l.home, setup)),
 		session.WithDir(dir, tree),
@@ -97,6 +103,7 @@ func (a app) runAttach(ctx context.Context, in attachIntent, out attachOutput, m
 		session.WithName(name),
 		session.WithForwards(in.forwards...),
 		session.WithEnv(envs.Parse(a.environ())),
+		session.WithReadFile(a.readFile),
 		session.WithIdentity(session.Identity{Name: identity.Name, Email: identity.Email}),
 		session.WithStreams(workspace.Streams{In: a.stdin, Out: a.stdout, Err: a.stderr}),
 		session.WithTeardown(a.teardown(in.teardown)),
@@ -104,10 +111,10 @@ func (a app) runAttach(ctx context.Context, in attachIntent, out attachOutput, m
 	}, more...)...)
 }
 
-// runChat serves Air's one ACP connection on stdin and stdout. stdout is the
-// connection, so Hermod's own lines go to stderr. Each detach is bounded by
-// teardown.
-func (a app) runChat(ctx context.Context, host string, teardown time.Duration) error {
+// runProxy proxies Air's one ACP connection, on stdin and stdout, to Claude on
+// the remote. stdout is the connection, so Hermod's own lines go to stderr.
+// Each detach is bounded by teardown.
+func (a app) runProxy(ctx context.Context, host string, teardown time.Duration) error {
 	l, err := a.readLocal()
 	if err != nil {
 		return err
@@ -139,7 +146,7 @@ func (a app) runChat(ctx context.Context, host string, teardown time.Duration) e
 		Log:    logger,
 	})
 	client := acp.NewConn(ctx, a.stdin, a.stdout, registry, acp.Client, logger)
-	err = a.chat(ctx,
+	err = a.proxy(ctx,
 		proxy.WithClient(client.Channel()),
 		proxy.WithAgent(server),
 		proxy.WithLog(logger),
@@ -233,13 +240,8 @@ func (a app) remoteReader(host string) shell.Executor {
 	return shell.NewLogin(shell.NewSSH(a.local, host))
 }
 
-// claudeAgent builds Claude answering through an executor, reading this
-// workstation's files with readFile.
-func claudeAgent(readFile func(name string) ([]byte, error)) func(exec shell.Executor) claude.Agent {
-	return func(exec shell.Executor) claude.Agent {
-		return claude.New(claude.Config{Exec: exec, ReadFile: readFile})
-	}
-}
+// claudeAgent builds Claude answering through exec.
+func claudeAgent(exec shell.Executor) claude.Agent { return claude.New(claude.Config{Exec: exec}) }
 
 // remoteClaude is Claude answering for the remote host, asked through the
 // remote's reader.

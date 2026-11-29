@@ -95,7 +95,7 @@ func (a Agent) Start(ctx context.Context, ex shell.Executor, l agent.Launch) err
 	}
 	return run(ctx, ex,
 		shell.WithArgs(args...),
-		shell.WithDir(l.Paths.ToRemote(path.Clean(l.Dir))),
+		shell.WithDir(l.Dir),
 		shell.WithEnv(l.Env.SelectKeys(declared)),
 	)
 }
@@ -125,7 +125,7 @@ func (a Agent) read(l agent.Launch) (rewriter, error) {
 	if !path.IsAbs(l.Dir) {
 		return rewriter{}, fmt.Errorf("claude: directory %q is not absolute", l.Dir)
 	}
-	r := rewriter{agent: a, dir: l.Dir, paths: l.Paths}
+	r := rewriter{path: orSame(l.Path), read: l.Read}
 	return r, r.rewrite(l.Args[1:])
 }
 
@@ -146,7 +146,7 @@ func (a Agent) Adapter(ctx context.Context, ex shell.Executor, l agent.Launch) e
 	}
 	return run(ctx, ex,
 		shell.WithArgs("sh", "-c", adapterScript, "adapter"),
-		shell.WithDir(l.Paths.ToRemote(path.Clean(l.Dir))),
+		shell.WithDir(l.Dir),
 		shell.WithEnv(l.Env.SelectKeys(declared)),
 	)
 }
@@ -201,9 +201,8 @@ type file struct {
 
 // rewriter carries a conversation's arguments to where it runs.
 type rewriter struct {
-	agent    Agent
-	dir      string // the caller's directory, which a relative file is under
-	paths    pathmap.Map
+	path     func(p string) string             // where a path of the caller's is, where it runs
+	read     func(name string) ([]byte, error) // reads a file of the caller's
 	words    []word
 	files    []file
 	settings secret.Token
@@ -221,7 +220,7 @@ func (r *rewriter) rewrite(words []string) error {
 		switch {
 		case name == "--":
 			r.literal("--")
-			r.literal(mapWords(words[i+1:], r.paths)...)
+			r.literal(mapWords(words[i+1:], r.path)...)
 			return nil
 		case name == "--settings" && (inline || i+1 < len(words)):
 			if !inline {
@@ -259,9 +258,9 @@ func (r *rewriter) rewrite(words []string) error {
 				r.words = append(r.words, word{text: f.name, file: true})
 			}
 		case inline:
-			r.literal(name + "=" + mapWord(value, r.paths))
+			r.literal(name + "=" + mapWord(value, r.path))
 		default:
-			r.literal(mapWord(words[i], r.paths))
+			r.literal(mapWord(words[i], r.path))
 		}
 	}
 	return nil
@@ -272,20 +271,16 @@ func (r *rewriter) rewrite(words []string) error {
 func (r *rewriter) document(option, value string) (secret.Token, error) {
 	content := []byte(value)
 	if !isInline(value) {
-		if r.agent.cfg.ReadFile == nil {
-			return secret.Token{}, fmt.Errorf("claude: %s %s: no reader of local files", option, value)
+		if r.read == nil {
+			return secret.Token{}, fmt.Errorf("claude: %s %s: no reader of the caller's files", option, value)
 		}
-		name := value
-		if !path.IsAbs(name) {
-			name = path.Join(r.dir, name)
-		}
-		read, err := r.agent.cfg.ReadFile(name)
+		read, err := r.read(value)
 		if err != nil {
 			return secret.Token{}, fmt.Errorf("claude: %s: %w", option, err)
 		}
 		content = read
 	}
-	mapped, err := mapJSON(content, r.paths)
+	mapped, err := mapJSON(content, r.path)
 	if err != nil {
 		return secret.Token{}, fmt.Errorf("claude: %s %s: %w", option, describe(value), err)
 	}
@@ -332,37 +327,45 @@ func (r *rewriter) command(place func(name string, content secret.Token) string)
 // looked up, or named in an error, as a path.
 func isInline(value string) bool { return strings.HasPrefix(strings.TrimSpace(value), "{") }
 
-func mapWords(words []string, paths pathmap.Map) []string {
+func mapWords(words []string, toRemote func(string) string) []string {
 	out := make([]string, len(words))
 	for i, w := range words {
-		out[i] = mapWord(w, paths)
+		out[i] = mapWord(w, toRemote)
 	}
 	return out
 }
 
+// orSame is toRemote, or the identity when it is nil.
+func orSame(toRemote func(string) string) func(string) string {
+	if toRemote == nil {
+		return func(p string) string { return p }
+	}
+	return toRemote
+}
+
 // mapWord maps one argument: a JSON value through every string inside it, any
 // other word as a path.
-func mapWord(w string, paths pathmap.Map) string {
+func mapWord(w string, toRemote func(string) string) string {
 	trimmed := strings.TrimSpace(w)
 	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
-		if mapped, err := mapJSON([]byte(w), paths); err == nil {
+		if mapped, err := mapJSON([]byte(w), toRemote); err == nil {
 			return string(mapped)
 		}
 	}
-	return paths.ToRemote(w)
+	return toRemote(w)
 }
 
 // mapJSON maps every string of one JSON document to the remote. A document
 // with no path in it is kept as written, since re-encoding would reformat the
 // caller's own text, such as a prompt.
-func mapJSON(doc []byte, paths pathmap.Map) ([]byte, error) {
+func mapJSON(doc []byte, toRemote func(string) string) ([]byte, error) {
 	v, err := decodeDocument(doc)
 	if err != nil {
 		return nil, err
 	}
 	changed := false
 	v = pathmap.Value(v, func(s string) string {
-		out := paths.ToRemote(s)
+		out := toRemote(s)
 		changed = changed || out != s
 		return out
 	})

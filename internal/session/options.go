@@ -52,9 +52,9 @@ func WithArgs(args ...string) AttachOption {
 	return attachOptionFunc(func(r *AttachRequest) { r.Args = args })
 }
 
-// WithServer runs the server s serves the caller with, instead of Args.
-func WithServer(s Server) AttachOption {
-	return attachOptionFunc(func(r *AttachRequest) { r.Server = &s })
+// WithReadFile reads the caller's files a start's arguments may name.
+func WithReadFile(read func(name string) ([]byte, error)) AttachOption {
+	return attachOptionFunc(func(r *AttachRequest) { r.ReadFile = read })
 }
 
 // WithName is the key of the worker of a command no agent runs.
@@ -71,12 +71,6 @@ func WithConversation(a agent.Agent, id string) AttachOption {
 // WithPlaces adds FS relays a start needs besides the project's.
 func WithPlaces(places ...Place) AttachOption {
 	return attachOptionFunc(func(r *AttachRequest) { r.Places = append(r.Places, places...) })
-}
-
-// WithRunOnce runs the command a single time on the remote with the caller's
-// streams, with no worker and no relay.
-func WithRunOnce() AttachOption {
-	return attachOptionFunc(func(r *AttachRequest) { r.Once = true })
 }
 
 // WithHookClient aims the hooks whose URL isHook accepts at the client.

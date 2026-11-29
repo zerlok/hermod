@@ -77,7 +77,11 @@ var chatArgs = []string{airCmd, acpCmd, agentClaude}
 // call, injected so a test runs no command and reads no real environment.
 type app struct {
 	attach func(context.Context, ...session.AttachOption) error
-	chat   func(context.Context, ...proxy.Option) error
+	run    func(context.Context, ...session.AttachOption) error // a call that runs once
+	proxy  func(context.Context, ...proxy.Option) error
+	// readFile reads a file of this workstation's that a command's arguments
+	// name.
+	readFile func(name string) ([]byte, error)
 	// newServer builds the agent a chat client is served by.
 	newServer func(a claude.Agent, cfg claude.ServerConfig) proxy.Agent
 	configure func(air.Request) (air.Result, error)
@@ -130,16 +134,16 @@ func Run() int {
 	defer signal.Stop(brokenPipe)
 
 	a := app{
-		attach: session.Attach, chat: proxy.Serve, configure: air.Configure,
+		attach: session.Attach, run: session.Run, proxy: proxy.Serve, configure: air.Configure,
 		newServer: func(a claude.Agent, cfg claude.ServerConfig) proxy.Agent { return claude.NewServer(a, cfg) },
 		teardown:  contexts.teardown,
 		local:     shell.NewLocal(), dryRun: shell.NewDryRun,
 		cwd: os.Getwd, home: os.UserHomeDir, hostname: os.Hostname,
 		lookupEnv: os.LookupEnv, environ: os.Environ, executable: os.Executable,
-		newClaude: claudeAgent(readOnce(os.ReadFile)),
-		terminal:  func() bool { return isTerminal(os.Stdin) && isTerminal(os.Stdout) },
-		openLog:   openLog,
-		stdin:     os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
+		newClaude: claudeAgent, readFile: readOnce(os.ReadFile),
+		terminal: func() bool { return isTerminal(os.Stdin) && isTerminal(os.Stdout) },
+		openLog:  openLog,
+		stdin:    os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
 	}
 	return exitCode(execute(contexts.run, a, os.Args), os.Stderr)
 }
@@ -355,7 +359,7 @@ func newACPCmd(a app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.runChat(cmd.Context(), remote, timeout)
+			return a.runProxy(cmd.Context(), remote, timeout)
 		},
 	}
 }

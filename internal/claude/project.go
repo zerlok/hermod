@@ -90,7 +90,6 @@ func (c *connection) attach(ctx context.Context, dir proxy.Path, hello proxy.Mes
 	}
 	opts := append(append([]session.AttachOption(nil), s.cfg.Attach...),
 		session.WithDir(string(dir), tree),
-		session.WithServer(session.Server{Start: s.agent.Adapter, Ready: ready, Errors: s.cfg.Errors}),
 		session.WithStreams(workspace.Streams{In: in, Out: out}),
 	)
 	if s.cfg.Identity != nil {
@@ -98,7 +97,7 @@ func (c *connection) attach(ctx context.Context, dir proxy.Path, hello proxy.Mes
 	}
 	go func() {
 		defer close(p.done)
-		p.err = s.deps.attach(actx, opts...)
+		p.err = s.deps.serve(actx, session.Server{Start: s.agent.Adapter, Ready: ready, Errors: s.cfg.Errors}, opts...)
 		_ = out.CloseWithError(io.EOF)
 		_ = in.Close()
 	}()

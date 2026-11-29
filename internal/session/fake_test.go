@@ -555,7 +555,7 @@ func (a fakeAgent) Start(ctx context.Context, ex shell.Executor, l agent.Launch)
 	}
 	var args []string
 	for _, word := range l.Args {
-		args = append(args, l.Paths.ToRemote(word))
+		args = append(args, l.Path(word))
 	}
 	var placed []string
 	for _, f := range a.files {
@@ -584,7 +584,7 @@ func (a fakeAgent) Adapter(ctx context.Context, ex shell.Executor, l agent.Launc
 func (a fakeAgent) run(ctx context.Context, ex shell.Executor, args []string, l agent.Launch) error {
 	_, err := shell.RunText(ctx, ex, shell.Command{
 		Args: args,
-		Dir:  l.Paths.ToRemote(l.Dir),
+		Dir:  l.Dir,
 		Env:  l.Env.SelectKeys(func(key string) bool { return strings.HasPrefix(key, "AGENT_") }),
 	})
 	return err

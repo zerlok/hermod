@@ -78,7 +78,7 @@ func TestAttachOptions(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			argv := strings.Fields(tc.argv)
-			opts, err := Agent{}.AttachOptions(argv, Agent{}, !tc.noTerminal)
+			opts, once, err := Agent{}.AttachOptions(argv, Agent{}, !tc.noTerminal)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("AttachOptions() error = %v, want %v", err, tc.wantErr)
 			}
@@ -88,7 +88,7 @@ func TestAttachOptions(t *testing.T) {
 			req := session.NewAttachRequest(opts...)
 			got, id := command, ""
 			switch {
-			case req.Once:
+			case once:
 				got = runsOnce
 			case req.Conversation != nil:
 				got, id = conversation, req.Conversation.ID

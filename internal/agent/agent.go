@@ -2,8 +2,10 @@
 // operations the core asks of it, and the values they answer with. An agent
 // performs every operation itself, through the shell.Executor it is built with
 // or the one it is handed to start a conversation, so one agent may run
-// commands while another reads a database. It is handed a path map and
-// executors, and never learns which workstation an executor reaches or how.
+// commands while another reads a database. It is handed executors, and the
+// paths and files of its caller through the Launch, and never learns which
+// workstation an executor reaches, how a path is carried, or where the caller
+// is.
 package agent
 
 import (
@@ -13,7 +15,6 @@ import (
 	"time"
 
 	"github.com/zerlok/hermod/internal/envs"
-	"github.com/zerlok/hermod/internal/pathmap"
 	"github.com/zerlok/hermod/internal/secret"
 	"github.com/zerlok/hermod/internal/shell"
 )
@@ -39,13 +40,18 @@ var ErrUnknown = errors.New("agent: the program has no such conversation")
 
 // Launch is what a start is given.
 type Launch struct {
-	// Args are the caller's arguments, program first, with local paths.
+	// Args are the caller's arguments, program first, as the caller gave
+	// them: only the agent knows which of them name paths.
 	Args []string
-	// Dir is the directory the caller works in, on the caller's workstation,
-	// absolute: a relative path in Args is relative to it.
+	// Dir is the directory the start runs in, absolute: a relative path in
+	// Args is relative to it, as it is to the caller's.
 	Dir string
-	// Paths maps the caller's paths to where the start runs.
-	Paths pathmap.Map
+	// Path is where an absolute path of the caller's is, where the start
+	// runs; any other word is returned as it is.
+	Path func(p string) string
+	// Read reads a file the caller's arguments name, as the caller sees it: a
+	// relative name is under the caller's directory.
+	Read func(name string) ([]byte, error)
 	// Env is the caller's environment; the agent takes from it only the
 	// variables it declares, so a local credential never travels by default.
 	Env envs.Vars

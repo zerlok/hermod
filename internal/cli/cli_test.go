@@ -36,10 +36,12 @@ type attachView struct {
 	conversation       string // the conversation's ID, "" for none
 }
 
-func viewAttach(req session.AttachRequest, r *recorder) attachView {
+// viewAttach is the n-th request the core was handed.
+func viewAttach(n int, r *recorder) attachView {
+	req := r.attached[n]
 	v := attachView{
 		remote: req.Remote.Host, remoteHome: req.Remote.Home,
-		dir: req.Dir, name: req.Name, args: req.Args, forwards: req.Forwards, once: req.Once,
+		dir: req.Dir, name: req.Name, args: req.Args, forwards: req.Forwards, once: r.once[n],
 		origin: req.Local.Origin, locks: req.Local.Locks,
 		in: r.streamName(req.Streams.In), out: r.streamName(req.Streams.Out), err: r.streamName(req.Streams.Err),
 	}
@@ -157,11 +159,14 @@ func TestAttachResolves(t *testing.T) {
 				t.Fatalf("attached %d times, want once", len(r.attached))
 			}
 			req := r.attached[0]
-			if got := viewAttach(req, r); !reflect.DeepEqual(got, tc.want) {
+			if got := viewAttach(0, r); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("request\n%+v\nwant\n%+v", got, tc.want)
 			}
 			if req.IsHook == nil {
 				t.Error("no hook test given")
+			}
+			if req.ReadFile == nil {
+				t.Error("no reader of the caller's files given")
 			}
 		})
 	}
@@ -685,26 +690,6 @@ func TestIsTerminal(t *testing.T) {
 			}
 			if got := isTerminal(tc.f); got != tc.want {
 				t.Errorf("isTerminal = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestParseSSHHosts(t *testing.T) {
-	cases := []struct {
-		name   string
-		config string
-		want   []string
-	}{
-		{"concrete aliases, sorted", "Host prod-box\nHost dev a\n", []string{"a", "dev", "prod-box"}},
-		{"patterns left out", "Host *\nHost web-?\nHost prod\n", []string{"prod"}},
-		{"case-insensitive keyword, duplicates once", "host prod\nHOST prod\n", []string{"prod"}},
-		{"none", "Match all\n", nil},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := parseSSHHosts(strings.NewReader(tc.config)); !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("hosts %q, want %q", got, tc.want)
 			}
 		})
 	}

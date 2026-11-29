@@ -31,7 +31,7 @@ func (a app) standIn(ctx context.Context, claudeArgs []string) (err error) {
 		return err
 	}
 	args := append([]string{claude.Program}, claudeArgs...)
-	opts, err := a.remoteClaude(remote).AttachOptions(args, a.localClaude(), a.terminal())
+	opts, once, err := a.remoteClaude(remote).AttachOptions(args, a.localClaude(), a.terminal())
 	if errors.Is(err, claude.ErrNoTerminal) {
 		return fmt.Errorf("%w; a program holds one through `hermod %s`", err, strings.Join(chatArgs, " "))
 	}
@@ -52,7 +52,7 @@ func (a app) standIn(ctx context.Context, claudeArgs []string) (err error) {
 	}
 	own, finish := a.sessionLog(filepath.Join(logDir(l.home, a.lookupEnv), key+".log"))
 	defer func() { finish(err) }()
-	return a.runAttach(ctx, attachIntent{remote: remote, args: args, teardown: timeout}, attachOutput{plan: own, logs: own, setup: own}, opts...)
+	return a.runAttach(ctx, attachIntent{remote: remote, args: args, teardown: timeout, once: once}, attachOutput{plan: own, logs: own, setup: own}, opts...)
 }
 
 // sessionLog is where the stand-in writes its own output: the log at name and

@@ -1,6 +1,10 @@
 package proxy
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/zerlok/hermod/internal/fsm"
+)
 
 // chatContext is what a chat's states work on besides the state itself: the
 // chat's identity and its way to the client.
@@ -25,7 +29,7 @@ type answer struct {
 }
 
 // ChatSM is the machine a chat's state is handed with every event.
-type ChatSM = StateMachine[ChatState]
+type ChatSM = fsm.Control[ChatState]
 
 // ChatState is one state of a chat, with the chat's events as its methods. A
 // state handles the events that mean something in it, hands the client what
@@ -51,14 +55,14 @@ type ChatState interface {
 // an event by calling one of its methods and reads the outcome from what the
 // method returns.
 type ChatControl struct {
-	sm   StateMachineImpl[ChatState]
+	sm   fsm.Machine[ChatState]
 	chat chatContext
 }
 
 // newChat is a chat the client has not asked for yet: a new one, with no ID,
 // or one the client names, which the agent replays when it is opened.
 func newChat(id ChatID, toClient func(Inbound) error, respond func(request Token, msg Message, result Result, err error) error) *ChatControl {
-	return &ChatControl{sm: StateMachineImpl[ChatState]{state: newChatUnopened()}, chat: chatContext{
+	return &ChatControl{sm: fsm.New[ChatState](newChatUnopened()), chat: chatContext{
 		id: id, toClient: toClient,
 		answer: func(request Token, a answer) error { return respond(request, a.msg, a.result, a.err) },
 	}}
@@ -71,7 +75,7 @@ func (c *ChatControl) ID() ChatID { return c.chat.id }
 // Open opens the chat for the client's request, which the answer that opens
 // it returns to.
 func (c *ChatControl) Open(request Token) error {
-	_, err := fire(&c.sm, func(s ChatState) (struct{}, error) {
+	_, err := fsm.Fire(&c.sm, func(s ChatState) (struct{}, error) {
 		c.chat.request = request
 		return struct{}{}, s.Open(&c.sm, &c.chat)
 	})
@@ -86,20 +90,20 @@ func (c *ChatControl) Answered(request Token, msg Message, result Result, err er
 		return false, nil
 	}
 	a := answer{msg: msg, result: result, err: err}
-	return fire(&c.sm, func(s ChatState) (bool, error) { return s.Answered(&c.sm, &c.chat, a) })
+	return fsm.Fire(&c.sm, func(s ChatState) (bool, error) { return s.Answered(&c.sm, &c.chat, a) })
 }
 
 func (c *ChatControl) Output(in Inbound) error {
-	_, err := fire(&c.sm, func(s ChatState) (struct{}, error) { return struct{}{}, s.Output(&c.sm, &c.chat, in) })
+	_, err := fsm.Fire(&c.sm, func(s ChatState) (struct{}, error) { return struct{}{}, s.Output(&c.sm, &c.chat, in) })
 	return err
 }
 
 func (c *ChatControl) Suspend() (bool, error) {
-	return fire(&c.sm, func(s ChatState) (bool, error) { return s.Suspend(&c.sm, &c.chat) })
+	return fsm.Fire(&c.sm, func(s ChatState) (bool, error) { return s.Suspend(&c.sm, &c.chat) })
 }
 
 func (c *ChatControl) Close() (bool, error) {
-	return fire(&c.sm, func(s ChatState) (bool, error) { return s.Close(&c.sm, &c.chat) })
+	return fsm.Fire(&c.sm, func(s ChatState) (bool, error) { return s.Close(&c.sm, &c.chat) })
 }
 
 // refused is embedded by every state: an event the state does not handle is

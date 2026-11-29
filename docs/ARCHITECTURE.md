@@ -264,19 +264,21 @@ Two of these stores are files Hermod writes itself:
 | Package     | Represents                                           | Constraints                                                                                                                                                                                                      | Declares                                                                     |
 |-------------|------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------|
 | `cli`       | the process's interface | The only package that reads the arguments, the environment and the process's streams, and the one place every variable Hermod reads is named. Builds everything a command needs from the other adapters and hands it into the core: the agent implementation and the chat server it serves through, the shells, the developer's git facts, the ACP connection and Air's own messages, and the contexts a command runs and tears down under ([Shutdown](#shutdown)): the only package that makes a root context. Decides nothing from a state. | the commands |
-| `session`   | [Session](#session) | Decides from states what to do for a pair of agent and worker states. Reaches relays and workers only through `workspace` (`relay.Filter` excepted), and an agent only through `agent.Agent`. Hosts a `Server`, a program that serves the caller over its stdio, in the workspace's one server worker, the way it hosts a conversation's worker. Keeps nothing past the process. | `Attach`, `AttachRequest`, `Server`, `ErrServed`, `ExitStatus` |
-| `proxy`     | a chat client's one connection | Routes only: one loop waits on every side's channel (the client's, the agent's connection's, each chat's), and sends each message on to the side it is for: the client's hello and lists to the connection, a chat's messages to that chat's channel, found when it is not held yet, and every answer back to the side whose request it answers, under the token that request was sent with. Keeps what the client sees of each chat. Declares the messages it routes by what they mean to it (start the connection, list the chats, open, suspend or close a chat, or pass through) and the channels they travel on; never a wire format, a request ID, a path map or a workspace. Imports no package of Hermod's. | `Serve`, `Agent`, `Connection`, `Channel`, `Inbound`, `Outbound`, `Token`, `Message`, `Kind`, `Result`, `Handshake` |
+| `session`   | [Session](#session) | Decides from states what to do for a pair of agent and worker states. Reaches relays and workers only through `workspace` (`relay.Filter` excepted), and an agent only through `agent.Agent`. Three calls take the same options: `Attach` runs a command in a worker, `Serve` hosts a `Server`, a program that serves the caller over its stdio, in the workspace's one server worker, the way `Attach` hosts a conversation's worker, and `Run` runs a command once. Builds an agent's `Launch`: the caller's directory and paths as the remote has them, and the caller's files read where the caller is. Keeps nothing past the process. | `Attach`, `Serve`, `Run`, `AttachRequest`, `Server`, `ErrServed`, `ExitStatus` |
+| `proxy`     | a chat client's one connection | Routes only: one loop waits on every side's channel (the client's, the agent's connection's, each chat's), and sends each message on to the side it is for: the client's hello and lists to the connection, a chat's messages to that chat's channel, found when it is not held yet, and every answer back to the side whose request it answers, under the token that request was sent with. Keeps what the client sees of each chat. Declares the messages it routes by what they mean to it (start the connection, list the chats, open, suspend or close a chat, or pass through) and the channels they travel on; never a wire format, a request ID, a path map or a workspace. Imports no package of Hermod's but `fsm`. | `Serve`, `Agent`, `Connection`, `Channel`, `Inbound`, `Outbound`, `Token`, `Message`, `Kind`, `Result`, `Handshake` |
 | `workspace` | [Workspace](#workspace) | The only package that imports both `relay` and `worker`, and the one that names and tags them. Its state is computed on every call. | `Workspace`, `State`, `Members` |
 | `relay`     | [Relay](#relay), [Leases](#leases) | The only package that takes a lock. FS runs the `mutagen` command; Net runs `ssh -R` and a listener in this process; IO copies between local streams and a remote stdio it is handed. The one place Mutagen's rules for a name and a label value are kept. | `Relay`, `State`, `Lease`, `Filter`, `Roots`, `Label`, `NameWord`; a constructor for each kind |
 | `worker`    | [Worker](#worker)                                    | Lifecycle only: key, tags, state, start, close and remove, through `shell`'s tmux on the remote; builds no tmux command, and keeps each tag as a tmux user option. Does not know what its process is. Holds the [scripts](#remote-scripts) a worker starts with. | `Worker`, `State`, `Spec`, `Form`, `Stdio`, `List`                           |
 | `agent`     | [Agent](#agent), the contract                        | Interfaces of behaviour, performed through a `shell.Executor` an agent is handed. No dependency but the foundation. | `Agent`, `State`, `Conversation`, `Launch`, `Hook`, `ErrUnknown` |
-| `claude`    | [Agent](#agent), for Claude Code | The only package that knows Claude Code's arguments, files, settings format and ACP adapter program. Three parts: Claude as an agent; the [attach](#session) a `claude` command line asks for, as `session` options; and the `Server` that serves a chat client through Claude's ACP adapter ([Chat](#chat-hermod-air-acp)). Runs its commands through the `shell.Executor` it is built with, and a project's adapter through `session.Attach`; knows nothing of Air, ports or tokens. | `Agent` (implements `agent.Agent`; `AttachOptions`), `Server` (implements `proxy.Agent`) |
-| `acp`       | the ACP wire format, and its messages as the proxy's | A JSON-RPC 2.0 connection, one message per line, that knows no method, numbers its own requests and writes every message as it is given. A registry of typed handlers, one Go type for each of ACP's messages, decodes and validates a message fully or rejects it, and gives each the `Kind`, chat, directory, `Result` and paths the proxy reads. Routes nothing itself. | `Conn` (implements `proxy.Channel`), `Registry`, `Standard`, `WithoutClientCapabilities` |
+| `claude`    | [Agent](#agent), for Claude Code | The only package that knows Claude Code's arguments, files, settings format and ACP adapter program. Three parts: Claude as an agent; the [attach](#session) a `claude` command line asks for, as `session` options; and the `Server` that serves a chat client through Claude's ACP adapter ([Chat](#chat-hermod-air-acp)). Runs its commands through the `shell.Executor` it is built with, and a project's adapter through `session.Serve`. Decides which of the client's capabilities its adapters are offered; knows nothing of Air, ports or tokens. | `Agent` (implements `agent.Agent`; `AttachOptions`), `Server` (implements `proxy.Agent`) |
+| `acp`       | the ACP wire format, and its messages as the proxy's | A JSON-RPC 2.0 connection, one message per line, that knows no method, numbers its own requests and writes every message as it is given. A registry of typed handlers, one Go type for each of ACP's messages, decodes and validates a message fully or rejects it, and gives each the `Kind`, chat, directory, `Result` and paths the proxy reads. Routes nothing itself. | `Conn` (implements `proxy.Channel`), `Registry`, `Standard`, `WithClientCapabilities` |
 | `air`       | JetBrains Air's own facts | The only package that knows the `acp.json` document, the stand-in link, Air's hook endpoint and Air's own `_session/*` methods, whose typed handlers it adds to `acp`'s registry. Writing `acp.json` keeps every entry and key it does not own. | `Configure`, `Config`, `Entry`, `Register`, `IsHook` |
 | `git`       | the developer's git facts | Read-only `git` commands on the local workstation. Called by `cli`, which passes the results on as values. | `Identity`, `Read`, `MainWorktree` |
+| `sshconfig` | the user's ssh client configuration | Reads `~/.ssh/config` for the hosts a remote can be named by; runs nothing. Called by `cli`, for completions. | `Hosts`, `ParseHosts` |
 | `shell`     | [Workstation](#workstation)                          | The only package that starts a process. Each wrapper rewrites the command and hands it inward, and dry-run is chosen once at the innermost one.                                                                  | `Executor`, `Command`, `Execution`; a constructor for each implementation |
 | `pathmap`   | the map between local and remote paths               | Pure. Applies to a string or a JSON value, longest root first.                                                                                                                                                   | `Map`, `Place`, `Value`                                                      |
 | `serder`    | values as bytes and back                             | Pure. Encoders, decoders and codecs of values, a slice of them by a separator, and JSON; the shell's stream modes read and write values through them. For a protocol built on JSON: writing without HTML escapes, numbers read with their digits, enums, unions named by a key member, members that may be null, and the members a struct tag requires. | `Encoder`, `Decoder`, `Codec`, `Bytes`, `Strings`, `Nullable`, `Validate` |
+| `fsm`       | the state pattern                                    | Pure. A machine holds the current state, and a state decides itself whether to switch it and to which; an event that fails aborts the machine. | `Machine`, `Control`, `Fire`, `ErrAborted` |
 | `envs`      | variables as pairs                                   | The one place that splits and joins `KEY=VALUE`, in order, each key once; reads a variable of the process environment as plain or secret. | `Vars`, `Var`, `Value` |
 | `secret`    | a value that must not be printed                     | A token prints as a mask everywhere but where it is delivered.                                                                                                                                                   | `Token`                                                                      |
 
@@ -285,8 +287,8 @@ Two of these stores are files Hermod writes itself:
 Diagram below shows direct package imports. An **Adapter** imports the **Core** and the **Core** imports no **Adapter**; inside the **Core**, a
 package imports only its own layer or a lower one.  The **domain** layer holds the key components. The **application**
 layer drives them for one command, and the **foundation** layer is what they are built on. `session` imports
-`relay` only to implement `relay.Filter`. `proxy` imports nothing of Hermod's: what it routes to is the `Agent` it is
-handed.
+`relay` only to implement `relay.Filter`. `proxy` imports nothing of Hermod's but `fsm`: what it routes to is the
+`Agent` it is handed.
 
 
 ```mermaid
@@ -297,6 +299,7 @@ flowchart TD
         acp
         air
         claude
+        sshconfig
     end
     subgraph core["Core"]
         subgraph app["Application"]
@@ -315,6 +318,7 @@ flowchart TD
             secret
             pathmap
             serder
+            fsm
         end
     end
     cli --> git
@@ -328,6 +332,7 @@ flowchart TD
     cli --> serder
     cli --> shell
     cli --> envs
+    cli --> sshconfig
     git --> shell
     git --> serder
     acp --> proxy
@@ -362,7 +367,6 @@ flowchart TD
     worker --> shell
     worker --> envs
     agent --> shell
-    agent --> pathmap
     agent --> envs
     agent --> secret
     shell --> envs
@@ -370,6 +374,7 @@ flowchart TD
     relay --> serder
     shell --> serder
     worker --> serder
+    proxy --> fsm
 ```
 
 ### Remote scripts
@@ -402,7 +407,7 @@ tested through a fake `shell.Executor`.
 | `proxy.Agent`      | application | `claude.Server`                                   | inversion  | `cli`        |
 | `proxy.Connection` | application | `claude`: one client's connection to Claude       | inversion  | `claude.Server`, at the client's hello |
 | `proxy.Message`    | application | `acp`, a type for each ACP message; `air`, one for each of Air's own | inversion  | —            |
-| `proxy.StateMachine[S]` | application | `proxy`: `StateMachineImpl`, the machine of a chat; a state may only switch it | narrowing | `proxy` |
+| `fsm.Control[S]`   | foundation  | `fsm.Machine`, as `proxy` holds it for each chat; a state may only switch it | narrowing | `proxy` |
 | `proxy.ChatState`  | application | `proxy`: unopened, opening, open, suspended, closed | kinds    | —            |
 
 ```mermaid
@@ -491,11 +496,6 @@ classDiagram
             +Mapped(pathFunc) Message
             +Result() Result
         }
-        class StateMachine~S~ {
-            <<interface>>
-            +SetState(S)
-            +Abort()
-        }
         class ChatState {
             <<interface>>
             +Open(sm, chat) error
@@ -504,8 +504,15 @@ classDiagram
             +Suspend(sm, chat) bool, error
             +Close(sm, chat) bool, error
         }
-        class stateMachineImpl["StateMachineImpl"]
         class chatStates["unopened, opening, open, suspended, closed"]
+    }
+    namespace fsm {
+        class Control~S~ {
+            <<interface>>
+            +SetState(S)
+            +Abort()
+        }
+        class Machine
     }
     namespace session {
         class hookFilter["filter"]
@@ -567,9 +574,9 @@ classDiagram
     Channel ..> Inbound
     Inbound --> Message
     Outbound --> Message
-    StateMachine <|.. stateMachineImpl
+    Control <|.. Machine
     ChatState <|.. chatStates
-    ChatState ..> StateMachine
+    ChatState ..> Control
 ```
 
 ### `shell.Executor` — a workstation
@@ -643,8 +650,9 @@ local executor answers for the local workstation, and with a remote one for the 
 | `Start`    | Starts or resumes the conversation of a `Launch` through the executor it is handed                                                    |
 | `Hooks`    | The `Hook`s of a `Launch`'s settings, read without starting anything, or why they cannot be read                                       |
 
-A `Launch` is what a start is given: the caller's arguments, the path map, the caller's variables, from which the
-agent takes only those it declares, a function that rewrites one `Hook`, a URL with its headers, or leaves it
+A `Launch` is what a start is given: the caller's arguments as the caller gave them, the directory the start runs
+in, a function that says where a path of the caller's is where the start runs, a function that reads a file the
+caller's arguments name, the caller's variables, from which the agent takes only those it declares, a function that rewrites one `Hook`, a URL with its headers, or leaves it
 out, and a function that places a file, private to the start, where the start runs and returns its path there. The agent applies the
 first function to every hook of its settings, and knows nothing of where the hooks go; it names each file it
 places by the path the second returns, so its command is built with every path resolved
@@ -754,8 +762,8 @@ the `Registry` it is built with. It uses the standard library only.
   is any other field ACP leaves free-form; so `initialize`'s `_meta.jetbrains.air` reaches each adapter and a path
   in Air's extensions crosses mapped.
 - **A message is written as it is given.** What a message says is its sender's to decide: `claude.Server` greets an
-  adapter with the client's `initialize` through `acp.WithoutClientCapabilities`, which leaves out the client's
-  `fs` and `terminal` capabilities ([The client's connection](#the-clients-connection)).
+  adapter with the client's `initialize` through `acp.WithClientCapabilities`, with the capabilities it decides to
+  offer, none of the client's `fs` and `terminal` ([The client's connection](#the-clients-connection)).
 
 ### Concrete types
 
@@ -777,12 +785,12 @@ Each flow shows which package does each step, and states the rules each step fol
 `session.Attach` runs the `AttachRequest` its options build, the way `shell` builds a `Command`. `cli` gives
 `hermod attach` the options of a long-running process: a worker named after the directory, the project's FS relay
 and the IO relay of the caller's terminal. Started as `claude`, it adds the options `claude.AttachOptions` builds
-from Claude's command line, so the request already says everything a session does; nothing below `cli` reads the
-command line again:
+from Claude's command line, which also says whether the call runs once, so `cli` calls `session.Run` in place of
+`session.Attach`; nothing below `cli` reads the command line again:
 
 | Claude's command line | Options added | The session |
 |-----------------------|---------------|-------------|
-| a subcommand (`auth`, `mcp`, …), `--version`, `--help`, or `-p` with no session | run once | [runs it once](#run-once) |
+| a subcommand (`auth`, `mcp`, …), `--version`, `--help`, or `-p` with no session | none; it runs once | [`session.Run`](#run-once) |
 | `--session-id <uuid>`, `--resume <uuid>` | the conversation, and the FS relay of Claude's transcripts | a conversation's worker |
 | anything else | none | a worker, as `hermod attach` runs one |
 
@@ -881,8 +889,8 @@ releases them.
 
 ### Run once
 
-A request to run once, such as one `claude.AttachOptions` builds for a call that ends by itself, keeps no worker.
-`session` opens the workspace without relays and has it run the command, as given, on the remote under the login
+`session.Run` runs a command once, as `cli` does for a call `claude.AttachOptions` says ends by itself, and keeps
+no worker. `session` opens the workspace without relays and has it run the command, as given, on the remote under the login
 shell with the caller's stdio, then exits with its code. Opened without relays, the workspace is found as any
 other, from the relays Mutagen lists, and nothing is made, connected or leased; a listing that fails does not fail
 the run, which goes where a new workspace would put the directory. It runs in the directory's remote path when
@@ -999,7 +1007,7 @@ stateDiagram-v2
 - **Any other event is refused**: it is an error, which ends `Serve`; the chat's state is not changed.
 
 A chat and its states are a state machine in the state pattern. A state is a type, and an event is a method of it.
-With every event a state is handed its machine (a `StateMachine[S]` with `SetState`, and `Abort`, which marks the
+With every event a state is handed its machine (an `fsm.Control[S]` with `SetState`, and `Abort`, which marks the
 machine aborted and which no state calls) and the chat's context, and decides itself whether to switch and to
 which state. A `ChatControl` ([Concrete types](#concrete-types)) holds the machine and the context, and is what the
 proxy calls; nothing asks a state what it holds.
@@ -1018,7 +1026,7 @@ mapping a list's directory, which may ask the remote, runs off it.
 
 A chat runs in its project's adapter: one per local directory, the exact directory an `Open` names, or, for a
 chat that a message names and no project holds, the directory the agent's `Lookup` reports, mapped to the local
-one. A project is attached through `session.Attach` with a `Server`: the workspace's one adapter worker, a line
+one. A project is attached through `session.Serve`, which hosts a `Server`: the workspace's one adapter worker, a line
 stream in the workspace's root, started when none runs, the caller's streams joined to it ([Session](#session)). An
 adapter the attach started is greeted with the client's hello, as the home one was, and must offer at least what
 the client was told (`Handshake.Covers`): one that offers less fails the request that found it, and is ended. An
@@ -1124,7 +1132,7 @@ sequenceDiagram
     home -->> Air: the chats, mapped back
     Air ->> proxy: session/new (Open, a directory)
     proxy ->> claude: Chat(the message): the chat's Channel
-    claude ->> session: Attach with a Server: the project's adapter worker
+    claude ->> session: Serve a Server: the project's adapter worker
     opt the attach started it
         claude ->> adapter: initialize, the client's hello; it must cover the handshake
     end

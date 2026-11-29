@@ -116,7 +116,10 @@ func (m *memLog) Close() error { m.closed = true; return nil }
 // process wrote.
 type recorder struct {
 	attached []session.AttachRequest
-	chats    []proxy.Request
+	// once is, for each of attached, whether it was run once rather than
+	// attached.
+	once  []bool
+	chats []proxy.Request
 	// servers are the agents a chat was served by: the Claude each answers
 	// for and what it was built with.
 	servers []builtServer
@@ -185,22 +188,13 @@ func newApp(t *testing.T, s setup) (app, *recorder) {
 		stdin: strings.NewReader(s.stdin),
 	}
 	a := app{
-		attach: func(ctx context.Context, opts ...session.AttachOption) error {
-			req := session.NewAttachRequest(opts...)
-			r.attached = append(r.attached, req)
-			if s.say != "" {
-				req.Log.Print(s.say)
-			}
-			if req.Local.Output != nil {
-				_, _ = io.WriteString(req.Local.Output, s.mutagenSays)
-			}
-			return nil
-		},
+		attach: r.session(s, false),
+		run:    r.session(s, true),
 		newServer: func(ag claude.Agent, cfg claude.ServerConfig) proxy.Agent {
 			r.servers = append(r.servers, builtServer{agent: ag, cfg: cfg})
 			return claude.NewServer(ag, cfg)
 		},
-		chat: func(_ context.Context, opts ...proxy.Option) error {
+		proxy: func(_ context.Context, opts ...proxy.Option) error {
 			req := proxy.NewRequest(opts...)
 			r.chats = append(r.chats, req)
 			for in := range req.Client.In {
@@ -228,7 +222,8 @@ func newApp(t *testing.T, s setup) (app, *recorder) {
 		lookupEnv:  s.env.lookup,
 		environ:    s.env.environ,
 		executable: func() (string, error) { return testHermod, nil },
-		newClaude:  claudeAgent(func(string) ([]byte, error) { return nil, errors.New("no file") }),
+		newClaude:  claudeAgent,
+		readFile:   func(string) ([]byte, error) { return nil, errors.New("no file") },
 		terminal:   func() bool { return s.terminal },
 		openLog: func(name string) (io.WriteCloser, error) {
 			if s.logFails {
@@ -247,4 +242,21 @@ func newApp(t *testing.T, s setup) (app, *recorder) {
 }
 
 // called is how many requests the commands handed into the core.
+// session is the core's Attach, or its Run when once: it records the request
+// and writes what s says the session and Mutagen print.
+func (r *recorder) session(s setup, once bool) func(context.Context, ...session.AttachOption) error {
+	return func(_ context.Context, opts ...session.AttachOption) error {
+		req := session.NewAttachRequest(opts...)
+		r.attached = append(r.attached, req)
+		r.once = append(r.once, once)
+		if s.say != "" {
+			req.Log.Print(s.say)
+		}
+		if req.Local.Output != nil {
+			_, _ = io.WriteString(req.Local.Output, s.mutagenSays)
+		}
+		return nil
+	}
+}
+
 func (r *recorder) called() int { return len(r.attached) + len(r.chats) + len(r.configured) }

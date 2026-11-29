@@ -74,29 +74,18 @@ func (p InitializeParams) Validate() error {
 	return serder.Need(p.ProtocolVersion > 0, "protocolVersion")
 }
 
-// WithoutClientCapabilities is hello, a client's initialize, without the
-// client capabilities that act on the client's own workstation, its files
-// and its terminals: an agent that runs on another workstation is to act
-// there. Any other message is returned as it is.
-func WithoutClientCapabilities(hello proxy.Message) proxy.Message {
+// WithClientCapabilities is hello, a client's initialize, with its client
+// capabilities as change makes them: whoever passes the hello on decides
+// what of the client it offers. An initialize of no client capabilities, and
+// any other message, is returned as it is.
+func WithClientCapabilities(hello proxy.Message, change func(ClientCapabilities) ClientCapabilities) proxy.Message {
 	m, ok := hello.(message[InitializeParams])
-	if !ok {
+	if !ok || m.value.ClientCapabilities == nil {
 		return hello
 	}
-	m.value = withoutClientCapabilities(m.value)
+	caps := change(*m.value.ClientCapabilities)
+	m.value.ClientCapabilities = &caps
 	return m
-}
-
-// withoutClientCapabilities is an initialize without the client capabilities
-// that act on the client's own workstation.
-func withoutClientCapabilities(p InitializeParams) InitializeParams {
-	if p.ClientCapabilities == nil {
-		return p
-	}
-	caps := *p.ClientCapabilities
-	caps.FS, caps.Terminal = nil, nil
-	p.ClientCapabilities = &caps
-	return p
 }
 
 // InitializeResult answers an initialize. Hermod asks for no authentication of

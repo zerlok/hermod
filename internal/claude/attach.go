@@ -14,10 +14,12 @@ import (
 // not on a terminal: a program holds a conversation over ACP instead.
 var ErrNoTerminal = errors.New("claude: a conversation runs on a terminal only")
 
-// AttachOptions are the options of the attach a `claude` command line asks
+// AttachOptions are the options of the session a `claude` command line asks
 // for, argv being Claude's program and its arguments, on top of those of an
-// attach of a long-running process. a answers for the remote and local for
-// this workstation; terminal is whether the caller is on one.
+// attach of a long-running process, and whether it is a call that runs once,
+// with session.Run, rather than one session.Attach attaches. a answers for
+// the remote and local for this workstation; terminal is whether the caller
+// is on one.
 //
 //   - A subcommand, `--version` or `--help`, or `-p` with no conversation
 //     ends by itself: it runs once, with no worker and no relay. Claude reads
@@ -35,8 +37,8 @@ var ErrNoTerminal = errors.New("claude: a conversation runs on a terminal only")
 //
 // Every call but one that ends by itself needs a terminal: without one it is
 // ErrNoTerminal.
-func (a Agent) AttachOptions(argv []string, local Agent, terminal bool) ([]session.AttachOption, error) {
-	opts := []session.AttachOption{session.WithArgs(argv...)}
+func (a Agent) AttachOptions(argv []string, local Agent, terminal bool) (opts []session.AttachOption, once bool, err error) {
+	opts = []session.AttachOption{session.WithArgs(argv...)}
 	var call args
 	if len(argv) > 0 && path.Base(argv[0]) == Program {
 		call = scan(argv[1:])
@@ -44,13 +46,13 @@ func (a Agent) AttachOptions(argv []string, local Agent, terminal bool) ([]sessi
 	id := call.key()
 	switch {
 	case call.subcommand || call.info || (call.print && id == ""):
-		return append(opts, session.WithRunOnce()), nil
+		return opts, true, nil
 	case !terminal:
-		return nil, ErrNoTerminal
+		return nil, false, ErrNoTerminal
 	case id != "":
-		return append(opts, session.WithConversation(a, id), session.WithPlaces(a.transcripts(local))), nil
+		return append(opts, session.WithConversation(a, id), session.WithPlaces(a.transcripts(local))), false, nil
 	}
-	return opts, nil
+	return opts, false, nil
 }
 
 // transcripts is the FS relay between the directories where this

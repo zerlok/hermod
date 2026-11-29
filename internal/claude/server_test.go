@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -244,7 +245,7 @@ func (w *world) server() Server {
 			context.AfterFunc(ctx, func() { _ = toHermod.Close(); _ = fromHermod.Close() })
 			return toAdapter, fromAdapter, func() error { <-done; return nil }, nil
 		},
-		attach: func(ctx context.Context, opts ...session.AttachOption) error {
+		serve: func(ctx context.Context, srv session.Server, opts ...session.AttachOption) error {
 			req := session.NewAttachRequest(opts...)
 			w.note("attach " + req.Dir)
 			started := !w.running[req.Dir]
@@ -261,7 +262,7 @@ func (w *world) server() Server {
 			w.changed.Broadcast()
 			w.mu.Unlock()
 			go a.read(req.Streams.In)
-			req.Server.Ready <- started
+			srv.Ready <- started
 			<-ctx.Done()
 			if errors.Is(context.Cause(ctx), session.ErrServed) {
 				w.note("end " + req.Dir)
@@ -479,6 +480,29 @@ func TestServerChats(t *testing.T) {
 				if got := w.adapter(dir).recorded(); !slices.Equal(got, tc.wantAdapter) {
 					t.Errorf("adapter got\n%q\nwant\n%q", got, tc.wantAdapter)
 				}
+			}
+		})
+	}
+}
+
+// TestAdapterCapabilities offers an adapter none of the client's capabilities
+// that act on the client's own workstation, and every other.
+func TestAdapterCapabilities(t *testing.T) {
+	yes := true
+	session := &acp.ClientSessionCapabilities{}
+	cases := []struct {
+		name string
+		caps acp.ClientCapabilities
+		want acp.ClientCapabilities
+	}{
+		{"files and terminals", acp.ClientCapabilities{FS: &acp.FileSystemCapabilities{ReadTextFile: &yes}, Terminal: &yes}, acp.ClientCapabilities{}},
+		{"the rest kept", acp.ClientCapabilities{Terminal: &yes, Session: session}, acp.ClientCapabilities{Session: session}},
+		{"none", acp.ClientCapabilities{}, acp.ClientCapabilities{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := adapterCapabilities(tc.caps); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("adapterCapabilities() = %+v, want %+v", got, tc.want)
 			}
 		})
 	}

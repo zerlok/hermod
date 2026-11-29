@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"reflect"
 	"strings"
 	"testing"
@@ -59,6 +60,26 @@ func reader(files map[string]string) func(string) ([]byte, error) {
 		}
 		return []byte(content), nil
 	}
+}
+
+// launchIn is the Launch a session gives a start in the caller's directory
+// dir: the directory and the paths where the remote has them, and the
+// caller's files read from files, a relative name under dir.
+func launchIn(t *testing.T, dir string, files map[string]string) agent.Launch {
+	t.Helper()
+	m := paths(t)
+	l := agent.Launch{Dir: dir, Path: m.ToRemote}
+	if path.IsAbs(dir) {
+		l.Dir = m.ToRemote(dir)
+	}
+	read := reader(files)
+	l.Read = func(name string) ([]byte, error) {
+		if !path.IsAbs(name) {
+			name = path.Join(dir, name)
+		}
+		return read(name)
+	}
+	return l
 }
 
 // aim is a hook function that points every hook at port 45001 with the
@@ -225,21 +246,21 @@ func TestStart(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := Config{ReadFile: reader(tc.local)}
-			if tc.noRead {
-				cfg.ReadFile = nil
-			}
 			dir := tc.dir
 			if dir == "" {
 				dir = localDir
 			}
 			ex := answering("", tc.fails)
 			p := &placer{}
-			launch := agent.Launch{Args: tc.argv, Dir: dir, Paths: paths(t), Hook: tc.hook, Place: p.place}
+			launch := launchIn(t, dir, tc.local)
+			launch.Args, launch.Hook, launch.Place = tc.argv, tc.hook, p.place
+			if tc.noRead {
+				launch.Read = nil
+			}
 			if tc.noPlace {
 				launch.Place = nil
 			}
-			err := New(cfg).Start(context.Background(), ex, launch)
+			err := New(Config{}).Start(context.Background(), ex, launch)
 			if !matches(err, tc.wantErr) {
 				t.Fatalf("Start() error = %v, want %v", err, tc.wantErr)
 			}
@@ -314,7 +335,8 @@ func TestAdapter(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ex := answering("", tc.startFails)
-			launch := agent.Launch{Dir: tc.dir, Paths: paths(t), Env: tc.env}
+			launch := launchIn(t, tc.dir, nil)
+			launch.Env = tc.env
 			err := New(Config{}).Adapter(context.Background(), ex, launch)
 			if !matches(err, tc.wantErr) {
 				t.Fatalf("Adapter() error = %v, want %v", err, tc.wantErr)
@@ -440,7 +462,8 @@ func TestDeclaredVars(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			launch := agent.Launch{Args: []string{"claude", "--session-id", uuid}, Dir: localDir, Paths: paths(t), Env: tc.env}
+			launch := launchIn(t, localDir, nil)
+			launch.Args, launch.Env = []string{"claude", "--session-id", uuid}, tc.env
 			ex := answering("", nil)
 			a := New(Config{})
 			if err := a.Start(context.Background(), ex, launch); err != nil {
@@ -566,7 +589,9 @@ func TestHooks(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			hooks, err := New(Config{ReadFile: reader(tc.local)}).Hooks(agent.Launch{Args: tc.argv, Dir: localDir, Paths: paths(t)})
+			launch := launchIn(t, localDir, tc.local)
+			launch.Args = tc.argv
+			hooks, err := New(Config{}).Hooks(launch)
 			if !matches(err, tc.wantErr) {
 				t.Fatalf("Hooks() error = %v, want %v", err, tc.wantErr)
 			}

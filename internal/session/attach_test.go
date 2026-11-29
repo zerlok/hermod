@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"log"
 	"maps"
 	"net/http"
@@ -595,8 +596,8 @@ func TestOpenFails(t *testing.T) {
 		})
 	}
 	server := func(ctx context.Context, f *fake, local workspace.Local, teardown workspace.Teardown) error {
-		return Attach(ctx, AttachRequest{
-			Remote: f.remote(), Local: local, Dir: api, Server: &Server{Start: fakeAgent{f: f}.Adapter},
+		return Serve(ctx, Server{Start: fakeAgent{f: f}.Adapter}, AttachRequest{
+			Remote: f.remote(), Local: local, Dir: api,
 			Streams: workspace.Streams{In: strings.NewReader(""), Out: io.Discard}, Teardown: teardown,
 		})
 	}
@@ -643,11 +644,11 @@ func TestOpenFails(t *testing.T) {
 	}
 }
 
-// TestRunOnce checks that a request to run once runs on the remote as given,
+// TestRun checks that a command run once runs on the remote as given,
 // in the project's remote directory, or where a new workspace would put it
 // when the relays cannot be read, passes its exit code back, changes nothing
 // else, and carries no variable.
-func TestRunOnce(t *testing.T) {
+func TestRun(t *testing.T) {
 	const value = "sekrit"
 	status := []string{"claude", "auth", "status"}
 	cases := []struct {
@@ -680,14 +681,13 @@ func TestRunOnce(t *testing.T) {
 					labels: map[string]string{"hermod-remote": testHost, "hermod-workspace": "hermod-prod-x"}}
 			}
 			var logged bytes.Buffer
-			err := Attach(context.Background(), AttachRequest{
+			err := Run(context.Background(), AttachRequest{
 				Remote: f.remote(), Local: testLocal(t), Dir: tc.dir, Args: tc.args,
-				Once: true,
-				Env:  tc.env,
-				Log:  log.New(&logged, "", 0),
+				Env: tc.env,
+				Log: log.New(&logged, "", 0),
 			})
 			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil) != (err == nil) {
-				t.Errorf("Attach: %v, want %v", err, tc.wantErr)
+				t.Errorf("Run: %v, want %v", err, tc.wantErr)
 			}
 			if got := f.changes(); !reflect.DeepEqual(got, tc.wantChanges) {
 				t.Errorf("changes %q, want %q", got, tc.wantChanges)
@@ -716,6 +716,39 @@ func TestExitStatus(t *testing.T) {
 		t.Run(tc.want, func(t *testing.T) {
 			if got := tc.status.Error(); got != tc.want {
 				t.Errorf("Error() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestReadCallerFile reads a file a start's arguments name as the caller sees
+// it: a relative name under the directory the session works in.
+func TestReadCallerFile(t *testing.T) {
+	files := map[string]string{api + "/x.json": "x", "/etc/y.json": "y"}
+	read := func(name string) ([]byte, error) {
+		content, ok := files[name]
+		if !ok {
+			return nil, fs.ErrNotExist
+		}
+		return []byte(content), nil
+	}
+	cases := []struct {
+		name     string
+		readFile func(string) ([]byte, error)
+		file     string
+		want     string
+		wantErr  bool
+	}{
+		{"a relative name, under the directory", read, "x.json", "x", false},
+		{"an absolute name, as it is", read, "/etc/y.json", "y", false},
+		{"a file the caller has not", read, "z.json", "", true},
+		{"no reader", nil, "x.json", "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := AttachRequest{Dir: api, ReadFile: tc.readFile}.readCallerFile(tc.file)
+			if string(got) != tc.want || (err != nil) != tc.wantErr {
+				t.Errorf("read %q, %v, want %q and an error: %v", got, err, tc.want, tc.wantErr)
 			}
 		})
 	}

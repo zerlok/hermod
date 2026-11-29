@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+
+	"github.com/zerlok/hermod/internal/fsm"
 )
 
 // chatEvent is one event handed to a chat.
@@ -221,7 +223,7 @@ func TestChatStates(t *testing.T) {
 			if ok != tc.wantOK || (err != nil) != tc.wantErr {
 				t.Errorf("event: %v, %v, want %v and an error: %v", ok, err, tc.wantOK, tc.wantErr)
 			}
-			if got := chatStateName(c.sm.state); got != tc.wantState {
+			if got := chatStateName(c.sm.State()); got != tc.wantState {
 				t.Errorf("state %s, want %s", got, tc.wantState)
 			}
 			if sent := client.got[before:]; !sameLines(sent, tc.wantSent) {
@@ -239,8 +241,8 @@ func TestChatControlAborts(t *testing.T) {
 		steps   []chatStep
 		wantErr error
 	}{
-		{"an event after a refused one", []chatStep{{event: evClose}, {event: evOpen}, {event: evSuspend}}, errAborted},
-		{"an event after a failed send", []chatStep{{event: evOpen}, {event: evOutput, msg: msg("u", "c1")}, {event: evSuspend}}, errAborted},
+		{"an event after a refused one", []chatStep{{event: evClose}, {event: evOpen}, {event: evSuspend}}, fsm.ErrAborted},
+		{"an event after a failed send", []chatStep{{event: evOpen}, {event: evOutput, msg: msg("u", "c1")}, {event: evSuspend}}, fsm.ErrAborted},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

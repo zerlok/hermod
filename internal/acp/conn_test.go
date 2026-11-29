@@ -381,24 +381,25 @@ func TestConnWritesInitializeAsGiven(t *testing.T) {
 	}
 }
 
-// TestWithoutClientCapabilities checks that a client's initialize loses the
-// capabilities that act on its own workstation, its files and its
-// terminals, keeping the rest, and that any other message is left as it is.
-func TestWithoutClientCapabilities(t *testing.T) {
+// TestWithClientCapabilities checks that a client's initialize gets the
+// capabilities the change makes, keeping the rest of the message, and that
+// any other message is left as it is.
+func TestWithClientCapabilities(t *testing.T) {
+	noTerminal := func(c ClientCapabilities) ClientCapabilities { c.Terminal = nil; return c }
 	cases := []struct {
 		name string
 		msg  proxy.Message
 		want string
 	}{
-		{"an initialize", read(t, "initialize", false, `{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true},"terminal":true,"session":{"notices":{}}},"_meta":{"k":"v"}}`),
-			`{"protocolVersion":1,"clientCapabilities":{"session":{"notices":{}}},"_meta":{"k":"v"}}`},
+		{"an initialize", read(t, "initialize", false, `{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true},"terminal":true},"_meta":{"k":"v"}}`),
+			`{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true}},"_meta":{"k":"v"}}`},
 		{"an initialize of no client capabilities", read(t, "initialize", false, `{"protocolVersion":1}`), `{"protocolVersion":1}`},
 		{"another message", read(t, "session/cancel", false, `{"sessionId":"s1"}`), `{"sessionId":"s1"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := written(t, WithoutClientCapabilities(tc.msg)); !sameJSON(t, got, tc.want) {
-				t.Errorf("WithoutClientCapabilities() = %s, want %s", got, tc.want)
+			if got := written(t, WithClientCapabilities(tc.msg, noTerminal)); !sameJSON(t, got, tc.want) {
+				t.Errorf("WithClientCapabilities() = %s, want %s", got, tc.want)
 			}
 		})
 	}
