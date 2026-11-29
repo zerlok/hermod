@@ -9,40 +9,22 @@ import (
 
 // Agent connects the proxy to an agent program.
 type Agent interface {
-	// Connect connects for one client: it performs the handshake with the
-	// client's hello and returns the connection once the agent answered it.
-	Connect(ctx context.Context, hello Message) (Connection, error)
+	// Connect opens one client's connection to the agent, which lasts as long
+	// as ctx.
+	Connect(ctx context.Context) (Connection, error)
 }
 
 // Connection is one client's connection to the agent. What runs a chat, and
 // where, is the connection's to decide; the proxy only routes to it.
 type Connection interface {
-	// Receiver gives what the agent sends that belongs to no chat the proxy
-	// holds. It is closed when the connection has ended; Err then says why.
-	Receiver[Inbound]
-	// Handshake is the agent's answer to the hello, which the client gets.
-	Handshake() Message
-	// List answers a client's request for the chats of a directory.
-	List(ctx context.Context, req Message) (Message, error)
-	// Chat is the chat msg is for: the one an Open starts or returns to, or
-	// the one another message names that the proxy holds no Chat of. msg is
-	// not sent: the proxy sends it through the Chat. ctx bounds finding the
-	// chat, not the chat.
-	Chat(ctx context.Context, msg Message) (Chat, error)
-	// Close ends the connection and every chat of it, and gives up what it
-	// started.
-	Close() error
-}
-
-// Chat is one chat of the agent's. The client's messages for it go through
-// its Caller and the agent's arrive on its Receiver, the two kept in order as
-// a Channel keeps them; its Receiver is closed when the chat has ended.
-type Chat interface {
-	Channel
-	// Leave tells the chat that the client no longer shows it; an Open sent
-	// through it shows it again. A chat may end once the client shows none of
-	// the chats its agent runs with.
-	Leave()
+	// Channel carries what names no chat: the client's hello and its lists,
+	// and what the agent sends of no chat the proxy holds.
+	Channel() Channel
+	// Chat is the Channel of the chat msg is for: the one an Open starts or
+	// returns to, or the one another message names that the proxy holds no
+	// chat of. msg is not sent: the proxy sends it on the chat's Channel. The
+	// chat lasts as long as ctx, a context of the connection's.
+	Chat(ctx context.Context, msg Message) (Channel, error)
 }
 
 // Request is one client's connection to serve, built from Options.
@@ -76,34 +58,19 @@ func NewRequest(opts ...Option) Request {
 	return r
 }
 
-// Serve serves one client's connection: it connects to the agent when the
-// client starts its connection, asks the connection what names no chat, and
-// routes every chat's messages between the client and the Chat that runs it.
-// It returns when the client's connection, the agent's, or ctx ends, after
-// closing the agent's connection.
-func Serve(ctx context.Context, opts ...Option) (err error) {
+// Serve serves one client's connection. One loop waits for whatever any side
+// sends first: the client, the agent's connection, or one of the chats. It
+// changes what it keeps by what arrived, and routes it on: the client's hello
+// opens the agent's connection, a message of a chat goes to that chat's
+// Channel, found when it is not held yet, and every answer goes back to the
+// side whose request it answers. It returns when the client, the agent's
+// connection or ctx ends, once every side it opened has ended.
+func Serve(ctx context.Context, opts ...Option) error {
 	req := NewRequest(opts...)
-	if req.Client == nil || req.Agent == nil {
+	if req.Client.In == nil || req.Client.Out == nil || req.Agent == nil {
 		return errors.New("proxy: a client and an agent are required")
 	}
-	running, stop := context.WithCancel(ctx)
-	r := newRouter(running, req)
-	defer func() { err = errors.Join(err, r.close(stop)) }()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case in, ok := <-req.Client.Receive():
-			if !ok {
-				return req.Client.Err()
-			}
-			if err := r.fromClient(running, in); err != nil {
-				return err
-			}
-		case ev := <-r.events:
-			if err := ev(running); err != nil {
-				return err
-			}
-		}
-	}
+	r := newRouter(req)
+	err := r.run(ctx)
+	return errors.Join(err, r.stop())
 }

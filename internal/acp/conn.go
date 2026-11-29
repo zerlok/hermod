@@ -1,7 +1,8 @@
 // Package acp is the Agent Client Protocol on the wire: a JSON-RPC 2.0
 // connection, one message per line, that knows no method, and a Registry that
 // gives each of ACP's messages a Go type, reads it fully into that type or
-// rejects it. acp routes nothing itself.
+// rejects it. A connection is a proxy.Channel, and each of ACP's messages a
+// proxy.Message. acp routes nothing itself.
 package acp
 
 import (
@@ -26,10 +27,12 @@ import (
 // context, never a message.
 const cancelMethod = "$/cancel_request"
 
-// Conn is one side's ACP connection over a pair of streams. Each hop owns its
-// IDs: a Call numbers its request from this connection's own counter and
-// returns the answer under that ID when it arrives, and a request that arrives
-// is answered under its ID on this connection only.
+// Conn is one side's ACP connection over a pair of streams, as a
+// proxy.Channel: what the peer writes arrives on In in the order it wrote it,
+// answers among them, and what is put on Out is written. Each hop owns its
+// IDs: a request is written under this connection's next ID and its answer
+// arrives under the request's token; a request the peer writes arrives under
+// a token of its own, and its answer is written under the peer's ID.
 type Conn struct {
 	reg  *Registry
 	peer Peer // the side that writes what the connection reads
@@ -38,111 +41,155 @@ type Conn struct {
 	ctx context.Context // ends with the connection
 	end context.CancelFunc
 
-	received chan proxy.Inbound
-	err      error // why reading ended; set before received is closed
+	in  chan proxy.Inbound
+	out chan proxy.Outbound
+	err error // why reading ended; set before In is closed
+
+	dmu    sync.Mutex // one delivery at a time, and none once In is closed
+	closed bool
 
 	wmu sync.Mutex // one message per line, however many writers
-	out io.Writer
+	w   io.Writer
 
 	mu     sync.Mutex
 	next   int64
-	calls  map[ID]*call    // this side's requests, until returned
-	ended  bool            // every call was returned errEnded, and none is taken
-	served map[ID]*request // the peer's requests
+	calls  map[ID]*call             // this side's requests, until answered
+	served map[proxy.Token]*request // the peer's requests, until answered
+	byID   map[ID]proxy.Token       // the peer's requests by their IDs, for a cancel
 }
 
 // call is one of this side's requests waiting for its answer.
 type call struct {
-	name     string
-	m        method
-	returned func(proxy.Message, error)
-	stop     func() bool // ends the wait for the call's context; nil until set
+	token proxy.Token
+	name  string
+	m     method
+	stop  func() bool // ends the watch on the request's context
 }
 
-var _ proxy.Channel = (*Conn)(nil)
-
-// errEnded is a call whose connection ended before its answer.
-var errEnded = errors.New("acp: the connection ended")
+// request is one of the peer's requests waiting for its answer.
+type request struct {
+	id        ID
+	name      string
+	m         method
+	cancelCtx context.CancelFunc
+}
 
 // NewConn is the connection to peer over in and out, carrying the methods of
 // reg. It ends when in ends or ctx does. It writes every message as it is
-// given: what a message says is its sender's to decide.
+// given: what a message says is its sender's to decide. Whoever puts on its
+// Out closes it once done; until then the connection takes from it, and drops
+// what it takes once it has ended.
 func NewConn(ctx context.Context, in io.Reader, out io.Writer, reg *Registry, peer Peer, logger *log.Logger) *Conn {
 	ctx, end := context.WithCancel(ctx)
 	c := &Conn{
-		reg:      reg,
-		peer:     peer,
-		log:      logger,
-		ctx:      ctx,
-		end:      end,
-		received: make(chan proxy.Inbound),
-		out:      out,
+		reg:  reg,
+		peer: peer,
+		log:  logger,
+		ctx:  ctx,
+		end:  end,
+		in:   make(chan proxy.Inbound),
+		out:  make(chan proxy.Outbound, proxy.OutBuffer),
+		w:    out,
 		// An adapter's line stream outlives each connection to it, so an
 		// answer to an earlier connection's request may arrive on this one:
 		// numbering from a random start keeps it from matching one of ours.
 		next:   rand.Int64N(1 << 52),
 		calls:  map[ID]*call{},
-		served: map[ID]*request{},
+		served: map[proxy.Token]*request{},
+		byID:   map[ID]proxy.Token{},
 	}
-	// A reader blocked on input that never comes would hold the calls
-	// waiting past the connection's end.
-	context.AfterFunc(ctx, c.endCalls)
 	go c.read(in)
+	go c.writeAll()
 	return c
 }
 
-func (c *Conn) Receive() <-chan proxy.Inbound { return c.received }
+// Channel is the connection as a proxy.Channel.
+func (c *Conn) Channel() proxy.Channel {
+	return proxy.Channel{In: c.in, Out: c.out, Err: c.Err}
+}
 
-// Err is why the connection ended once Receive is closed: nil when its input
+// Err is why the connection ended once In is closed: nil when its input
 // ended between messages, or when its context ended.
 func (c *Conn) Err() error { return c.err }
 
-// Call writes msg as a request at once, and hands its answer, read by the
-// result type of its method, to returned when it arrives: on the reading
-// goroutine, after every message read before it has been taken from Receive,
-// and before any read after it is delivered. A Call whose ctx ends first
-// cancels the request on the wire and returns ctx's error; one whose
-// connection ends returns errEnded. An error Call itself returns is a request
-// that was not written, and returned is not called.
-func (c *Conn) Call(ctx context.Context, msg proxy.Message, returned func(proxy.Message, error)) error {
-	name, m, params, err := c.buildOutgoing(msg, true)
+// deliver hands in to whoever reads In, unless the connection has ended.
+func (c *Conn) deliver(in proxy.Inbound) {
+	c.dmu.Lock()
+	defer c.dmu.Unlock()
+	if c.closed {
+		return
+	}
+	select {
+	case c.in <- in:
+	case <-c.ctx.Done():
+	}
+}
+
+// writeAll writes what is put on Out, in order, until Out is closed; once the
+// connection has ended it drops it.
+func (c *Conn) writeAll() {
+	for o := range c.out {
+		if c.ctx.Err() != nil {
+			continue
+		}
+		var err error
+		switch {
+		case o.Answers != 0:
+			err = c.answer(o)
+		case o.Request != 0:
+			c.request(o)
+		default:
+			err = c.notify(o.Message)
+		}
+		if err != nil {
+			c.log.Printf("acp: %v", err)
+		}
+	}
+}
+
+// request writes o as a request under the connection's next ID. A request
+// that cannot be written is answered with why, and one whose context ends
+// before its answer is cancelled on the wire, its answer still awaited.
+func (c *Conn) request(o proxy.Outbound) {
+	name, m, params, err := c.buildOutgoing(o.Message, true)
 	if err != nil {
-		return err
+		c.deliver(proxy.Inbound{Answers: o.Request, Err: err})
+		return
 	}
 	c.mu.Lock()
-	if c.ended {
-		c.mu.Unlock()
-		return errEnded
-	}
 	c.next++
 	id := numberID(c.next)
-	cl := &call{name: name, m: m, returned: returned}
+	cl := &call{token: o.Request, name: name, m: m}
 	c.calls[id] = cl
 	c.mu.Unlock()
 	if err := c.write(frame{ID: &id, Method: name}, params); err != nil {
-		if c.take(id) == nil {
-			return nil // the connection's end returned it already
+		if c.take(id) != nil {
+			c.deliver(proxy.Inbound{Answers: o.Request, Err: err})
 		}
-		return err
+		return
+	}
+	if o.Context == nil {
+		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.calls[id] == cl {
-		cl.stop = context.AfterFunc(ctx, func() {
-			if c.take(id) == nil {
+		cl.stop = context.AfterFunc(o.Context, func() {
+			c.mu.Lock()
+			waiting := c.calls[id] == cl
+			c.mu.Unlock()
+			if !waiting {
 				return // its answer won
 			}
 			if err := c.write(frame{Method: cancelMethod}, cancelParams{RequestID: &id}); err != nil {
-				c.log.Printf("acp: cancel %s %s: %v", name, id, err)
+				c.log.Printf("acp: cancel %s %s: %v", name, id.String(), err)
 			}
-			returned(nil, ctx.Err())
 		})
 	}
-	return nil
 }
 
-// take removes the call id from those waiting, for the one who returns it;
-// nil when it was returned already.
+// take removes the request id from those waiting, for its answer; nil when
+// none waits under it.
 func (c *Conn) take(id ID) *call {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -157,35 +204,8 @@ func (c *Conn) take(id ID) *call {
 	return cl
 }
 
-// endCalls returns every call waiting errEnded, and refuses those that come
-// after.
-func (c *Conn) endCalls() {
-	c.mu.Lock()
-	waiting := c.calls
-	c.calls, c.ended = map[ID]*call{}, true
-	c.mu.Unlock()
-	for _, cl := range waiting {
-		if cl.stop != nil {
-			cl.stop()
-		}
-		cl.returned(nil, errEnded)
-	}
-}
-
-// result is what a call returns for an answer that has result, or err.
-func (cl *call) result(result []byte, err error) (proxy.Message, error) {
-	if err != nil {
-		return nil, err
-	}
-	msg, err := cl.m.result(result)
-	if err != nil {
-		return nil, fmt.Errorf("acp: the answer to %s: %w", cl.name, err)
-	}
-	return msg, nil
-}
-
-// Notify writes msg as a notification.
-func (c *Conn) Notify(msg proxy.Message) error {
+// notify writes msg as a notification.
+func (c *Conn) notify(msg proxy.Message) error {
 	name, _, params, err := c.buildOutgoing(msg, false)
 	if err != nil {
 		return err
@@ -193,10 +213,66 @@ func (c *Conn) Notify(msg proxy.Message) error {
 	return c.write(frame{Method: name}, params)
 }
 
-// buildOutgoing is what msg carries to the wire as its params, and the method its
-// Go type is the params of, which c's registry registers as a request or as a
-// notification as asked. A message of any type goes on the wire when it is
-// such params, and passes the check a message read does.
+// answer writes o as the answer to the peer's request of its token: a
+// message, which must be the result of the request's method and pass the
+// check an answer read does, a Result the proxy answers itself, or an error.
+func (c *Conn) answer(o proxy.Outbound) error {
+	c.mu.Lock()
+	r, ok := c.served[o.Answers]
+	if ok {
+		delete(c.served, o.Answers)
+		delete(c.byID, r.id)
+	}
+	c.mu.Unlock()
+	if !ok {
+		return errors.New("an answer to a request the peer did not make, or that is answered already")
+	}
+	r.cancelCtx()
+	result, err := c.result(r, o)
+	if err != nil {
+		return c.write(frame{ID: &r.id, Error: errorOf(err)}, nil)
+	}
+	return c.write(frame{ID: &r.id}, result)
+}
+
+// result is what o answers r with, or the error it answers with.
+func (c *Conn) result(r *request, o proxy.Outbound) (any, error) {
+	switch {
+	case o.Err != nil:
+		return nil, o.Err
+	case o.Reply != nil:
+		return fromSession(o.Reply)
+	case o.Message == nil:
+		return nil, fmt.Errorf("hermod: an empty answer to %s", r.name)
+	}
+	result := carried(o.Message)
+	if reflect.TypeOf(result) != r.m.resultType {
+		return nil, fmt.Errorf("hermod: a %T is no answer to %s", result, r.name)
+	}
+	if err := validate(result); err != nil {
+		return nil, fmt.Errorf("hermod: an invalid answer to %s: %w", r.name, err)
+	}
+	return result, nil
+}
+
+// errorOf is err as a JSON-RPC error: an error the other side answered with
+// as it was, a cancelled request as ACP's cancelled request, and any other as
+// an internal error.
+func errorOf(err error) *Error {
+	var e *Error
+	switch {
+	case errors.As(err, &e):
+		return e
+	case errors.Is(err, context.Canceled):
+		return &Error{Code: codeCancelled, Message: "request cancelled"}
+	}
+	return &Error{Code: codeInternal, Message: err.Error()}
+}
+
+// buildOutgoing is what msg carries to the wire as its params, and the method
+// its Go type is the params of, which c's registry registers as a request or
+// as a notification as asked. A message of any type goes on the wire when it
+// is such params, and passes the check a message read does.
 func (c *Conn) buildOutgoing(msg proxy.Message, request bool) (string, method, any, error) {
 	params := carried(msg)
 	name, ok := c.reg.byParams[reflect.TypeOf(params)]
@@ -216,7 +292,7 @@ type cancelParams struct {
 	Extensible
 }
 
-// write writes f as one line, with v as its params, result or error.
+// write writes f as one line, with v as its params or result.
 func (c *Conn) write(f frame, v any) error {
 	f.JSONRPC = jsonrpcVersion
 	if v != nil {
@@ -236,7 +312,7 @@ func (c *Conn) write(f frame, v any) error {
 	}
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
-	if _, err := c.out.Write(append(line, '\n')); err != nil {
+	if _, err := c.w.Write(append(line, '\n')); err != nil {
 		return fmt.Errorf("acp: send: %w", err)
 	}
 	return nil
@@ -254,10 +330,7 @@ func (c *Conn) read(in io.Reader) {
 				c.close(fmt.Errorf("acp: the connection ended inside a message: %.200s", line))
 				return
 			}
-			if !c.serve(line) {
-				c.close(nil)
-				return
-			}
+			c.serve(line)
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
@@ -271,22 +344,23 @@ func (c *Conn) read(in io.Reader) {
 	}
 }
 
-// close ends the connection's context, and every call waiting and every
-// served request's context with it. The calls are returned before Receive
-// closes, so whoever reads both hears of them before the end.
+// close ends the connection's context, and every served request's context
+// with it, and closes In: whoever reads it fails what it still waits for.
 func (c *Conn) close(err error) {
 	if c.ctx.Err() == nil {
 		c.err = err
 	}
-	c.endCalls()
 	c.end()
-	close(c.received)
+	c.dmu.Lock()
+	c.closed = true
+	close(c.in)
+	c.dmu.Unlock()
 }
 
-// serve handles one line: an answer to one of this side's calls, a cancel, or
-// a message to deliver. It is false once the connection's context ended. A
-// request has an ID; JSON-RPC's null ID names none.
-func (c *Conn) serve(line []byte) bool {
+// serve handles one line: an answer to one of this side's requests, a
+// cancel, or a message to deliver. A request has an ID; JSON-RPC's null ID
+// names none.
+func (c *Conn) serve(line []byte) {
 	var f frame
 	err := json.Unmarshal(line, &f)
 	if err == nil && f.JSONRPC != jsonrpcVersion {
@@ -294,7 +368,7 @@ func (c *Conn) serve(line []byte) bool {
 	}
 	if err != nil {
 		c.log.Printf("acp: dropped a line from the %s that is no JSON-RPC %s message: %v: %.200s", c.peer, jsonrpcVersion, err, line)
-		return true
+		return
 	}
 	switch {
 	case f.Method == "":
@@ -302,13 +376,12 @@ func (c *Conn) serve(line []byte) bool {
 	case f.Method == cancelMethod && f.ID == nil:
 		c.cancel(f.Params)
 	default:
-		return c.dispatch(f)
+		c.dispatch(f)
 	}
-	return true
 }
 
-// buildAnswer returns an answer to the call that waits for it, on the reading
-// goroutine, so it keeps its place among the messages read around it.
+// buildAnswer delivers an answer under the token of the request it answers,
+// in its place among the messages read around it.
 func (c *Conn) buildAnswer(f frame) {
 	var cl *call
 	if f.ID != nil {
@@ -324,7 +397,17 @@ func (c *Conn) buildAnswer(f frame) {
 	case f.Result == nil || f.Error != nil:
 		err = errors.New("acp: an answer has a result or an error, and not both")
 	}
-	cl.returned(cl.result(f.Result, err))
+	in := proxy.Inbound{Answers: cl.token}
+	if err == nil {
+		msg, rerr := cl.m.result(f.Result)
+		if rerr != nil {
+			err = fmt.Errorf("acp: the answer to %s: %w", cl.name, rerr)
+		} else {
+			in.Message = msg
+		}
+	}
+	in.Err = err
+	c.deliver(in)
 }
 
 // cancel ends the context of the peer's request that params name. The
@@ -336,9 +419,12 @@ func (c *Conn) cancel(params json.RawMessage) {
 		return
 	}
 	c.mu.Lock()
-	r, ok := c.served[*p.RequestID]
+	var r *request
+	if t, ok := c.byID[*p.RequestID]; ok {
+		r = c.served[t]
+	}
 	c.mu.Unlock()
-	if ok {
+	if r != nil {
 		r.cancelCtx()
 	}
 }
@@ -346,31 +432,29 @@ func (c *Conn) cancel(params json.RawMessage) {
 // dispatch reads a request or a notification by its method and delivers it.
 // A request whose method has no handler is answered -32601, and one whose
 // params do not read -32602; a notification either way is dropped.
-func (c *Conn) dispatch(f frame) bool {
+func (c *Conn) dispatch(f frame) {
 	isRequest := f.ID != nil
 	m, ok := c.reg.methods[f.Method]
 	if !ok || m.from != c.peer || m.request != isRequest {
-		return c.reject(f, codeMethodNotFound, fmt.Errorf("method not found: no %s %q from the %s", kindOf(isRequest), f.Method, c.peer))
+		c.reject(f, codeMethodNotFound, fmt.Errorf("method not found: no %s %q from the %s", kindOf(isRequest), f.Method, c.peer))
+		return
 	}
 	msg, err := m.params(f.Params)
 	if err != nil {
-		return c.reject(f, codeInvalidParams, fmt.Errorf("invalid params of %q: %w", f.Method, err))
+		c.reject(f, codeInvalidParams, fmt.Errorf("invalid params of %q: %w", f.Method, err))
+		return
 	}
 	in := proxy.Inbound{Message: msg}
 	if isRequest {
 		ctx, cancel := context.WithCancel(c.ctx)
-		r := &request{c: c, id: *f.ID, name: f.Method, m: m, cancelCtx: cancel}
+		token := proxy.NewToken()
 		c.mu.Lock()
-		c.served[r.id] = r
+		c.served[token] = &request{id: *f.ID, name: f.Method, m: m, cancelCtx: cancel}
+		c.byID[*f.ID] = token
 		c.mu.Unlock()
-		in.Context, in.Answer = ctx, r
+		in.Context, in.Request = ctx, token
 	}
-	select {
-	case c.received <- in:
-		return true
-	case <-c.ctx.Done():
-		return false
-	}
+	c.deliver(in)
 }
 
 func kindOf(isRequest bool) string {
@@ -382,80 +466,11 @@ func kindOf(isRequest bool) string {
 
 // reject logs a message that is not delivered, and answers it when it is a
 // request: nothing undecoded reaches the other side.
-func (c *Conn) reject(f frame, code int, err error) bool {
+func (c *Conn) reject(f frame, code int, err error) {
 	c.log.Printf("acp: dropped a message from the %s: %v", c.peer, err)
 	if f.ID != nil {
 		if err := c.write(frame{ID: f.ID, Error: &Error{Code: code, Message: err.Error()}}, nil); err != nil {
-			c.log.Printf("acp: could not answer the rejected request %s: %v", f.ID, err)
+			c.log.Printf("acp: could not answer the rejected request %s: %v", f.ID.String(), err)
 		}
 	}
-	return true
-}
-
-// request is a request that arrived, the proxy.Answer that answers it under
-// its ID.
-type request struct {
-	c         *Conn
-	id        ID
-	name      string
-	m         method
-	cancelCtx context.CancelFunc
-	answered  bool // under c.mu
-}
-
-// Return answers with msg, which a message of any type may be when it is the
-// result of the request's method and passes the check an answer read does.
-func (r *request) Return(msg proxy.Message) error {
-	result := carried(msg)
-	if reflect.TypeOf(result) != r.m.resultType {
-		return r.Fail(fmt.Errorf("hermod: a %T is no answer to %s", result, r.name))
-	}
-	if err := validate(result); err != nil {
-		return r.Fail(fmt.Errorf("hermod: an invalid answer to %s: %w", r.name, err))
-	}
-	return r.finish(frame{}, result)
-}
-
-func (r *request) Reply(result proxy.Result) error {
-	v, err := fromSession(result)
-	if err != nil {
-		return r.Fail(err)
-	}
-	return r.finish(frame{}, v)
-}
-
-// Fail answers with err: an error the other side answered a call with as it
-// was, a cancelled call as ACP's cancelled request, and any other as an
-// internal error.
-func (r *request) Fail(err error) error {
-	var e *Error
-	switch {
-	case errors.As(err, &e):
-	case errors.Is(err, context.Canceled):
-		e = &Error{Code: codeCancelled, Message: "request cancelled"}
-	default:
-		e = &Error{Code: codeInternal, Message: err.Error()}
-	}
-	return r.finish(frame{Error: e}, nil)
-}
-
-// finish writes the answer, once. A request whose connection has ended has
-// nobody left to answer.
-func (r *request) finish(f frame, v any) error {
-	r.c.mu.Lock()
-	done := r.answered
-	r.answered = true
-	if r.c.served[r.id] == r {
-		delete(r.c.served, r.id)
-	}
-	r.c.mu.Unlock()
-	r.cancelCtx()
-	switch {
-	case done:
-		return fmt.Errorf("acp: request %s is answered already", r.id)
-	case r.c.ctx.Err() != nil:
-		return nil
-	}
-	f.ID = &r.id
-	return r.c.write(f, v)
 }

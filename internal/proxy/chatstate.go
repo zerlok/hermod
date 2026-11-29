@@ -8,10 +8,20 @@ type chatContext struct {
 	id ChatID // empty for a new chat until the agent names it
 	// request is the client's request that opens the chat, which the answer
 	// that opens it returns to.
-	request Answer
+	request Token
 	// toClient hands the client the agent's message: a notification, or a
-	// request passed on as a call whose answer returns to the agent.
+	// request passed on, whose answer returns to the agent.
 	toClient func(in Inbound) error
+	// answer answers the client's request with what the agent answered.
+	answer func(request Token, a answer) error
+}
+
+// answer is what a request was answered with: a message, a Result given in
+// place of one, or an error.
+type answer struct {
+	msg    Message
+	result Result
+	err    error
 }
 
 // ChatSM is the machine a chat's state is handed with every event.
@@ -24,10 +34,9 @@ type ChatSM = StateMachine[ChatState]
 type ChatState interface {
 	// Open: the client asked for the chat.
 	Open(sm ChatSM, chat *chatContext) error
-	// Answered: the call that passed the client's request to open the chat
-	// returned answer, or failed with err; it reports whether that return
-	// ended the opening.
-	Answered(sm ChatSM, chat *chatContext, answer Message, err error) (bool, error)
+	// Answered: the client's request to open the chat was answered; it
+	// reports whether that answer ended the opening.
+	Answered(sm ChatSM, chat *chatContext, a answer) (bool, error)
 	// Output: the agent sent a message of this chat.
 	Output(sm ChatSM, chat *chatContext, in Inbound) error
 	// Suspend: the client stopped showing the chat; it reports whether the
@@ -48,8 +57,11 @@ type ChatControl struct {
 
 // newChat is a chat the client has not asked for yet: a new one, with no ID,
 // or one the client names, which the agent replays when it is opened.
-func newChat(id ChatID, toClient func(Inbound) error) *ChatControl {
-	return &ChatControl{sm: StateMachineImpl[ChatState]{state: newChatUnopened()}, chat: chatContext{id: id, toClient: toClient}}
+func newChat(id ChatID, toClient func(Inbound) error, respond func(request Token, msg Message, result Result, err error) error) *ChatControl {
+	return &ChatControl{sm: StateMachineImpl[ChatState]{state: newChatUnopened()}, chat: chatContext{
+		id: id, toClient: toClient,
+		answer: func(request Token, a answer) error { return respond(request, a.msg, a.result, a.err) },
+	}}
 }
 
 // ID is the chat's ID: empty for a new chat until the answer that opens it
@@ -58,7 +70,7 @@ func (c *ChatControl) ID() ChatID { return c.chat.id }
 
 // Open opens the chat for the client's request, which the answer that opens
 // it returns to.
-func (c *ChatControl) Open(request Answer) error {
+func (c *ChatControl) Open(request Token) error {
 	_, err := fire(&c.sm, func(s ChatState) (struct{}, error) {
 		c.chat.request = request
 		return struct{}{}, s.Open(&c.sm, &c.chat)
@@ -66,16 +78,15 @@ func (c *ChatControl) Open(request Answer) error {
 	return err
 }
 
-// Answered hands the chat what the call that passed request on returned. Only
-// the call of the request the chat opens for can open it: one of an earlier
-// open, which a suspend left behind, reports false.
-func (c *ChatControl) Answered(request Answer, answer Message, err error) (bool, error) {
-	// NOTE: an Answer is a pointer, or a value of comparable fields, so
-	// comparing two tells whether they answer the same request.
+// Answered hands the chat the answer to the client's request of that token.
+// Only the answer to the request the chat opens for can open it: one of an
+// earlier open, which a suspend left behind, reports false.
+func (c *ChatControl) Answered(request Token, msg Message, result Result, err error) (bool, error) {
 	if request != c.chat.request {
 		return false, nil
 	}
-	return fire(&c.sm, func(s ChatState) (bool, error) { return s.Answered(&c.sm, &c.chat, answer, err) })
+	a := answer{msg: msg, result: result, err: err}
+	return fire(&c.sm, func(s ChatState) (bool, error) { return s.Answered(&c.sm, &c.chat, a) })
 }
 
 func (c *ChatControl) Output(in Inbound) error {
@@ -100,8 +111,8 @@ func (r refused) err(chat *chatContext, event string) error {
 	return fmt.Errorf("proxy: chat %q is %s and cannot be %s", chat.id, r.name, event)
 }
 
-func (r refused) Open(_ ChatSM, chat *chatContext) error                      { return r.err(chat, "opened") }
-func (r refused) Answered(ChatSM, *chatContext, Message, error) (bool, error) { return false, nil }
+func (r refused) Open(_ ChatSM, chat *chatContext) error              { return r.err(chat, "opened") }
+func (r refused) Answered(ChatSM, *chatContext, answer) (bool, error) { return false, nil }
 func (r refused) Output(_ ChatSM, chat *chatContext, _ Inbound) error {
 	return r.err(chat, "handed output")
 }
@@ -170,8 +181,8 @@ func newChatOpening(held []Inbound) chatOpening {
 // waited for the client's return: the client asks nothing of a chat it has
 // not opened yet. A chat whose opening failed is open all the same: the client
 // that returned to it shows it.
-func (s chatOpening) Answered(sm ChatSM, chat *chatContext, answer Message, failed error) (bool, error) {
-	if err := respond(chat.request, answer, failed); err != nil {
+func (s chatOpening) Answered(sm ChatSM, chat *chatContext, a answer) (bool, error) {
+	if err := chat.answer(chat.request, a); err != nil {
 		return true, err
 	}
 	for _, in := range s.held {
@@ -180,8 +191,8 @@ func (s chatOpening) Answered(sm ChatSM, chat *chatContext, answer Message, fail
 		}
 	}
 	// The answer names a new chat; one that returns keeps the ID it had.
-	if failed == nil && answer.Chat() != "" {
-		chat.id = answer.Chat()
+	if a.err == nil && a.msg != nil && a.msg.Chat() != "" {
+		chat.id = a.msg.Chat()
 	}
 	sm.SetState(chatOpen{watched{refused: refused{"open"}}})
 	return true, nil
@@ -202,7 +213,7 @@ func newChatSuspended(held []Inbound) chatSuspended {
 // replayed; a notification is dropped, and the agent replays it when the
 // chat is opened again.
 func (s chatSuspended) Output(sm ChatSM, _ *chatContext, in Inbound) error {
-	if in.Answer != nil {
+	if in.Request != 0 {
 		sm.SetState(newChatSuspended(append(append([]Inbound(nil), s.held...), in)))
 	}
 	return nil

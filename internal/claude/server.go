@@ -112,147 +112,166 @@ func (s Server) startHome(ctx context.Context) (io.WriteCloser, io.Reader, func(
 	return ex.Stdin(), ex.Stdout(), ex.Wait, nil
 }
 
-// Connect starts the adapter in the remote's home and connects to it with the
-// client's hello, offering none of the client's own workstation's
-// capabilities: the adapter acts on the remote.
-func (s Server) Connect(ctx context.Context, hello proxy.Message) (proxy.Connection, error) {
+// Connect starts the adapter in the remote's home for one client, for as long
+// as ctx lasts. The connection passes the client's hello on to it, offering
+// none of the client's own workstation's capabilities, since the adapter acts
+// on the remote, and the client's lists, the directory mapped to the remote and
+// the chats' back.
+func (s Server) Connect(ctx context.Context) (proxy.Connection, error) {
+	cctx, cancel := context.WithCancel(ctx)
+	in, out, wait, err := s.deps.home(cctx)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("claude: start the adapter: %w", err)
+	}
+	home := acp.NewConn(cctx, out, in, s.cfg.ACP, acp.Agent, s.log).Channel()
 	c := &connection{
 		server:   s,
-		hello:    acp.WithoutClientCapabilities(hello),
+		ctx:      cctx,
+		cancel:   cancel,
+		in:       make(chan proxy.Inbound),
+		out:      make(chan proxy.Outbound, proxy.OutBuffer),
+		home:     home,
+		hellos:   map[proxy.Token]bool{},
+		lists:    map[proxy.Token]pathmap.Map{},
 		projects: map[proxy.Path]*project{},
-		inbox:    newInbox(),
 	}
-	h, answer, err := c.dialHome(ctx)
-	if err != nil {
-		return nil, err
-	}
-	result, ok := answer.Result().(proxy.HandshakeResult)
-	if !ok {
-		h.close()
-		return nil, errors.New("claude: the adapter's answer to the hello is no handshake")
-	}
-	c.home, c.handshake, c.offered = h, answer, result.Handshake
+	c.senders.Add(1)
+	go c.fromHome(in, wait)
+	go c.fromProxy()
+	go c.closeIn()
 	return c, nil
 }
 
-// connection is one client's connection to Claude.
+// connection is one client's connection to Claude: the home adapter, and the
+// projects whose chats the client opened.
 type connection struct {
-	server    Server
-	hello     proxy.Message // the client's, as every adapter is greeted with it
-	handshake proxy.Message // the home adapter's answer, which the client got
-	offered   proxy.Handshake
-	inbox     *inbox // what an adapter sends of no chat this connection holds
+	server Server
+	ctx    context.Context // ends with the connection, and every project with it
+	cancel context.CancelFunc
+	in     chan proxy.Inbound  // to the proxy: what names no chat
+	out    chan proxy.Outbound // from the proxy
+	home   proxy.Channel
+
+	// senders are what sends on in: the home adapter's reader and every
+	// project's; in closes once they all have ended.
+	senders sync.WaitGroup
 
 	mu       sync.Mutex
-	home     *home // nil once it ended: the next list starts it again
+	hello    proxy.Message // the client's, as every adapter is greeted with it
+	offered  proxy.Handshake
+	hellos   map[proxy.Token]bool        // the hellos passed on to the home adapter
+	lists    map[proxy.Token]pathmap.Map // the lists passed on, by the map their answers go back by
 	projects map[proxy.Path]*project
-	closed   bool
+	ending   bool // no project joins the senders any more
 }
 
-func (c *connection) Receive() <-chan proxy.Inbound { return c.inbox.out }
-func (c *connection) Err() error                    { return nil }
-func (c *connection) Handshake() proxy.Message      { return c.handshake }
-
-// home is the adapter in the remote's home.
-type home struct {
-	conn   *acp.Conn
-	cancel context.CancelFunc
-	wait   func() error
-	done   chan struct{}
+func (c *connection) Channel() proxy.Channel {
+	return proxy.Channel{In: c.in, Out: c.out, Err: func() error { return nil }}
 }
 
-func (h *home) close() {
-	h.cancel()
-	<-h.done
-}
-
-// dialHome starts the home adapter and greets it with the hello.
-func (c *connection) dialHome(ctx context.Context) (*home, proxy.Message, error) {
-	s := c.server
-	// The adapter serves the whole connection, past the request it starts for.
-	hctx, cancel := context.WithCancel(context.Background())
-	in, out, wait, err := s.deps.home(hctx)
-	if err != nil {
-		cancel()
-		return nil, nil, fmt.Errorf("claude: start the adapter: %w", err)
-	}
-	h := &home{conn: acp.NewConn(hctx, out, in, s.cfg.ACP, acp.Agent, s.log), cancel: cancel, wait: wait, done: make(chan struct{})}
-	go func() {
-		defer close(h.done)
-		for in := range h.conn.Receive() {
-			c.inbox.push(in)
+// fromProxy passes on what the proxy sends of no chat to the home adapter: the
+// client's hello without its own workstation's capabilities, and a list with
+// its directory mapped to the remote.
+func (c *connection) fromProxy() {
+	defer close(c.home.Out)
+	for o := range c.out {
+		if o.Request == 0 || o.Message == nil {
+			c.home.Out <- o
+			continue
 		}
-		_ = in.Close()
-		_ = wait()
-	}()
-	answer, err := callOnce(ctx, h.conn, c.hello)
-	if err != nil {
-		h.close()
-		return nil, nil, fmt.Errorf("claude: the adapter's handshake: %w", err)
-	}
-	return h, answer, nil
-}
-
-// homeConn is the home adapter's connection, started again when it ended.
-func (c *connection) homeConn(ctx context.Context) (*acp.Conn, error) {
-	c.mu.Lock()
-	h := c.home
-	c.mu.Unlock()
-	if h != nil {
-		select {
-		case <-h.done:
-		default:
-			return h.conn, nil
+		switch o.Message.Kind() {
+		case proxy.Connect:
+			hello := acp.WithoutClientCapabilities(o.Message) // the claude should provide capabilities; for now acp knows which capabilities should be dropped (terminal & fs)
+			c.mu.Lock()
+			c.hello = hello
+			c.hellos[o.Request] = true
+			c.mu.Unlock()
+			o.Message = hello
+		case proxy.List:
+			if o.Message.Dir() == "" {
+				c.send(proxy.Inbound{Answers: o.Request, Err: errors.New("claude: a list names no directory")})
+				continue
+			}
+			paths, err := c.server.deps.paths(c.ctx, string(o.Message.Dir()))
+			if err != nil {
+				c.send(proxy.Inbound{Answers: o.Request, Err: err})
+				continue
+			}
+			c.mu.Lock()
+			c.lists[o.Request] = paths
+			c.mu.Unlock()
+			o.Message = o.Message.Mapped(toRemote(paths))
 		}
+		c.home.Out <- o
 	}
-	h, _, err := c.dialHome(ctx)
-	if err != nil {
-		return nil, err
+}
+
+// fromHome passes on what the home adapter sends: the answer to the hello,
+// whose handshake every project's adapter must cover, and a list's answer
+// mapped back. Its end is the connection's.
+func (c *connection) fromHome(stdin io.Closer, wait func() error) {
+	defer c.senders.Done()
+	for in := range c.home.In {
+		if in.Answers != 0 {
+			c.mu.Lock()
+			hello := c.hellos[in.Answers]
+			paths, listed := c.lists[in.Answers]
+			delete(c.hellos, in.Answers)
+			delete(c.lists, in.Answers)
+			c.mu.Unlock()
+			switch {
+			case hello && in.Err == nil:
+				if got, ok := in.Message.Result().(proxy.HandshakeResult); ok {
+					c.mu.Lock()
+					c.offered = got.Handshake
+					c.mu.Unlock()
+				}
+			case listed && in.Err == nil:
+				in.Message = in.Message.Mapped(toLocal(paths))
+			case listed:
+				in.Err = mapError(in.Err, toLocal(paths))
+			}
+		}
+		c.send(in)
 	}
+	_ = stdin.Close()
+	if err := wait(); err != nil {
+		c.server.log.Printf("the adapter in the remote's home: %v", err)
+	}
+	c.cancel()
+}
+
+// closeIn closes in once the connection has ended and nothing sends on it.
+func (c *connection) closeIn() {
+	<-c.ctx.Done()
 	c.mu.Lock()
-	c.home = h
+	c.ending = true
 	c.mu.Unlock()
-	return h.conn, nil
+	c.senders.Wait()
+	close(c.in)
 }
 
-// List asks the home adapter for the chats of a directory, the directory
-// mapped to the remote and the chats' back.
-func (c *connection) List(ctx context.Context, req proxy.Message) (proxy.Message, error) {
-	if req.Dir() == "" {
-		return nil, errors.New("claude: a list names no directory")
-	}
-	paths, err := c.server.deps.paths(ctx, string(req.Dir()))
-	if err != nil {
-		return nil, err
-	}
-	conn, err := c.homeConn(ctx)
-	if err != nil {
-		return nil, err
-	}
-	answer, err := callOnce(ctx, conn, req.Mapped(toRemote(paths)))
-	if err != nil {
-		return nil, mapError(err, toLocal(paths))
-	}
-	return answer.Mapped(toLocal(paths)), nil
-}
+// send hands the proxy in.
+func (c *connection) send(in proxy.Inbound) { c.in <- in }
 
-// Chat is the chat msg is for, in the project of its directory: the one an
-// open names, else the one the program says the chat runs in. The project's
-// adapter is attached when no chat of it is held.
-func (c *connection) Chat(ctx context.Context, msg proxy.Message) (proxy.Chat, error) {
+// Chat is the Channel of the chat msg is for, in the project of its
+// directory: the one an open names, else the one the program says the chat
+// runs in. The project's adapter is attached when no chat of it is held.
+func (c *connection) Chat(ctx context.Context, msg proxy.Message) (proxy.Channel, error) {
 	dir := msg.Dir()
 	if dir == "" || msg.Kind() != proxy.Open {
 		located, err := c.locate(ctx, msg.Chat())
 		if err != nil {
-			return nil, err
+			return proxy.Channel{}, err
 		}
 		dir = located
 	}
 	p, err := c.project(ctx, dir)
 	if err != nil {
-		return nil, err
+		return proxy.Channel{}, err
 	}
-	return p.chat(msg.Chat()), nil
+	return p.chat(ctx, msg.Chat())
 }
 
 // locate is the local directory a chat runs in, as the program says.
@@ -277,27 +296,25 @@ func (c *connection) locate(ctx context.Context, id proxy.ChatID) (proxy.Path, e
 // project is the project of dir, attached when none is held.
 func (c *connection) project(ctx context.Context, dir proxy.Path) (*project, error) {
 	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		return nil, errors.New("claude: the connection is closed")
-	}
 	if p, ok := c.projects[dir]; ok && !p.ending() {
 		c.mu.Unlock()
 		return p, nil
 	}
 	c.mu.Unlock()
-	p, err := c.attach(ctx, dir)
-	if err != nil {
-		return nil, err
-	}
+	return c.attach(ctx, dir)
+}
+
+// join holds p as the project of its directory, and among what sends on in;
+// false once the connection is ending.
+func (c *connection) join(p *project) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed {
-		p.stop(nil)
-		return nil, errors.New("claude: the connection is closed")
+	if c.ending {
+		return false
 	}
-	c.projects[dir] = p
-	return p, nil
+	c.senders.Add(1)
+	c.projects[p.dir] = p
+	return true
 }
 
 // forget drops p once it has ended.
@@ -309,46 +326,12 @@ func (c *connection) forget(p *project) {
 	}
 }
 
-// Close ends the home adapter's connection and detaches every project; the
-// adapters of the projects keep running.
-func (c *connection) Close() error {
+// handshake is what the home adapter offered the client, and the hello every
+// adapter is greeted with.
+func (c *connection) handshake() (proxy.Message, proxy.Handshake) {
 	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		return nil
-	}
-	c.closed = true
-	h := c.home
-	projects := make([]*project, 0, len(c.projects))
-	for _, p := range c.projects {
-		projects = append(projects, p)
-	}
-	c.mu.Unlock()
-	if h != nil {
-		h.close()
-	}
-	var errs []error
-	for _, p := range projects {
-		p.stop(nil)
-		errs = append(errs, p.wait())
-		p.abort()
-	}
-	c.inbox.abort()
-	return errors.Join(errs...)
-}
-
-// callOnce calls msg on conn and waits for what it returns.
-func callOnce(ctx context.Context, conn proxy.Caller, msg proxy.Message) (proxy.Message, error) {
-	type ret struct {
-		msg proxy.Message
-		err error
-	}
-	got := make(chan ret, 1)
-	if err := conn.Call(ctx, msg, func(m proxy.Message, err error) { got <- ret{m, err} }); err != nil {
-		return nil, err
-	}
-	r := <-got
-	return r.msg, r.err
+	defer c.mu.Unlock()
+	return c.hello, c.offered
 }
 
 // mappedError is an error the other side answered with that names paths.

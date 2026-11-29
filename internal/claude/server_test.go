@@ -297,7 +297,7 @@ func (w *world) serve() *peer {
 	done := make(chan error, 1)
 	go func() {
 		client := acp.NewConn(ctx, fromAir, toAir, reg, acp.Client, log.New(io.Discard, "", 0))
-		done <- proxy.Serve(ctx, proxy.WithClient(client), proxy.WithAgent(w.server()))
+		done <- proxy.Serve(ctx, proxy.WithClient(client.Channel()), proxy.WithAgent(w.server()))
 		_ = toAir.Close()
 	}()
 	t.Cleanup(func() {

@@ -4,104 +4,207 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 )
 
-// event is what reaches the router's one loop from elsewhere: a message a
-// Chat or the connection sent, or what a call returned.
-type event func(ctx context.Context) error
-
-// router is what Serve keeps across messages: the agent's connection, and
-// the Chat each chat the client names runs in.
-type router struct {
-	req     Request
-	running context.Context // ends the forwarders and the calls
-	conn    Connection      // nil until the client connects
-	chats   map[ChatID]*chat
-	// finding holds what the client sent for a chat while the connection
-	// looks it up, in order: it is routed once the Chat is found.
-	finding map[ChatID][]Inbound
-
-	events     chan event
-	forwarders sync.WaitGroup
-	calls      sync.WaitGroup // the calls whose return has not reached the loop, which close waits for
+// side is one end the router talks to: the client, the agent's connection,
+// or one chat.
+type side struct {
+	name  string
+	ch    Channel
+	chat  *chat // the chat this side is; nil for the client and the connection
+	ended bool  // In is closed: nothing more is sent to it
 }
 
-// chat is one Chat the router holds and what the client sees of it.
-type chat struct {
-	ctl *ChatControl
-	ch  Chat
-	// closed is set once the client closed the chat: what the Chat still
-	// sends goes to the client as a message of no chat.
-	closed bool
-	// returns carry the returns of the calls made through ch to its
-	// forwarder, so that each keeps its place among the Chat's messages; gone
-	// is closed once the forwarder has stopped.
-	returns chan event
-	gone    chan struct{}
+// send hands out to the side, unless it has ended.
+func (s *side) send(out Outbound) {
+	if !s.ended {
+		s.ch.Out <- out
+	}
 }
 
-// callKind is what the router does when a call through a Chat returns.
+// callKind is what the router does when a request it passed on is answered.
 type callKind int
 
 const (
-	passCall  callKind = iota // only answer the client
+	passCall  callKind = iota // only pass the answer back
 	openCall                  // the chat opens with the answer
-	closeCall                 // answer the client of a closed chat
+	closeCall                 // pass the answer back to the client of a closed chat
 )
 
-func newRouter(running context.Context, req Request) *router {
+// pending is a request the router passed on, by the token it was sent under:
+// the side it went to, the side whose request it passes on and that request's
+// token, and what the answer does.
+type pending struct {
+	to, from *side
+	answers  Token
+	kind     callKind
+	chat     *chat
+}
+
+// chat is one chat the router holds, and what the client sees of it.
+type chat struct {
+	ctl    *ChatControl
+	side   *side
+	cancel context.CancelFunc
+	// closed is set once the client closed the chat: what it still sends goes
+	// to the client as a message of no chat.
+	closed bool
+}
+
+// found is what a lookup of a chat's Channel brought: the message it was
+// looked up for, and the Channel or why there is none.
+type found struct {
+	in     Inbound
+	ch     Channel
+	cancel context.CancelFunc
+	err    error
+}
+
+// router is what Serve keeps across messages.
+type router struct {
+	req    Request
+	client *side
+
+	conn       Connection // nil until the client's hello
+	connSide   *side
+	connCtx    context.Context
+	connCancel context.CancelFunc
+
+	chats   map[ChatID]*chat // by ID; a new chat once its open's answer names it
+	sides   []*side          // every chat's side, held or not yet named
+	pending map[Token]pending
+	// finding holds what the client sent of a chat while its Channel is looked
+	// up, in order: it is routed once the Channel is found.
+	finding map[ChatID][]Inbound
+	found   chan found
+	lookups sync.WaitGroup
+	stopped chan struct{} // closed once the loop has returned
+}
+
+func newRouter(req Request) *router {
 	return &router{
 		req:     req,
-		running: running,
+		client:  &side{name: "client", ch: req.Client},
 		chats:   map[ChatID]*chat{},
+		pending: map[Token]pending{},
 		finding: map[ChatID][]Inbound{},
-		events:  make(chan event),
+		found:   make(chan found),
+		stopped: make(chan struct{}),
 	}
 }
 
-// close closes the agent's connection, which ends every Chat, and stops the
-// forwarders and the calls.
-func (r *router) close(stop context.CancelFunc) error {
-	var err error
-	if r.conn != nil {
-		err = r.conn.Close()
+// The cases of the loop's select that come before the chats', in order.
+const (
+	caseDone = iota
+	caseClient
+	caseFound
+	caseConn
+	caseChats
+)
+
+// run waits for whatever arrives first and handles it, until the client, the
+// agent's connection or ctx ends.
+func (r *router) run(ctx context.Context) error {
+	r.connCtx, r.connCancel = context.WithCancel(ctx)
+	defer close(r.stopped)
+	for {
+		cases := []reflect.SelectCase{
+			{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ctx.Done())},
+			{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(r.client.ch.In)},
+			{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(r.found)},
+			{Dir: reflect.SelectRecv}, // the connection's, once there is one
+		}
+		if r.connSide != nil {
+			cases[caseConn].Chan = reflect.ValueOf(r.connSide.ch.In)
+		}
+		for _, s := range r.sides {
+			cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(s.ch.In)})
+		}
+		chosen, v, ok := reflect.Select(cases)
+		var err error
+		switch chosen {
+		case caseDone:
+			return nil
+		case caseClient:
+			if !ok {
+				return r.client.ch.Ended()
+			}
+			err = r.fromClient(v.Interface().(Inbound))
+		case caseFound:
+			err = r.chatFound(v.Interface().(found))
+		case caseConn:
+			if !ok {
+				r.connSide.ended = true
+				return connectionEnded(r.connSide.ch.Ended())
+			}
+			err = r.fromConnection(v.Interface().(Inbound))
+		default:
+			s := r.sides[chosen-caseChats]
+			if !ok {
+				r.chatEnded(s)
+				continue
+			}
+			err = r.fromChat(s, v.Interface().(Inbound))
+		}
+		if err != nil {
+			return err
+		}
 	}
-	// stop ends the calls, and frees a goroutine blocked handing an event to
-	// the loop that has returned.
-	stop()
-	r.forwarders.Wait()
-	r.calls.Wait()
-	return err
 }
 
-// post hands ev to the loop, unless the router has stopped.
-func (r *router) post(ev event) {
-	select {
-	case r.events <- ev:
-	case <-r.running.Done():
+// stop ends the agent's connection and every chat, and waits until each side
+// it opened has ended: the agent gives up what it started within its own
+// teardown. Every side is drained at once, since one side's end may wait for
+// another's message to be taken.
+func (r *router) stop() error {
+	if r.connCancel != nil {
+		r.connCancel()
 	}
+	r.lookups.Wait()
+	var drained sync.WaitGroup
+	drain := func(s *side) {
+		close(s.ch.Out)
+		drained.Go(func() {
+			for range s.ch.In {
+			}
+		})
+	}
+	for _, s := range r.sides {
+		s.chat.cancel()
+		drain(s)
+	}
+	close(r.client.ch.Out)
+	if r.connSide != nil && !r.connSide.ended {
+		drain(r.connSide)
+	} else if r.connSide != nil {
+		close(r.connSide.ch.Out)
+	}
+	drained.Wait()
+	return nil
 }
 
-// requestContext is the context a request in is passed on under: the
-// client's own for it, for as long as the router runs.
-func (r *router) requestContext(in Inbound) (context.Context, context.CancelFunc) {
-	parent := in.Context
-	if parent == nil {
-		parent = r.running
+func connectionEnded(err error) error {
+	if err == nil {
+		return errors.New("hermod: the agent's connection ended")
 	}
-	ctx, cancel := context.WithCancel(parent)
-	stop := context.AfterFunc(r.running, cancel)
-	return ctx, func() { stop(); cancel() }
+	return fmt.Errorf("hermod: the agent's connection ended: %w", err)
 }
 
-func (r *router) fromClient(ctx context.Context, in Inbound) error {
+// fromClient routes what the client sent.
+func (r *router) fromClient(in Inbound) error {
+	if in.Answers != 0 {
+		r.answered(r.client, in)
+		return nil
+	}
 	msg := in.Message
 	if msg.Kind() == Connect {
-		return r.connect(ctx, in)
+		return r.connect(in)
 	}
 	if r.conn == nil {
-		return r.fail(in, errors.New("hermod: the client has not started its connection"))
+		r.fail(in, errors.New("hermod: the client has not started its connection"))
+		return nil
 	}
 	id := msg.Chat()
 	if queued, ok := r.finding[id]; ok && id != "" {
@@ -112,7 +215,7 @@ func (r *router) fromClient(ctx context.Context, in Inbound) error {
 	held = held && id != ""
 	switch msg.Kind() {
 	case List:
-		r.list(in)
+		r.pass(in, r.client, r.connSide, passCall, nil)
 		return nil
 	case Open, Close:
 		if held {
@@ -122,133 +225,192 @@ func (r *router) fromClient(ctx context.Context, in Inbound) error {
 		return nil
 	case Suspend:
 		if !held {
-			return reply(in, EmptyResult{}) // the client shows nothing of it
+			r.reply(in, EmptyResult{}) // the client shows nothing of it
+			return nil
 		}
 		return r.deliver(c, in)
 	case Pass:
 		if !held {
-			return r.fail(in, fmt.Errorf("hermod: no chat %q is open", id))
+			r.fail(in, fmt.Errorf("hermod: no chat %q is open", id))
+			return nil
 		}
 		return r.deliver(c, in)
 	}
 	return fmt.Errorf("proxy: unhandled message kind %s", msg.Kind())
 }
 
-// connect connects to the agent with the client's hello and answers with the
-// agent's handshake. A client connects once.
-func (r *router) connect(ctx context.Context, in Inbound) error {
+// connect opens the agent's connection, once, and passes the client's hello
+// on to it.
+func (r *router) connect(in Inbound) error {
 	if r.conn != nil {
-		return r.fail(in, errors.New("hermod: the client has started its connection already"))
-	}
-	conn, err := r.req.Agent.Connect(ctx, in.Message)
-	if err != nil {
-		return r.fail(in, err)
-	}
-	r.conn = conn
-	r.forwarders.Go(func() { r.forwardConnection(conn) })
-	if in.Answer == nil {
+		r.fail(in, errors.New("hermod: the client has started its connection already"))
 		return nil
 	}
-	return in.Answer.Return(conn.Handshake())
+	conn, err := r.req.Agent.Connect(r.connCtx)
+	if err != nil {
+		r.fail(in, err)
+		return nil
+	}
+	r.conn = conn
+	r.connSide = &side{name: "connection", ch: conn.Channel()}
+	r.pass(in, r.client, r.connSide, passCall, nil)
+	return nil
 }
 
-// list asks the connection for a directory's chats, without holding the
-// loop, and answers the client from the loop.
-func (r *router) list(in Inbound) {
-	ctx, cancel := r.requestContext(in)
-	r.calls.Go(func() {
-		defer cancel()
-		res, err := r.conn.List(ctx, in.Message)
-		r.post(func(context.Context) error { return answer(in, res, err) })
-	})
+// pass passes in on from one side to another: a notification at once, and a
+// request under a token of its own, whose answer the router brings back.
+func (r *router) pass(in Inbound, from, to *side, kind callKind, c *chat) {
+	if in.Request == 0 {
+		to.send(Outbound{Message: in.Message})
+		return
+	}
+	if to.ended {
+		r.failOn(from, in.Request, fmt.Errorf("hermod: the %s has ended", to.name))
+		return
+	}
+	t := NewToken()
+	r.pending[t] = pending{to: to, from: from, answers: in.Request, kind: kind, chat: c}
+	to.send(Outbound{Message: in.Message, Context: in.Context, Request: t})
 }
 
-// find asks the connection for the Chat of a message, without holding the
-// loop: finding it may start what runs it.
+// answered brings back what a side answered to a request the router passed
+// it, to the side whose request that was.
+func (r *router) answered(on *side, in Inbound) {
+	p, ok := r.pending[in.Answers]
+	if !ok || p.to != on {
+		r.req.Log.Printf("dropped an answer from the %s to a request it was not asked", on.name)
+		return
+	}
+	delete(r.pending, in.Answers)
+	if p.kind == openCall && !p.chat.closed {
+		if err := r.opened(p, in); err != nil {
+			r.req.Log.Printf("chat %q: %v", p.chat.ctl.ID(), err)
+		}
+		return
+	}
+	p.from.send(Outbound{Answers: p.answers, Message: in.Message, Reply: in.Reply, Err: in.Err})
+}
+
+// opened is the answer to a chat's open: the chat's state answers the client
+// and names the chat.
+func (r *router) opened(p pending, in Inbound) error {
+	c := p.chat
+	ok, err := c.ctl.Answered(p.answers, in.Message, in.Reply, in.Err)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		// A chat suspended or closed while it opened, or opened again since,
+		// stays as it is, and the client's request still gets its answer.
+		p.from.send(Outbound{Answers: p.answers, Message: in.Message, Reply: in.Reply, Err: in.Err})
+		return nil
+	}
+	id := c.ctl.ID()
+	if id == "" {
+		// A new chat whose open failed has no ID the client could name.
+		r.req.Log.Printf("the answer to an open names no chat; the chat cannot be reached")
+		c.cancel()
+		return nil
+	}
+	if held, ok := r.chats[id]; ok && held != c {
+		r.req.Log.Printf("chat %q opened again in another chat of the agent's; the later one is kept", id)
+	}
+	r.chats[id] = c
+	return nil
+}
+
+// find looks the Channel of a message's chat up, outside the loop: finding it
+// may start what runs it.
 func (r *router) find(in Inbound) {
 	id := in.Message.Chat()
 	if id != "" {
 		r.finding[id] = nil
 	}
-	ctx, cancel := r.requestContext(in)
-	r.calls.Go(func() {
-		defer cancel()
+	ctx, cancel := context.WithCancel(r.connCtx)
+	r.lookups.Go(func() {
 		ch, err := r.conn.Chat(ctx, in.Message)
-		r.post(func(ctx context.Context) error { return r.found(ctx, in, ch, err) })
+		if err != nil {
+			cancel()
+		}
+		res := found{in: in, ch: ch, cancel: cancel, err: err}
+		select {
+		case r.found <- res:
+		case <-r.stopped:
+			if err == nil {
+				// Nobody routes to the chat any more.
+				cancel()
+				close(ch.Out)
+				for range ch.In {
+				}
+			}
+		}
 	})
 }
 
-// found routes in, and what waited for its chat, now that the Chat is found.
-func (r *router) found(ctx context.Context, in Inbound, ch Chat, err error) error {
-	id := in.Message.Chat()
+// chatFound routes what a lookup was for, and what waited for it.
+func (r *router) chatFound(f found) error {
+	id := f.in.Message.Chat()
 	queued := r.finding[id]
 	delete(r.finding, id)
-	if err != nil {
-		errs := []error{r.fail(in, err)}
+	if f.err != nil {
+		r.fail(f.in, f.err)
 		for _, q := range queued {
-			errs = append(errs, r.fail(q, err))
+			r.fail(q, f.err)
 		}
-		return errors.Join(errs...)
+		return nil
 	}
-	c := r.hold(id, ch)
-	if err := r.deliver(c, in); err != nil {
+	c := &chat{cancel: f.cancel}
+	c.side = &side{name: "chat", ch: f.ch, chat: c}
+	c.ctl = newChat(id, func(in Inbound) error { r.toClient(c.side, in); return nil },
+		func(request Token, msg Message, reply Result, err error) error {
+			r.client.send(Outbound{Answers: request, Message: msg, Reply: reply, Err: err})
+			return nil
+		})
+	if id != "" {
+		r.chats[id] = c
+	}
+	r.sides = append(r.sides, c.side)
+	if err := r.deliver(c, f.in); err != nil {
 		return err
 	}
 	for _, q := range queued {
-		if err := r.fromClient(ctx, q); err != nil {
+		if err := r.fromClient(q); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// hold keeps ch as the chat of id, "" for a new chat until its open names
-// it, and carries what it sends into the loop.
-func (r *router) hold(id ChatID, ch Chat) *chat {
-	c := &chat{ctl: newChat(id, r.toClient), ch: ch, returns: make(chan event), gone: make(chan struct{})}
-	if id != "" {
-		r.chats[id] = c
-	}
-	r.forwarders.Go(func() {
-		defer close(c.gone)
-		r.forwardChat(c)
-	})
-	return c
-}
-
 // deliver hands the chat c a client's message for it.
 func (r *router) deliver(c *chat, in Inbound) error {
 	switch in.Message.Kind() {
 	case Open:
-		if in.Answer == nil {
+		if in.Request == 0 {
 			return errors.New("proxy: an open that is no request")
 		}
-		if err := c.ctl.Open(in.Answer); err != nil {
+		if err := c.ctl.Open(in.Request); err != nil {
 			return err
 		}
-		r.call(c, in, openCall)
+		r.pass(in, r.client, c.side, openCall, c)
 		return nil
 	case Suspend:
-		waited, err := c.ctl.Suspend()
-		if err != nil {
+		if _, err := c.ctl.Suspend(); err != nil {
 			return err
 		}
-		if waited {
-			c.ch.Leave()
-		}
-		return reply(in, EmptyResult{})
 	case Close:
 		if _, err := c.ctl.Close(); err != nil {
 			return err
 		}
 		r.forget(c)
-		return r.send(c, in, closeCall)
+		r.pass(in, r.client, c.side, closeCall, c)
+		return nil
 	}
-	return r.send(c, in, passCall)
+	r.pass(in, r.client, c.side, passCall, c)
+	return nil
 }
 
 // forget drops a closed chat, so the client's next message of it finds it
-// again, and what its Chat still sends goes to the client as of no chat.
+// again.
 func (r *router) forget(c *chat) {
 	c.closed = true
 	if id := c.ctl.ID(); r.chats[id] == c {
@@ -256,185 +418,84 @@ func (r *router) forget(c *chat) {
 	}
 }
 
-// send passes in on through c: a notification at once, a request as a call.
-func (r *router) send(c *chat, in Inbound, kind callKind) error {
-	if in.Answer == nil {
-		return c.ch.Notify(in.Message)
-	}
-	r.call(c, in, kind)
-	return nil
-}
-
-// call passes in's request on through c, and brings what it returns back
-// into the loop in order with c's messages. A request that could not be sent
-// returns its error the same way.
-func (r *router) call(c *chat, in Inbound, kind callKind) {
-	ctx, cancel := r.requestContext(in)
-	returned := func(msg Message, err error) {
-		defer r.calls.Done()
-		cancel()
-		r.back(c, func(ctx context.Context) error { return r.returned(c, in, kind, msg, err) })
-	}
-	r.calls.Add(1)
-	if err := c.ch.Call(ctx, in.Message, returned); err != nil {
-		// Called from the loop, the error cannot be handed to it here.
-		go returned(nil, err)
-	}
-}
-
-// back hands ev to c's forwarder, or to the loop once the forwarder has
-// gone: a call cancelled as the Chat ended can return after it.
-func (r *router) back(c *chat, ev event) {
-	select {
-	case c.returns <- ev:
-	case <-c.gone:
-		r.post(ev)
-	case <-r.running.Done():
-	}
-}
-
-// returned acts on what a call through c returned.
-func (r *router) returned(c *chat, in Inbound, kind callKind, msg Message, err error) error {
-	if kind != openCall {
-		return answer(in, msg, err)
-	}
-	opened, aerr := c.ctl.Answered(in.Answer, msg, err)
-	if aerr != nil {
-		return aerr
-	}
-	if !opened {
-		// A chat suspended or closed while it opened, or opened again since,
-		// stays as it is, and the client's request still gets its answer.
-		return answer(in, msg, err)
-	}
-	id := c.ctl.ID()
-	if id == "" {
-		// A new chat whose open failed has no ID the client could name.
-		r.req.Log.Printf("the answer to an open names no chat; the chat cannot be reached")
-		c.ch.Leave()
+// fromConnection routes what the agent's connection sent: an answer back to
+// the client, and anything else of no chat to the client.
+func (r *router) fromConnection(in Inbound) error {
+	if in.Answers != 0 {
+		r.answered(r.connSide, in)
 		return nil
 	}
-	if held, ok := r.chats[id]; ok && held != c {
-		r.req.Log.Printf("chat %q opened again in another chat of the agent's; the later one is kept", id)
-	}
-	if !c.closed {
-		r.chats[id] = c
-	}
+	r.toClient(r.connSide, in)
 	return nil
 }
 
-// fromChat hands the client what a Chat sent, as the chat's state allows.
-func (r *router) fromChat(c *chat, in Inbound) error {
-	if c.closed {
-		return r.toClient(in)
+// fromChat routes what a chat sent: an answer back to whoever asked, and
+// anything else to the client as the chat's state allows.
+func (r *router) fromChat(s *side, in Inbound) error {
+	if in.Answers != 0 {
+		r.answered(s, in)
+		return nil
 	}
-	return c.ctl.Output(in)
+	if s.chat.closed {
+		r.toClient(s, in)
+		return nil
+	}
+	return s.chat.ctl.Output(in)
 }
 
-// ended drops a Chat that has ended; the questions it held go unanswered,
-// as the agent's end of them has gone.
-func (r *router) ended(c *chat) error {
-	if err := c.ch.Err(); err != nil {
+// toClient hands the client what a side sent: a notification at once, and a
+// request as one of the router's own, whose answer goes back to that side.
+func (r *router) toClient(from *side, in Inbound) {
+	r.pass(in, from, r.client, passCall, nil)
+}
+
+// chatEnded drops a chat whose side has ended: what it was asked is answered
+// with an error, and the questions it held go unanswered, as its end of them
+// has gone.
+func (r *router) chatEnded(s *side) {
+	s.ended = true
+	c := s.chat
+	if err := s.ch.Ended(); err != nil {
 		r.req.Log.Printf("chat %q ended: %v", c.ctl.ID(), err)
 	}
+	for t, p := range r.pending {
+		switch {
+		case p.to == s:
+			delete(r.pending, t)
+			r.failOn(p.from, p.answers, fmt.Errorf("hermod: chat %q has ended", c.ctl.ID()))
+		case p.from == s:
+			delete(r.pending, t)
+		}
+	}
 	r.forget(c)
-	return nil
-}
-
-// toClient hands the client what the agent sent: a notification at once, and
-// a request as a call whose answer returns to the agent.
-func (r *router) toClient(in Inbound) error {
-	if in.Answer == nil {
-		return r.req.Client.Notify(in.Message)
-	}
-	ctx, cancel := r.requestContext(in)
-	r.calls.Add(1)
-	returned := func(msg Message, err error) {
-		defer r.calls.Done()
-		cancel()
-		r.post(func(context.Context) error { return answer(in, msg, err) })
-	}
-	if err := r.req.Client.Call(ctx, in.Message, returned); err != nil {
-		go returned(nil, err)
-	}
-	return nil
-}
-
-// forwardChat carries c's messages and the returns of the calls made through
-// it into the loop, in the order they arrived, and then the news that it
-// ended.
-func (r *router) forwardChat(c *chat) {
-	for {
-		select {
-		case ev := <-c.returns:
-			r.post(ev)
-		case in, ok := <-c.ch.Receive():
-			if !ok {
-				r.post(func(context.Context) error { return r.ended(c) })
-				return
-			}
-			r.post(func(context.Context) error { return r.fromChat(c, in) })
-		case <-r.running.Done():
-			return
+	c.cancel()
+	close(s.ch.Out)
+	for i, held := range r.sides {
+		if held == s {
+			r.sides = append(r.sides[:i], r.sides[i+1:]...)
+			break
 		}
 	}
 }
 
-// forwardConnection carries what the agent sends of no chat to the client,
-// and ends the serving once the agent's connection has ended.
-func (r *router) forwardConnection(conn Connection) {
-	for {
-		select {
-		case in, ok := <-conn.Receive():
-			if !ok {
-				r.post(func(context.Context) error { return connectionEnded(conn.Err()) })
-				return
-			}
-			r.post(func(context.Context) error { return r.toClient(in) })
-		case <-r.running.Done():
-			return
-		}
-	}
-}
-
-func connectionEnded(err error) error {
-	if err == nil {
-		return errors.New("hermod: the agent's connection ended")
-	}
-	return fmt.Errorf("hermod: the agent's connection ended: %w", err)
-}
-
-// fail answers a request the router could not route with err; a notification
-// has no answer, so its failure is only logged.
-func (r *router) fail(in Inbound, err error) error {
-	if in.Answer == nil {
+// fail answers a client's request with err; a notification has no answer, so
+// its failure is only logged.
+func (r *router) fail(in Inbound, err error) {
+	if in.Request == 0 {
 		r.req.Log.Printf("dropped a %s of chat %q: %v", in.Message.Kind(), in.Message.Chat(), err)
-		return nil
+		return
 	}
-	return in.Answer.Fail(err)
+	r.failOn(r.client, in.Request, err)
 }
 
-// reply answers a request the proxy answers itself; a notification has no
-// answer.
-func reply(in Inbound, result Result) error {
-	if in.Answer == nil {
-		return nil
-	}
-	return in.Answer.Reply(result)
+// failOn answers the request of token on s with err.
+func (r *router) failOn(s *side, token Token, err error) {
+	s.send(Outbound{Answers: token, Err: err})
 }
 
-// answer answers in with what a call returned; a notification has no answer.
-func answer(in Inbound, msg Message, err error) error {
-	if in.Answer == nil {
-		return nil
+// reply answers a client's request with a Result the proxy answers itself.
+func (r *router) reply(in Inbound, result Result) {
+	if in.Request != 0 {
+		r.client.send(Outbound{Answers: in.Request, Reply: result})
 	}
-	return respond(in.Answer, msg, err)
-}
-
-// respond answers with what a call returned: its answer, or its error.
-func respond(a Answer, msg Message, err error) error {
-	if err != nil {
-		return a.Fail(err)
-	}
-	return a.Return(msg)
 }

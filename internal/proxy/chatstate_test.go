@@ -29,19 +29,19 @@ type chatStep struct {
 	req   string
 }
 
-func (s chatStep) fire(c *ChatControl, client *fakeChannel) (bool, error) {
-	req := fakeAnswer{side: client, name: cmp.Or(s.req, "open")}
+func (s chatStep) fire(c *ChatControl, client *chatClient) (bool, error) {
+	req := client.token(cmp.Or(s.req, "open"))
 	switch s.event {
 	case evOpen:
 		return false, c.Open(req)
 	case evAnswered:
-		return c.Answered(req, s.msg, nil)
+		return c.Answered(req, s.msg, nil, nil)
 	case evFailed:
-		return c.Answered(req, nil, errors.New("refused"))
+		return c.Answered(req, nil, nil, errors.New("refused"))
 	case evOutput:
 		return false, c.Output(Inbound{Message: s.msg})
 	case evQuestion:
-		return false, c.Output(Inbound{Message: s.msg, Answer: fakeAnswer{side: client, name: s.msg.name}})
+		return false, c.Output(Inbound{Message: s.msg, Request: NewToken()})
 	case evSuspend:
 		return c.Suspend()
 	case evClose:
@@ -50,15 +50,53 @@ func (s chatStep) fire(c *ChatControl, client *fakeChannel) (bool, error) {
 	panic(fmt.Sprintf("unknown chat event %d", s.event))
 }
 
-// toClient is a chat's way to the client in a test: it records what reaches
-// the client as a notification or as a question.
-func toClient(client *fakeChannel) func(Inbound) error {
-	return func(in Inbound) error {
-		if in.Answer == nil {
-			return client.Notify(in.Message)
-		}
-		return client.record(call(in.Message.(fakeMsg)))
+// chatClient is the client a chat's states hand messages and answers to in a
+// test: it records each as a line, and names the client's requests by
+// tokens.
+type chatClient struct {
+	got    []string
+	tokens map[string]Token
+	names  map[Token]string
+	fails  bool // every hand-over fails
+}
+
+func newChatClient() *chatClient {
+	return &chatClient{tokens: map[string]Token{}, names: map[Token]string{}}
+}
+
+// token is the token of the client's request of name.
+func (c *chatClient) token(name string) Token {
+	if t, ok := c.tokens[name]; ok {
+		return t
 	}
+	t := NewToken()
+	c.tokens[name], c.names[t] = t, name
+	return t
+}
+
+func (c *chatClient) record(line string) error {
+	c.got = append(c.got, line)
+	if c.fails {
+		return errSend
+	}
+	return nil
+}
+
+var errSend = errors.New("send failed")
+
+// chat is a new chat that hands what it sends the client to c.
+func (c *chatClient) chat() *ChatControl {
+	return newChat("", func(in Inbound) error {
+		if in.Request == 0 {
+			return c.record(notify(in.Message.(fakeMsg)))
+		}
+		return c.record(call(in.Message.(fakeMsg)))
+	}, func(request Token, msg Message, _ Result, err error) error {
+		if err != nil {
+			return c.record(fails(c.names[request]))
+		}
+		return c.record(returns(c.names[request], msg.(fakeMsg)))
+	})
 }
 
 // chatStateName names a chat's state as the Chat states table does.
@@ -171,14 +209,14 @@ func TestChatStates(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			client := newFakeChannel()
-			c := newChat("", toClient(client))
+			client := newChatClient()
+			c := client.chat()
 			for _, s := range tc.setup {
 				if _, err := s.fire(c, client); err != nil {
 					t.Fatalf("setup: %v", err)
 				}
 			}
-			before := len(client.recorded())
+			before := len(client.got)
 			ok, err := tc.event.fire(c, client)
 			if ok != tc.wantOK || (err != nil) != tc.wantErr {
 				t.Errorf("event: %v, %v, want %v and an error: %v", ok, err, tc.wantOK, tc.wantErr)
@@ -186,7 +224,7 @@ func TestChatStates(t *testing.T) {
 			if got := chatStateName(c.sm.state); got != tc.wantState {
 				t.Errorf("state %s, want %s", got, tc.wantState)
 			}
-			if sent := client.recorded()[before:]; !sameLines(sent, tc.wantSent) {
+			if sent := client.got[before:]; !sameLines(sent, tc.wantSent) {
 				t.Errorf("sent %q, want %q", sent, tc.wantSent)
 			}
 		})
@@ -206,9 +244,9 @@ func TestChatControlAborts(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			client := newFakeChannel()
+			client := newChatClient()
 			client.fails = true
-			c := newChat("", toClient(client))
+			c := client.chat()
 			var err error
 			for _, s := range tc.steps {
 				_, err = s.fire(c, client)

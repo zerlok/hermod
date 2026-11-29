@@ -66,7 +66,7 @@ func TestRegister(t *testing.T) {
 				var out bytes.Buffer
 				c := acp.NewConn(context.Background(), strings.NewReader(tc.line+"\n"), &out, reg, acp.Client, log.New(io.Discard, "", 0))
 				var got []proxy.Message
-				for in := range c.Receive() {
+				for in := range c.Channel().In {
 					got = append(got, in.Message)
 				}
 				if wantCode != 0 {

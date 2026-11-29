@@ -104,22 +104,16 @@ func dial(t *testing.T, peer Peer) *farEnd {
 	return e
 }
 
-// returned is what a Call returned.
-type returned struct {
-	msg proxy.Message
-	err error
+// ask puts msg on the Conn's Out as a request under ctx, and is the token
+// its answer arrives under.
+func (e *farEnd) ask(ctx context.Context, msg proxy.Message) proxy.Token {
+	t := proxy.NewToken()
+	e.conn.Channel().Out <- proxy.Outbound{Message: msg, Context: ctx, Request: t}
+	return t
 }
 
-// call calls msg on the Conn under ctx; what it returns arrives on the
-// channel.
-func (e *farEnd) call(t *testing.T, ctx context.Context, msg proxy.Message) <-chan returned {
-	t.Helper()
-	done := make(chan returned, 1)
-	if err := e.conn.Call(ctx, msg, func(m proxy.Message, err error) { done <- returned{m, err} }); err != nil {
-		t.Fatalf("Call: %v", err)
-	}
-	return done
-}
+// put puts o on the Conn's Out.
+func (e *farEnd) put(o proxy.Outbound) { e.conn.Channel().Out <- o }
 
 // send writes line to the Conn.
 func (e *farEnd) send(t *testing.T, line string) {
@@ -145,7 +139,7 @@ func (e *farEnd) next(t *testing.T) string {
 func (e *farEnd) inbound(t *testing.T) proxy.Inbound {
 	t.Helper()
 	select {
-	case in, ok := <-e.conn.Receive():
+	case in, ok := <-e.conn.Channel().In:
 		if !ok {
 			t.Fatalf("the connection ended: %v", e.conn.Err())
 		}

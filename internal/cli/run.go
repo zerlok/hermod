@@ -139,7 +139,7 @@ func (a app) runChat(ctx context.Context, host string, teardown time.Duration) e
 		Log:    logger,
 	})
 	return a.chat(ctx,
-		proxy.WithClient(acp.NewConn(ctx, a.stdin, a.stdout, registry, acp.Client, logger)),
+		proxy.WithClient(acp.NewConn(ctx, a.stdin, a.stdout, registry, acp.Client, logger).Channel()),
 		proxy.WithAgent(server),
 		proxy.WithLog(logger),
 	)

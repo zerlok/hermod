@@ -69,7 +69,7 @@ func TestConnRejects(t *testing.T) {
 				}
 			}
 			_ = e.w.Close()
-			for in := range e.conn.Receive() {
+			for in := range e.conn.Channel().In {
 				t.Errorf("delivered %v", in.Message)
 			}
 			if got := e.log.String(); !strings.Contains(got, tc.wantLog) {
@@ -79,88 +79,91 @@ func TestConnRejects(t *testing.T) {
 	}
 }
 
-// TestConnCall sends a request under this connection's own ID and returns
-// what the answer under that ID says.
-func TestConnCall(t *testing.T) {
-	errBoth := errors.New("both")
+// TestConnRequest writes a request under this connection's own ID, and
+// delivers the answer under that ID as the answer under the request's token.
+func TestConnRequest(t *testing.T) {
+	errAny := errors.New("any")
 	cases := []struct {
 		name     string
 		method   string
 		params   string
 		answer   string // the result or error members of the answer, %s its ID; "" for none
-		cancel   bool   // the call's context ends before the answer
+		cancel   bool   // the request's context ends before the answer
 		ends     bool   // the connection ends, after the answer when there is one
 		wantChat proxy.ChatID
 		wantCode int   // the code of the error answered; 0 for none
-		wantErr  error // any other error the call returns
+		wantErr  error // any other error the answer carries
+		wantNone bool  // nothing is delivered: the connection ended first
 	}{
-		{"a result read as the method's answer", "session/new", `{"cwd":"/p","mcpServers":[]}`,
-			`"result":{"sessionId":"s2"}`, false, false, "s2", 0, nil},
-		{"an error answer", "session/prompt", `{"sessionId":"s1","prompt":[]}`,
-			`"error":{"code":-32603,"message":"no"}`, false, false, "", -32603, nil},
-		{"an answer of the wrong type", "session/new", `{"cwd":"/p","mcpServers":[]}`,
-			`"result":{"stopReason":"end_turn"}`, false, false, "", 0, errBoth},
-		{"an answer with both a result and an error", "session/prompt", `{"sessionId":"s1","prompt":[]}`,
-			`"result":{"stopReason":"end_turn"},"error":{"code":1,"message":"m"}`, false, false, "", 0, errBoth},
-		{"a call whose context ends is cancelled on the wire", "session/prompt", `{"sessionId":"s1","prompt":[]}`,
-			"", true, false, "", 0, context.Canceled},
-		{"a call whose connection ends", "session/prompt", `{"sessionId":"s1","prompt":[]}`,
-			"", false, true, "", 0, errEnded},
-		{"an answer the connection's end follows at once", "session/new", `{"cwd":"/p","mcpServers":[]}`,
-			`"result":{"sessionId":"s2"}`, false, true, "s2", 0, nil},
+		{name: "a result read as the method's answer", method: "session/new", params: `{"cwd":"/p","mcpServers":[]}`,
+			answer: `"result":{"sessionId":"s2"}`, wantChat: "s2"},
+		{name: "an error answer", method: "session/prompt", params: `{"sessionId":"s1","prompt":[]}`,
+			answer: `"error":{"code":-32603,"message":"no"}`, wantCode: -32603},
+		{name: "an answer of the wrong type", method: "session/new", params: `{"cwd":"/p","mcpServers":[]}`,
+			answer: `"result":{"stopReason":"end_turn"}`, wantErr: errAny},
+		{name: "an answer with both a result and an error", method: "session/prompt", params: `{"sessionId":"s1","prompt":[]}`,
+			answer: `"result":{"stopReason":"end_turn"},"error":{"code":1,"message":"m"}`, wantErr: errAny},
+		{name: "a request whose context ends is cancelled on the wire, and its answer still delivered", method: "session/prompt", params: `{"sessionId":"s1","prompt":[]}`,
+			answer: `"error":{"code":-32800,"message":"cancelled"}`, cancel: true, wantCode: -32800},
+		{name: "a request whose connection ends", method: "session/prompt", params: `{"sessionId":"s1","prompt":[]}`,
+			ends: true, wantNone: true},
+		{name: "an answer the connection's end follows at once", method: "session/new", params: `{"cwd":"/p","mcpServers":[]}`,
+			answer: `"result":{"sessionId":"s2"}`, ends: true, wantChat: "s2"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := dial(t, Agent)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			done := e.call(t, ctx, read(t, tc.method, false, tc.params))
+			token := e.ask(ctx, read(t, tc.method, false, tc.params))
 			req := frameOf(t, e.next(t))
 			if req.Method != tc.method || !sameJSON(t, string(req.Params), tc.params) {
 				t.Errorf("wrote %s %s, want %s %s", req.Method, req.Params, tc.method, tc.params)
 			}
-			switch {
-			case tc.cancel:
+			if tc.cancel {
 				cancel()
 				f := frameOf(t, e.next(t))
-				if f.Method != cancelMethod || !sameJSON(t, string(f.Params), fmt.Sprintf(`{"requestId":%s}`, req.ID)) {
-					t.Errorf("wrote %s %s, want a cancel of %s", f.Method, f.Params, req.ID)
+				if f.Method != cancelMethod || !sameJSON(t, string(f.Params), fmt.Sprintf(`{"requestId":%s}`, req.ID.String())) {
+					t.Errorf("wrote %s %s, want a cancel of %s", f.Method, f.Params, req.ID.String())
 				}
-			case tc.ends:
-				if tc.answer != "" {
-					e.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,%s}`, req.ID, tc.answer))
-				}
-				_ = e.w.Close()
-			default:
-				e.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,%s}`, req.ID, tc.answer))
 			}
-			got := <-done
+			if tc.answer != "" {
+				e.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,%s}`, req.ID.String(), tc.answer))
+			}
+			if tc.ends {
+				_ = e.w.Close()
+			}
+			if tc.wantNone {
+				for in := range e.conn.Channel().In {
+					t.Errorf("delivered %+v after the connection ended", in)
+				}
+				return
+			}
+			got := e.inbound(t)
+			if got.Answers != token {
+				t.Fatalf("delivered %+v, want the answer under %d", got, token)
+			}
 			var answered *Error
 			switch {
 			case tc.wantCode != 0:
-				if !errors.As(got.err, &answered) || answered.Code != tc.wantCode {
-					t.Errorf("Call: %v, want the error answer %d", got.err, tc.wantCode)
-				}
-			case tc.wantErr == errBoth:
-				if got.err == nil {
-					t.Errorf("Call: %v, want an error", got.msg)
+				if !errors.As(got.Err, &answered) || answered.Code != tc.wantCode {
+					t.Errorf("answer: %v, want the error answer %d", got.Err, tc.wantCode)
 				}
 			case tc.wantErr != nil:
-				if !errors.Is(got.err, tc.wantErr) {
-					t.Errorf("Call: %v, want %v", got.err, tc.wantErr)
+				if got.Err == nil {
+					t.Errorf("answer: %v, want an error", got.Message)
 				}
 			default:
-				if got.err != nil || got.msg.Chat() != tc.wantChat {
-					t.Errorf("Call: %v, %v, want an answer of chat %q", got.msg, got.err, tc.wantChat)
+				if got.Err != nil || got.Message.Chat() != tc.wantChat {
+					t.Errorf("answer: %v, %v, want an answer of chat %q", got.Message, got.Err, tc.wantChat)
 				}
 			}
 		})
 	}
 }
 
-// TestConnAnswerInOrder returns an answer where it was read: after every
-// message read before it has been taken from Receive, and before any read
-// after it is delivered.
+// TestConnAnswerInOrder delivers an answer where it was read, among the
+// messages read around it.
 func TestConnAnswerInOrder(t *testing.T) {
 	update := `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}}}}`
 	cases := []struct {
@@ -175,97 +178,77 @@ func TestConnAnswerInOrder(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := dial(t, Agent)
-			answered := make(chan struct{})
-			err := e.conn.Call(context.Background(), read(t, "session/prompt", false, `{"sessionId":"s1","prompt":[]}`),
-				func(proxy.Message, error) { answered <- struct{}{} })
-			if err != nil {
-				t.Fatalf("Call: %v", err)
-			}
+			e.ask(context.Background(), read(t, "session/prompt", false, `{"sessionId":"s1","prompt":[]}`))
 			req := frameOf(t, e.next(t))
 			lines := slices.Repeat([]string{update}, tc.before)
-			lines = append(lines, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}`, req.ID))
+			lines = append(lines, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}`, req.ID.String()))
 			lines = append(lines, slices.Repeat([]string{update}, tc.after)...)
 			go func() { _, _ = io.WriteString(e.w, strings.Join(lines, "\n")+"\n") }()
-			// The reader waits for each to be taken, so the order they are
-			// taken in is the order it handed them over in.
 			var got []string
 			for range tc.before + tc.after + 1 {
-				select {
-				case <-e.conn.Receive():
-					got = append(got, "update")
-				case <-answered:
+				if in := e.inbound(t); in.Answers != 0 {
 					got = append(got, "answer")
+				} else {
+					got = append(got, "update")
 				}
 			}
 			if strings.Join(got, " ") != tc.want {
-				t.Errorf("handed over %q, want %q", got, tc.want)
+				t.Errorf("delivered %q, want %q", got, tc.want)
 			}
 		})
 	}
 }
 
-// TestConnLateAnswer drops an answer to a call that was cancelled: its ID is
-// no longer waited for.
-func TestConnLateAnswer(t *testing.T) {
+// TestConnRequestNotWritten delivers, as its answer, why a request could not
+// be written: its message is no request's params the registry carries.
+func TestConnRequestNotWritten(t *testing.T) {
 	cases := []struct {
-		name    string
-		answer  string
-		wantLog string
+		name string
+		msg  string // the method whose params are sent, as a notification's
 	}{
-		{"a result after the cancel", `"result":{"stopReason":"cancelled"}`, "which this side does not wait for"},
+		{"a notification's params as a request", "session/cancel"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := dial(t, Agent)
-			ctx, cancel := context.WithCancel(context.Background())
-			done := e.call(t, ctx, read(t, "session/prompt", false, `{"sessionId":"s1","prompt":[]}`))
-			req := frameOf(t, e.next(t))
-			cancel()
-			e.next(t)
-			<-done
-			e.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,%s}`, req.ID, tc.answer))
-			_ = e.w.Close()
-			for range e.conn.Receive() {
-			}
-			if got := e.log.String(); !strings.Contains(got, tc.wantLog) {
-				t.Errorf("logged %q, want a line with %q", got, tc.wantLog)
+			token := e.ask(context.Background(), read(t, tc.msg, false, `{"sessionId":"s1"}`))
+			if in := e.inbound(t); in.Answers != token || in.Err == nil {
+				t.Errorf("delivered %+v, want an error answer under %d", in, token)
 			}
 		})
 	}
 }
 
-// TestConnServe delivers a request that arrives with its context and its
-// Answer, which writes the answer under the request's own ID, a number or a
-// string as the other side wrote it.
+// TestConnServe delivers a request that arrives with its context and a token,
+// and writes the answer put on Out under that token as the answer under the
+// request's own ID, a number or a string as the other side wrote it.
 func TestConnServe(t *testing.T) {
 	cases := []struct {
 		name       string
 		line       string
-		cancel     bool // the other side cancels the request before it is answered
-		answer     func(proxy.Answer) error
+		cancel     bool           // the other side cancels the request before it is answered
+		answer     proxy.Outbound // put on Out, under the request's token
 		wantKind   proxy.Kind
 		wantChat   proxy.ChatID
 		wantAnswer string
 	}{
 		{"a reply under a number ID", `{"jsonrpc":"2.0","id":7,"method":"session/close","params":{"sessionId":"s1"}}`, false,
-			func(a proxy.Answer) error { return a.Reply(proxy.EmptyResult{}) },
+			proxy.Outbound{Reply: proxy.EmptyResult{}},
 			proxy.Suspend, "s1", `{"jsonrpc":"2.0","id":7,"result":{}}`},
 		{"a reply under a string ID", `{"jsonrpc":"2.0","id":"7","method":"session/close","params":{"sessionId":"s1"}}`, false,
-			func(a proxy.Answer) error { return a.Reply(proxy.EmptyResult{}) },
+			proxy.Outbound{Reply: proxy.EmptyResult{}},
 			proxy.Suspend, "s1", `{"jsonrpc":"2.0","id":"7","result":{}}`},
-		{"another side's answer returned", `{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s1","prompt":[]}}`, false,
-			func(a proxy.Answer) error {
-				return a.Return(read(t, "session/prompt", true, `{"stopReason":"end_turn"}`))
-			},
+		{"another side's answer passed on", `{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s1","prompt":[]}}`, false,
+			proxy.Outbound{Message: read(t, "session/prompt", true, `{"stopReason":"end_turn"}`)},
 			proxy.Pass, "s1", `{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}`},
 		{"another side's error answer as it was", `{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s1","prompt":[]}}`, false,
-			func(a proxy.Answer) error { return a.Fail(&Error{Code: -32000, Message: "auth"}) },
+			proxy.Outbound{Err: &Error{Code: -32000, Message: "auth"}},
 			proxy.Pass, "s1", `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"auth"}}`},
 		{"a failure as an internal error", `{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s1","prompt":[]}}`, false,
-			func(a proxy.Answer) error { return a.Fail(errors.New("no chat")) },
+			proxy.Outbound{Err: errors.New("no chat")},
 			proxy.Pass, "s1", `{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"no chat"}}`},
 		{"a cancelled request still answered, as cancelled", `{"jsonrpc":"2.0","id":"q","method":"session/prompt","params":{"sessionId":"s1","prompt":[]}}`, true,
-			func(a proxy.Answer) error { return a.Fail(context.Canceled) },
+			proxy.Outbound{Err: context.Canceled},
 			proxy.Pass, "s1", `{"jsonrpc":"2.0","id":"q","error":{"code":-32800,"message":"request cancelled"}}`},
 	}
 	for _, tc := range cases {
@@ -280,20 +263,28 @@ func TestConnServe(t *testing.T) {
 				e.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":%s}}`, frameOf(t, tc.line).ID))
 				<-in.Context.Done()
 			}
-			if err := tc.answer(in.Answer); err != nil {
-				t.Fatalf("answer: %v", err)
+			if in.Request == 0 {
+				t.Fatalf("delivered %+v, want a request", in)
 			}
+			answer := tc.answer
+			answer.Answers = in.Request
+			e.put(answer)
 			if got := e.next(t); !sameJSON(t, got, tc.wantAnswer) {
 				t.Errorf("wrote %s, want %s", got, tc.wantAnswer)
 			}
-			if err := in.Answer.Fail(errors.New("again")); err == nil {
-				t.Error("a request was answered twice")
+			e.put(proxy.Outbound{Answers: in.Request, Err: errors.New("again")})
+			e.put(proxy.Outbound{Message: read(t, "session/cancel", false, `{"sessionId":"s9"}`)})
+			if got := e.next(t); !strings.Contains(got, `"s9"`) {
+				t.Errorf("wrote %s after a second answer, want only the notification that followed", got)
+			}
+			if !strings.Contains(e.log.String(), "answered already") {
+				t.Errorf("logged %q, want the second answer refused", e.log.String())
 			}
 		})
 	}
 }
 
-// TestConnNotify delivers a notification without a context or an Answer, and
+// TestConnNotify delivers a notification without a context or a token, and
 // writes one with no ID.
 func TestConnNotify(t *testing.T) {
 	cases := []struct {
@@ -307,12 +298,10 @@ func TestConnNotify(t *testing.T) {
 			from, to := dial(t, Agent), dial(t, Client)
 			from.send(t, tc.line)
 			in := from.inbound(t)
-			if in.Answer != nil || in.Context != nil {
-				t.Errorf("a notification arrived with an answer or a context")
+			if in.Request != 0 || in.Context != nil {
+				t.Errorf("a notification arrived as a request, or with a context")
 			}
-			if err := to.conn.Notify(in.Message); err != nil {
-				t.Fatalf("Notify: %v", err)
-			}
+			to.put(proxy.Outbound{Message: in.Message})
 			if got := to.next(t); !sameJSON(t, got, tc.line) {
 				t.Errorf("wrote %s, want %s", got, tc.line)
 			}
@@ -321,8 +310,8 @@ func TestConnNotify(t *testing.T) {
 }
 
 // TestPerHopIDs passes the questions of two adapters, under the same ID, on
-// as calls of the client's connection: each goes under an ID of its own there,
-// and each answer returns to its adapter under that adapter's ID.
+// as requests of the client's connection: each goes under an ID of its own
+// there, and each answer returns to its adapter under that adapter's ID.
 func TestPerHopIDs(t *testing.T) {
 	cases := []struct {
 		name string
@@ -335,28 +324,31 @@ func TestPerHopIDs(t *testing.T) {
 			client := dial(t, Client)
 			adapters := []*farEnd{dial(t, Agent), dial(t, Agent)}
 			sent := map[ID]*farEnd{}
+			type pass struct {
+				adapter *farEnd
+				token   proxy.Token
+			}
+			asked := map[proxy.Token]pass{}
 			for i, a := range adapters {
 				a.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"method":"fs/read_text_file","params":{"sessionId":"s%d","path":"/p"}}`, tc.id, i))
 				in := a.inbound(t)
-				err := client.conn.Call(in.Context, in.Message, func(answer proxy.Message, err error) {
-					if err != nil {
-						_ = in.Answer.Fail(err)
-						return
-					}
-					_ = in.Answer.Return(answer)
-				})
-				if err != nil {
-					t.Fatalf("Call: %v", err)
-				}
+				passed := client.ask(in.Context, in.Message)
+				asked[passed] = pass{adapter: a, token: in.Request}
 				req := frameOf(t, client.next(t))
 				if _, taken := sent[*req.ID]; taken {
-					t.Fatalf("the client's connection wrote a second request under %s", req.ID)
+					t.Fatalf("the client's connection wrote a second request under %s", req.ID.String())
 				}
 				sent[*req.ID] = a
 			}
 			for id, a := range sent {
-				client.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"content":"for %s"}}`, id, id))
-				want := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"content":"for %s"}}`, tc.id, id)
+				client.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"content":"for %s"}}`, id.String(), id.String()))
+				answer := client.inbound(t)
+				p := asked[answer.Answers]
+				if p.adapter != a {
+					t.Fatalf("the answer under %s came back under no request of that adapter's", id.String())
+				}
+				a.put(proxy.Outbound{Answers: p.token, Message: answer.Message})
+				want := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"content":"for %s"}}`, tc.id, id.String())
 				if got := a.next(t); !sameJSON(t, got, want) {
 					t.Errorf("adapter got %s, want %s", got, want)
 				}
@@ -381,7 +373,7 @@ func TestConnWritesInitializeAsGiven(t *testing.T) {
 			e := dial(t, tc.peer)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			e.call(t, ctx, read(t, "initialize", false, params))
+			e.ask(ctx, read(t, "initialize", false, params))
 			if got := frameOf(t, e.next(t)); !sameJSON(t, string(got.Params), params) {
 				t.Errorf("wrote %s, want %s", got.Params, params)
 			}
@@ -429,7 +421,7 @@ func TestConnEnds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := NewConn(context.Background(), strings.NewReader(tc.input), discardWriter{}, Standard(), Client, testLogger())
 			var kinds []proxy.Kind
-			for in := range c.Receive() {
+			for in := range c.Channel().In {
 				kinds = append(kinds, in.Message.Kind())
 			}
 			if fmt.Sprint(kinds) != fmt.Sprint(tc.wantKinds) || (c.Err() != nil) != tc.wantErr {
@@ -481,9 +473,9 @@ func TestConnSends(t *testing.T) {
 			Notification[foreignParams](reg, foreignMethod, Client)
 			var out safeBuffer
 			c := NewConn(context.Background(), strings.NewReader(""), &out, reg, Agent, testLogger())
-			err := c.Notify(tc.msg(t))
+			err := c.notify(tc.msg(t))
 			if (err != nil) != (tc.wantLine == "") {
-				t.Fatalf("Notify: %v, want an error: %v", err, tc.wantLine == "")
+				t.Fatalf("notify: %v, want an error: %v", err, tc.wantLine == "")
 			}
 			if got := strings.TrimSpace(out.String()); tc.wantLine == "" && got != "" || tc.wantLine != "" && !sameJSON(t, got, tc.wantLine) {
 				t.Errorf("wrote %q, want %q", got, tc.wantLine)

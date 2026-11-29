@@ -21,20 +21,33 @@ type project struct {
 	conn  *connection
 	dir   proxy.Path
 	paths pathmap.Map
-	adapt *acp.Conn
-	// returns carry what a call on adapt returned to the forwarder, so that it
-	// keeps its place among the adapter's messages.
-	returns chan func()
-	stop    context.CancelCauseFunc // ends the attach: nil detaches, session.ErrServed ends the adapter too
-	done    chan struct{}           // closed once the attach has returned
-	err     error                   // why the attach returned, once done
+	adapt proxy.Channel
+	stop  context.CancelCauseFunc // ends the attach: nil detaches, session.ErrServed ends the adapter too
+	done  chan struct{}           // closed once the attach has returned
+	err   error                   // why the attach returned, once done
+
+	// events reach the forwarder, the one goroutine that sends on a chat's
+	// In: a chat whose context ended, or an answer the project gives itself.
+	events chan func()
+	// writers are the chats' goroutines that put on the adapter's Out, which
+	// closes once they all have ended.
+	writers sync.WaitGroup
 
 	mu      sync.Mutex
-	chats   map[proxy.ChatID]*chat // by ID; a new chat joins once its open names it
-	all     map[*chat]bool         // every chat held, named or not
-	closing int                    // closes whose answers have not come back
-	closed  bool                   // the last chat to leave was closed, not suspended
-	over    bool                   // the attach is being given up
+	chats   map[proxy.ChatID]*chat             // by ID; a new chat joins once its open names it
+	all     map[*chat]bool                     // every chat held, named or not
+	calls   map[proxy.Token]call               // the requests passed on to the adapter, by token
+	own     map[proxy.Token]chan proxy.Inbound // the project's own requests, by token
+	closing int                                // closes whose answers have not come back
+	closed  bool                               // the last chat to leave was closed, not suspended
+	over    bool                               // the attach is being given up
+}
+
+// call is a request a chat passed on to the adapter: the chat its answer goes
+// back to, and what the request means.
+type call struct {
+	chat *chat
+	kind proxy.Kind
 }
 
 // attach attaches dir's project: its workspace, and its adapter, started
@@ -42,13 +55,14 @@ type project struct {
 // ran was greeted by the connection that started it.
 func (c *connection) attach(ctx context.Context, dir proxy.Path) (*project, error) {
 	s := c.server
-	actx, stop := context.WithCancelCause(context.Background())
+	actx, stop := context.WithCancelCause(c.ctx)
 	in, toAdapter := io.Pipe()
 	fromAdapter, out := io.Pipe()
 	ready := make(chan bool, 1)
 	p := &project{
-		conn: c, dir: dir, returns: make(chan func()), stop: stop, done: make(chan struct{}),
+		conn: c, dir: dir, stop: stop, done: make(chan struct{}), events: make(chan func()),
 		chats: map[proxy.ChatID]*chat{}, all: map[*chat]bool{},
+		calls: map[proxy.Token]call{}, own: map[proxy.Token]chan proxy.Inbound{},
 	}
 	var tree workspace.Worktree
 	if s.cfg.MainWorktree != nil {
@@ -81,29 +95,59 @@ func (c *connection) attach(ctx context.Context, dir proxy.Path) (*project, erro
 		<-p.done
 		return nil, ctx.Err()
 	}
-	p.adapt = acp.NewConn(actx, fromAdapter, toAdapter, s.cfg.ACP, acp.Agent, s.log)
-	go p.forward()
-	fail := func(err error, cause error) (*project, error) {
-		stop(cause)
+	paths, err := s.deps.paths(ctx, string(dir))
+	if err != nil {
+		stop(nil)
 		<-p.done
 		return nil, err
 	}
-	paths, err := s.deps.paths(ctx, string(dir))
-	if err != nil {
-		return fail(err, nil)
-	}
 	p.paths = paths
+	p.adapt = acp.NewConn(actx, fromAdapter, toAdapter, s.cfg.ACP, acp.Agent, s.log).Channel()
+	if !c.join(p) {
+		stop(nil)
+		close(p.adapt.Out)
+		<-p.done
+		return nil, errors.New("claude: the connection is closed")
+	}
+	go p.forward()
 	if started {
-		answer, err := callOnce(ctx, p.adapt, c.hello)
-		if err != nil {
-			return fail(fmt.Errorf("claude: the adapter of %s refused the hello: %w", dir, err), session.ErrServed)
-		}
-		got, ok := answer.Result().(proxy.HandshakeResult)
-		if !ok || !got.Handshake.Covers(c.offered) {
-			return fail(fmt.Errorf("claude: the adapter of %s offers less than the client was told", dir), session.ErrServed)
+		if err := p.greet(ctx); err != nil {
+			p.stop(session.ErrServed)
+			<-p.done
+			return nil, err
 		}
 	}
 	return p, nil
+}
+
+// greet greets the adapter the attach started with the client's hello, and
+// refuses it unless it offers at least what the client was told.
+func (p *project) greet(ctx context.Context) error {
+	hello, offered := p.conn.handshake()
+	if hello == nil {
+		return errors.New("claude: the client has not said hello")
+	}
+	t := proxy.NewToken()
+	answer := make(chan proxy.Inbound, 1)
+	p.mu.Lock()
+	p.own[t] = answer
+	p.mu.Unlock()
+	p.adapt.Out <- proxy.Outbound{Message: hello, Context: ctx, Request: t}
+	select {
+	case in := <-answer:
+		if in.Err != nil {
+			return fmt.Errorf("claude: the adapter of %s refused the hello: %w", p.dir, in.Err)
+		}
+		got, ok := in.Message.Result().(proxy.HandshakeResult)
+		if !ok || !got.Handshake.Covers(offered) {
+			return fmt.Errorf("claude: the adapter of %s offers less than the client was told", p.dir)
+		}
+		return nil
+	case <-p.done:
+		return errors.Join(fmt.Errorf("claude: the adapter of %s ended before its hello was answered", p.dir), p.err)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // ending reports whether the project is being given up, so a new chat needs
@@ -122,49 +166,97 @@ func (p *project) ending() bool {
 	}
 }
 
-// wait waits for the attach to return, and is why it did.
-func (p *project) wait() error {
-	<-p.done
-	return p.err
-}
-
-// forward hands each chat what the adapter sent of it, and the returns of the
-// calls made through the chats, in the order they arrived; what names no chat
-// held goes to the connection. Once the adapter's connection ends, every chat
-// of the project ends with it.
+// forward is the one goroutine that sends on the chats' In: what the adapter
+// sends of a chat goes to that chat, mapped to this workstation, an answer to
+// the chat that asked, and what names no chat held to the connection. It
+// ends each chat whose context ends, and every chat once the adapter's
+// connection ends.
 func (p *project) forward() {
+	defer p.conn.senders.Done()
 	for {
 		select {
-		case ret := <-p.returns:
-			ret()
-		case in, ok := <-p.adapt.Receive():
+		case ev := <-p.events:
+			ev()
+		case in, ok := <-p.adapt.In:
 			if !ok {
 				p.ended()
 				return
 			}
-			in = p.inbound(in)
-			p.mu.Lock()
-			ch := p.chats[in.Message.Chat()]
-			p.mu.Unlock()
-			if ch != nil && in.Message.Chat() != "" {
-				ch.inbox.push(in)
-			} else {
-				p.conn.inbox.push(in)
-			}
+			p.fromAdapter(in)
 		}
 	}
 }
 
-// abort stops delivering to every chat of the project, whose reader has gone.
-func (p *project) abort() {
+// fromAdapter routes one thing the adapter sent.
+func (p *project) fromAdapter(in proxy.Inbound) {
+	if in.Answers != 0 {
+		p.answered(in)
+		return
+	}
+	in = p.inbound(in)
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	for ch := range p.all {
-		ch.inbox.abort()
+	ch := p.chats[in.Message.Chat()]
+	p.mu.Unlock()
+	if ch != nil && in.Message.Chat() != "" {
+		ch.in <- in
+		return
+	}
+	p.conn.send(in)
+}
+
+// answered hands an answer to whoever asked: the project itself, or a chat,
+// mapped to this workstation. An open's answer names a new chat, and a
+// close's ends the chat once it is handed over.
+func (p *project) answered(in proxy.Inbound) {
+	p.mu.Lock()
+	own, isOwn := p.own[in.Answers]
+	c, isCall := p.calls[in.Answers]
+	delete(p.own, in.Answers)
+	delete(p.calls, in.Answers)
+	p.mu.Unlock()
+	switch {
+	case isOwn:
+		own <- in
+		return
+	case !isCall:
+		p.conn.server.log.Printf("adapter of %s: dropped an answer to a request it was not passed", p.dir)
+		return
+	}
+	in = p.inbound(in)
+	ch := c.chat
+	switch c.kind {
+	case proxy.Open:
+		p.mu.Lock()
+		if in.Err == nil && in.Message != nil && in.Message.Chat() != "" && ch.id == "" {
+			ch.id = in.Message.Chat()
+			p.chats[ch.id] = ch
+		}
+		p.mu.Unlock()
+		ch.in <- in
+	case proxy.Close:
+		ch.in <- in
+		p.mu.Lock()
+		p.closing--
+		p.mu.Unlock()
+		p.end(ch, true)
+	default:
+		ch.in <- in
 	}
 }
 
-// ended ends every chat of the project and drops it from the connection.
+// inbound is what the adapter sent, its paths mapped to this workstation.
+func (p *project) inbound(in proxy.Inbound) proxy.Inbound {
+	if in.Message != nil {
+		in.Message = in.Message.Mapped(toLocal(p.paths))
+	}
+	if in.Err != nil {
+		in.Err = mapError(in.Err, toLocal(p.paths))
+	}
+	return in
+}
+
+// ended ends every chat of the project and drops it from the connection, once
+// the adapter's connection has ended.
 func (p *project) ended() {
 	p.mu.Lock()
 	p.over = true
@@ -172,38 +264,75 @@ func (p *project) ended() {
 	for ch := range p.all {
 		chats = append(chats, ch)
 	}
+	own := p.own
+	p.own = map[proxy.Token]chan proxy.Inbound{}
 	p.mu.Unlock()
 	for _, ch := range chats {
-		ch.inbox.close()
+		p.end(ch, false)
+	}
+	for _, answer := range own {
+		answer <- proxy.Inbound{Err: errors.New("claude: the adapter's connection ended")}
 	}
 	p.stop(nil)
 	p.conn.forget(p)
-	if err := p.adapt.Err(); err != nil {
+	if err := p.adapt.Ended(); err != nil {
 		p.conn.server.log.Printf("adapter of %s: %v", p.dir, err)
 	}
+	go func() {
+		p.writers.Wait()
+		close(p.adapt.Out)
+	}()
 }
 
-// inbound is what the adapter sent, its paths mapped to this workstation, and
-// the answer the client gives mapped back.
-func (p *project) inbound(in proxy.Inbound) proxy.Inbound {
-	in.Message = in.Message.Mapped(toLocal(p.paths))
-	if in.Answer != nil {
-		in.Answer = mappedAnswer{a: in.Answer, back: toRemote(p.paths)}
+// end ends ch, from the forwarder: its In closes, and the project no longer
+// holds it. A chat the client closed may leave the project showing none.
+func (p *project) end(ch *chat, closed bool) {
+	p.mu.Lock()
+	if ch.ended {
+		p.mu.Unlock()
+		return
 	}
-	return in
+	ch.ended = true
+	delete(p.all, ch)
+	if p.chats[ch.id] == ch {
+		delete(p.chats, ch.id)
+	}
+	for t, c := range p.calls {
+		if c.chat == ch {
+			delete(p.calls, t)
+		}
+	}
+	p.mu.Unlock()
+	close(ch.in)
+	p.leave(ch, closed)
+}
+
+// post runs ev on the forwarder, unless the project has ended.
+func (p *project) post(ev func()) {
+	select {
+	case p.events <- ev:
+	case <-p.done:
+	}
 }
 
 // chat is a new chat of the project for the chat id names, "" for one the
-// open is to name.
-func (p *project) chat(id proxy.ChatID) *chat {
-	ch := &chat{project: p, id: id, inbox: newInbox(), fresh: true}
+// open is to name, lasting as long as ctx.
+func (p *project) chat(ctx context.Context, id proxy.ChatID) (proxy.Channel, error) {
+	ch := &chat{project: p, id: id, in: make(chan proxy.Inbound), out: make(chan proxy.Outbound, proxy.OutBuffer), fresh: true}
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	if p.over {
+		p.mu.Unlock()
+		return proxy.Channel{}, errors.New("claude: the project's adapter has ended")
+	}
 	p.all[ch] = true
 	if id != "" {
 		p.chats[id] = ch
 	}
-	return ch
+	p.writers.Add(1)
+	p.mu.Unlock()
+	go ch.toAdapter()
+	context.AfterFunc(ctx, func() { p.post(func() { p.end(ch, false) }) })
+	return proxy.Channel{In: ch.in, Out: ch.out, Err: ch.err}, nil
 }
 
 // leave is the client no longer showing ch. Showing none of the project's
@@ -249,33 +378,20 @@ func (p *project) giveUp(end bool) {
 	p.stop(cause)
 }
 
-// mappedAnswer answers the adapter's request with the client's answer, its
-// paths mapped back to the remote.
-type mappedAnswer struct {
-	a    proxy.Answer
-	back func(proxy.Path) proxy.Path
-}
-
-func (m mappedAnswer) Return(msg proxy.Message) error { return m.a.Return(msg.Mapped(m.back)) }
-func (m mappedAnswer) Reply(r proxy.Result) error     { return m.a.Reply(r) }
-func (m mappedAnswer) Fail(err error) error           { return m.a.Fail(mapError(err, m.back)) }
-
 // chat is one chat of a project, as the proxy holds it.
 type chat struct {
 	project *project
-	inbox   *inbox
 	id      proxy.ChatID // empty until the open names it
-	shown   bool         // the client shows it: an open went through it, and no suspend or close since
+	in      chan proxy.Inbound
+	out     chan proxy.Outbound
+	shown   bool // the client shows it: an open went through it, and no suspend or close since
 	// fresh is a chat the proxy has not sent the message it was found for
 	// yet: it holds the project as a shown one does.
 	fresh bool
+	ended bool // its In is closed
 }
 
-var _ proxy.Chat = (*chat)(nil)
-
-func (ch *chat) Receive() <-chan proxy.Inbound { return ch.inbox.out }
-
-func (ch *chat) Err() error {
+func (ch *chat) err() error {
 	select {
 	case <-ch.project.done:
 		return ch.project.err
@@ -284,76 +400,50 @@ func (ch *chat) Err() error {
 	}
 }
 
-// Call passes msg on to the adapter, its paths mapped to the remote, and
-// returns its answer mapped back, in order with what the adapter sent of the
-// chat. An open shows the chat, and its answer names a new one; a close ends
-// the chat once it is answered.
-func (ch *chat) Call(ctx context.Context, msg proxy.Message, returned func(proxy.Message, error)) error {
+// toAdapter passes on what the proxy sends the chat, its paths mapped to the
+// remote, until the proxy closes the chat's Out. An open shows the chat, and a
+// suspend hides it: a suspend never reaches the adapter, which would end the
+// chat, and is answered here.
+func (ch *chat) toAdapter() {
 	p := ch.project
-	kind := msg.Kind()
-	p.mu.Lock()
-	ch.fresh = false
-	switch kind {
-	case proxy.Open:
-		ch.shown = true
-	case proxy.Close:
-		p.closing++
-	}
-	p.mu.Unlock()
-	err := p.adapt.Call(ctx, msg.Mapped(toRemote(p.paths)), func(answer proxy.Message, err error) {
-		if err != nil {
-			answer, err = nil, mapError(err, toLocal(p.paths))
-		} else {
-			answer = answer.Mapped(toLocal(p.paths))
+	defer p.writers.Done()
+	for o := range ch.out {
+		if o.Message != nil {
+			o.Message = o.Message.Mapped(toRemote(p.paths))
 		}
-		ret := func() {
-			ch.answered(kind, answer, err)
-			ch.inbox.pushReturn(func() { returned(answer, err) })
+		if o.Err != nil {
+			o.Err = mapError(o.Err, toRemote(p.paths))
 		}
-		select {
-		case p.returns <- ret:
-		case <-p.done:
-			ret()
+		if o.Request == 0 {
+			p.adapt.Out <- o
+			continue
 		}
-	})
-	if err != nil {
+		kind := o.Message.Kind()
 		p.mu.Lock()
-		if kind == proxy.Close {
-			p.closing--
+		ch.fresh = false
+		switch kind {
+		case proxy.Open:
+			ch.shown = true
+		case proxy.Close:
+			p.closing++
+		}
+		if kind != proxy.Suspend {
+			p.calls[o.Request] = call{chat: ch, kind: kind}
 		}
 		p.mu.Unlock()
-	}
-	return err
-}
-
-// answered acts on the answer to the client's kind of message: an open's
-// names the chat, and a close's ends it.
-func (ch *chat) answered(kind proxy.Kind, answer proxy.Message, err error) {
-	p := ch.project
-	switch kind {
-	case proxy.Open:
-		p.mu.Lock()
-		if err == nil && answer.Chat() != "" && ch.id == "" {
-			ch.id = answer.Chat()
-			p.chats[ch.id] = ch
+		if kind == proxy.Suspend {
+			token := o.Request
+			// NOTE: posted from a goroutine of its own, so this one never
+			// waits on the forwarder, which may wait on the proxy, which may
+			// wait for room on this chat's Out.
+			go p.post(func() {
+				if !ch.ended {
+					ch.in <- proxy.Inbound{Answers: token, Reply: proxy.EmptyResult{}}
+				}
+				p.leave(ch, false)
+			})
+			continue
 		}
-		p.mu.Unlock()
-	case proxy.Close:
-		p.mu.Lock()
-		p.closing--
-		delete(p.all, ch)
-		if p.chats[ch.id] == ch {
-			delete(p.chats, ch.id)
-		}
-		p.mu.Unlock()
-		ch.inbox.closeAfterReturns()
-		p.leave(ch, true)
+		p.adapt.Out <- o
 	}
 }
-
-func (ch *chat) Notify(msg proxy.Message) error {
-	return ch.project.adapt.Notify(msg.Mapped(toRemote(ch.project.paths)))
-}
-
-// Leave is the client no longer showing the chat.
-func (ch *chat) Leave() { ch.project.leave(ch, false) }

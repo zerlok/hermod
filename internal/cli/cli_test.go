@@ -290,8 +290,8 @@ func TestACPResolves(t *testing.T) {
 			if len(r.chats) != 1 {
 				t.Fatalf("served %d chats, want one", len(r.chats))
 			}
-			if req := r.chats[0]; req.Client == nil || req.Agent == nil {
-				t.Errorf("client, agent = %v, %v; want both given", req.Client, req.Agent)
+			if req := r.chats[0]; req.Client.In == nil || req.Client.Out == nil || req.Agent == nil {
+				t.Errorf("client in, out, agent = %v, %v, %v; want all given", req.Client.In != nil, req.Client.Out != nil, req.Agent != nil)
 			}
 			if len(r.servers) != 1 {
 				t.Fatalf("built %d servers, want one", len(r.servers))

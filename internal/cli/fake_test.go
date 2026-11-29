@@ -203,7 +203,7 @@ func newApp(t *testing.T, s setup) (app, *recorder) {
 		chat: func(_ context.Context, opts ...proxy.Option) error {
 			req := proxy.NewRequest(opts...)
 			r.chats = append(r.chats, req)
-			for in := range req.Client.Receive() {
+			for in := range req.Client.In {
 				r.received = append(r.received, in.Message.Kind())
 			}
 			return nil
