@@ -18,7 +18,8 @@ import (
 type Stdio interface{ isStdio() }
 
 // Terminal is the stdio of a process on a terminal: Attach joins it, and the
-// relay copies the local streams to and from that command both ways.
+// relay copies the local streams to and from that command both ways. A local
+// input that is a file, the caller's terminal, is the command's own stdin.
 type Terminal struct {
 	Attach shell.Command
 }
@@ -84,17 +85,32 @@ func (r *IO) release(context.Context) error { return nil }
 
 func (r *IO) serve(ctx context.Context) (*serving, error) {
 	srv, ctx := newServing(ctx)
-	r.input.start()
 	// The remote's error streams share the local one, each written from its
 	// own command. A nil writer is the null device.
 	var errOut io.Writer
 	if r.local.Err != nil {
 		errOut = shell.Synced(r.local.Err)
 	}
+	tty, isFile := r.local.In.(*os.File)
 	switch remote := r.remote.(type) {
 	case Terminal:
-		// The input is fed from the relay's own reader, which outlives each
-		// serving.
+		if isFile {
+			// ssh puts a terminal in raw mode, and gives the remote a pty and its
+			// size, only when its own stdin is that terminal: a local input that
+			// is a file is the attach's own, never copied, and the attach ends
+			// when it leaves.
+			ex := r.ex.Exec(ctx, shell.NewCommand(
+				remote.Attach,
+				shell.WithStdinReader(tty),
+				shell.WithStdoutWriter(r.local.Out),
+				shell.WithStderrWriter(errOut),
+			))
+			srv.run(func() error { return ended(ex.Wait()) })
+			return srv, nil
+		}
+		// Any other input is fed from the relay's own reader, which outlives
+		// each serving.
+		r.input.start()
 		ex := r.ex.Exec(ctx, shell.NewCommand(
 			remote.Attach,
 			shell.WithStdinPipe(),
@@ -115,6 +131,7 @@ func (r *IO) serve(ctx context.Context) (*serving, error) {
 			return nil
 		})
 	case Lines:
+		r.input.start()
 		inEx := r.ex.Exec(ctx, shell.NewCommand(remote.In, shell.WithStdinPipe(), shell.WithStderrWriter(errOut)))
 		outEx := r.ex.Exec(ctx, shell.NewCommand(remote.Out, shell.WithStdoutWriter(r.local.Out), shell.WithStderrWriter(errOut)))
 		errEx := r.ex.Exec(ctx, shell.NewCommand(remote.Err, shell.WithStdoutWriter(errOut), shell.WithStderrWriter(errOut)))

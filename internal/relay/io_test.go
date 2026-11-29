@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -187,26 +190,49 @@ func TestTerminal(t *testing.T) {
 			return err
 		}
 	}
+	// fileEcho is echo for an attach whose stdin must be the local file
+	// itself, as a terminal is handed to ssh.
+	fileEcho := func(_ context.Context, in io.Reader, out, _ io.Writer) error {
+		if _, ok := in.(*os.File); !ok {
+			return fmt.Errorf("stdin is a %T, not the local file", in)
+		}
+		_, err := io.Copy(out, in)
+		return err
+	}
 	cases := []struct {
 		name      string
 		input     string
 		inputOpen bool // the local side stays, its input never ending
+		inputFile bool // the local input is a file, as a terminal is
 		attach    script
 		wantOut   string
 		wantErr   error
 	}{
-		{"copies both ways until the local side leaves", "ls\n", false, echo(nil), "ls\n", ErrLeft},
-		{"the process ends while the local side stays", "", true, ends("bye\n", nil), "bye\n", ErrEnded},
-		{"an attach that fails", "", true, ends("", errFake), "", errFake},
+		{"copies both ways until the local side leaves", "ls\n", false, false, echo(nil), "ls\n", ErrLeft},
+		{"the process ends while the local side stays", "", true, false, ends("bye\n", nil), "bye\n", ErrEnded},
+		{"an attach that fails", "", true, false, ends("", errFake), "", errFake},
+		{"a local file is the attach's own stdin, and its end the attach's", "ls\n", false, true, fileEcho, "ls\n", ErrEnded},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ex := &fakeExec{answer: func([]string) script { return tc.attach }}
 			var in io.Reader = strings.NewReader(tc.input)
-			if tc.inputOpen {
+			switch {
+			case tc.inputOpen:
 				r, w := io.Pipe()
 				t.Cleanup(func() { _ = w.Close() })
 				in = r
+			case tc.inputFile:
+				name := filepath.Join(t.TempDir(), "tty")
+				if err := os.WriteFile(name, []byte(tc.input), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				f, err := os.Open(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = f.Close() })
+				in = f
 			}
 			var out syncBuffer
 			stdio := Terminal{Attach: shell.Command{Args: []string{"tmux", "attach", "-t", "=hermod-w"}}}
