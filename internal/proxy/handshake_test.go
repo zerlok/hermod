@@ -87,3 +87,38 @@ func TestHandshakeEqual(t *testing.T) {
 		})
 	}
 }
+
+func TestHandshakeCovers(t *testing.T) {
+	cases := []struct {
+		name     string
+		offered  string
+		promised string
+		version  int // of the offer; the promise's is 1
+		want     bool
+	}{
+		{"the same", `{"a":true}`, `{"a":true}`, 1, true},
+		{"more offered", `{"a":true,"b":{}}`, `{"a":true}`, 1, true},
+		{"more offered inside an object", `{"s":{"list":{},"close":{}}}`, `{"s":{"list":{}}}`, 1, true},
+		{"less offered", `{}`, `{"a":true}`, 1, false},
+		{"less offered inside an object", `{"s":{"list":{}}}`, `{"s":{"list":{},"close":{}}}`, 1, false},
+		{"a value changed", `{"a":false}`, `{"a":true}`, 1, false},
+		{"an object for a value", `{"a":{}}`, `{"a":true}`, 1, false},
+		{"another version", `{"a":true}`, `{"a":true}`, 2, false},
+		{"nothing promised", `{"a":true}`, `{}`, 1, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			offered, err := NewHandshake(tc.version, []byte(tc.offered))
+			if err != nil {
+				t.Fatal(err)
+			}
+			promised, err := NewHandshake(1, []byte(tc.promised))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := offered.Covers(promised); got != tc.want {
+				t.Errorf("Covers() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

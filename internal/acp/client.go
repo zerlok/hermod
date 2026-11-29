@@ -90,6 +90,19 @@ func (p InitializeParams) Validate() error {
 	return serder.Need(p.ProtocolVersion > 0, "protocolVersion")
 }
 
+// WithoutClientCapabilities is hello, a client's initialize, without the
+// client capabilities that act on the client's own workstation, its files
+// and its terminals: an agent that runs on another workstation is to act
+// there. Any other message is returned as it is.
+func WithoutClientCapabilities(hello proxy.Message) proxy.Message {
+	m, ok := hello.(message[InitializeParams])
+	if !ok {
+		return hello
+	}
+	m.value = withoutClientCapabilities(m.value)
+	return m
+}
+
 // withoutClientCapabilities is an initialize without the client capabilities
 // that act on the client's own workstation.
 func withoutClientCapabilities(p InitializeParams) InitializeParams {

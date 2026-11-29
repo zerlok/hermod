@@ -39,16 +39,41 @@ func (h Handshake) Capabilities() json.RawMessage {
 const noCapabilities = `{}`
 
 // Equal reports whether two handshakes give the same version and the same
-// capabilities, however the objects are spaced or their keys ordered, so that
-// an adapter's own answer can be told apart from the declared one only by
-// what it says.
+// capabilities, however the objects are spaced or their keys ordered.
 func (h Handshake) Equal(other Handshake) bool {
-	if h.version != other.version {
+	return h.Covers(other) && other.Covers(h)
+}
+
+// Covers reports whether h offers at least what promised does: the same
+// version, and every capability promised with the same value, an object's
+// members compared one by one, so h may offer more. A client answered with
+// promised can then use everything it was told of.
+func (h Handshake) Covers(promised Handshake) bool {
+	if h.version != promised.version {
 		return false
 	}
-	var a, b any
-	if json.Unmarshal(h.Capabilities(), &a) != nil || json.Unmarshal(other.Capabilities(), &b) != nil {
+	var offered, told any
+	if json.Unmarshal(h.Capabilities(), &offered) != nil || json.Unmarshal(promised.Capabilities(), &told) != nil {
 		return false
 	}
-	return reflect.DeepEqual(a, b)
+	return covers(offered, told)
+}
+
+// covers reports whether offered holds told: every member of an object told,
+// at any depth, and any other value equal.
+func covers(offered, told any) bool {
+	t, isObject := told.(map[string]any)
+	if !isObject {
+		return reflect.DeepEqual(offered, told)
+	}
+	o, ok := offered.(map[string]any)
+	if !ok {
+		return false
+	}
+	for k, v := range t {
+		if got, ok := o[k]; !ok || !covers(got, v) {
+			return false
+		}
+	}
+	return true
 }
