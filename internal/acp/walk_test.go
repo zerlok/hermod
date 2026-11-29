@@ -2,24 +2,25 @@ package acp
 
 import (
 	"encoding/json"
+	"github.com/zerlok/hermod/internal/serder"
 	"strings"
 	"testing"
 )
 
 // walked is a type of every kind of field the path walker reaches.
 type walked struct {
-	Path    string             `json:"path,omitzero" acp:"path"`
-	OptPath *string            `json:"optPath,omitzero" acp:"path"`
-	Paths   []string           `json:"paths,omitzero" acp:"path"`
-	URI     string             `json:"uri,omitzero" acp:"uri"`
-	Text    string             `json:"text,omitzero"`
-	Cwd     Nullable[string]   `json:"cwd,omitzero" acp:"path"`
-	Dirs    Nullable[[]string] `json:"dirs,omitzero" acp:"path"`
-	Inner   *walked            `json:"inner,omitzero"`
-	Items   []walked           `json:"items,omitzero"`
-	ByKey   map[string]walked  `json:"byKey,omitzero"`
-	Block   *ContentBlock      `json:"block,omitzero"`
-	Raw     Value              `json:"raw,omitzero"`
+	Path    string                    `json:"path,omitzero" acp:"path"`
+	OptPath *string                   `json:"optPath,omitzero" acp:"path"`
+	Paths   []string                  `json:"paths,omitzero" acp:"path"`
+	URI     string                    `json:"uri,omitzero" acp:"uri"`
+	Text    string                    `json:"text,omitzero"`
+	Cwd     serder.Nullable[string]   `json:"cwd,omitzero" acp:"path"`
+	Dirs    serder.Nullable[[]string] `json:"dirs,omitzero" acp:"path"`
+	Inner   *walked                   `json:"inner,omitzero"`
+	Items   []walked                  `json:"items,omitzero"`
+	ByKey   map[string]walked         `json:"byKey,omitzero"`
+	Block   *ContentBlock             `json:"block,omitzero"`
+	Raw     Value                     `json:"raw,omitzero"`
 	Extensible
 }
 
@@ -73,10 +74,10 @@ func TestMapPaths(t *testing.T) {
 			}
 			mapped := orig
 			mapPaths(&mapped, toRemote)
-			if got, err := marshal(mapped); err != nil || !sameJSON(t, string(got), tc.want) {
+			if got, err := serder.MarshalJSON(mapped); err != nil || !sameJSON(t, string(got), tc.want) {
 				t.Errorf("mapped to %s, %v, want %s", got, err, tc.want)
 			}
-			if got, err := marshal(orig); err != nil || !sameJSON(t, string(got), tc.doc) {
+			if got, err := serder.MarshalJSON(orig); err != nil || !sameJSON(t, string(got), tc.doc) {
 				t.Errorf("the original changed: wrote %s, %v, want %s", got, err, tc.doc)
 			}
 		})
@@ -90,15 +91,15 @@ type leaf struct {
 
 // checked is a type of every kind of member the validator reaches.
 type checked struct {
-	Name  string             `json:"name" acp:"required"`
-	List  []string           `json:"list" acp:"required"`
-	Raw   Value              `json:"raw,omitzero" acp:"required"`
-	Opt   *leaf              `json:"opt,omitzero"`
-	Items []leaf             `json:"items,omitzero"`
-	ByKey map[string]leaf    `json:"byKey,omitzero"`
-	Later Nullable[leaf]     `json:"later,omitzero"`
-	Block *ContentBlock      `json:"block,omitzero"`
-	Outer []checkedContainer `json:"outer,omitzero"`
+	Name  string                `json:"name" acp:"required"`
+	List  []string              `json:"list" acp:"required"`
+	Raw   Value                 `json:"raw,omitzero" acp:"required"`
+	Opt   *leaf                 `json:"opt,omitzero"`
+	Items []leaf                `json:"items,omitzero"`
+	ByKey map[string]leaf       `json:"byKey,omitzero"`
+	Later serder.Nullable[leaf] `json:"later,omitzero"`
+	Block *ContentBlock         `json:"block,omitzero"`
+	Outer []checkedContainer    `json:"outer,omitzero"`
 }
 
 type checkedContainer struct {
@@ -253,7 +254,7 @@ func TestEmbeddedResourceContents(t *testing.T) {
 			if want == "" {
 				want = tc.doc
 			}
-			if got, err := marshal(c); err != nil || !sameJSON(t, string(got), want) {
+			if got, err := serder.MarshalJSON(c); err != nil || !sameJSON(t, string(got), want) {
 				t.Errorf("wrote %s, %v, want %s", got, err, want)
 			}
 		})
@@ -292,7 +293,7 @@ func TestSessionConfigSelectOptions(t *testing.T) {
 			if tc.wantErr != "" {
 				return
 			}
-			if got, err := marshal(o); err != nil || !sameJSON(t, string(got), tc.doc) {
+			if got, err := serder.MarshalJSON(o); err != nil || !sameJSON(t, string(got), tc.doc) {
 				t.Errorf("wrote %s, %v, want %s", got, err, tc.doc)
 			}
 		})

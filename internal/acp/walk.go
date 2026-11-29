@@ -1,11 +1,11 @@
 package acp
 
 import (
-	"fmt"
 	"reflect"
 	"strings"
 
 	"github.com/zerlok/hermod/internal/pathmap"
+	"github.com/zerlok/hermod/internal/serder"
 )
 
 // A field of one of ACP's types says by its acp tag what the walkers here do
@@ -25,33 +25,15 @@ import (
 // in any member. The walkers reach exported fields only, so a type embeds
 // exported types alone: reflect cannot set what an unexported one holds.
 type fieldTag struct {
-	path, uri, required bool
+	path, uri bool
 }
+
+// tagKey is the struct tag ACP's types declare their members' roles under.
+const tagKey = "acp"
 
 func fieldTagOf(f reflect.StructField) fieldTag {
-	var t fieldTag
-	for opt := range strings.SplitSeq(f.Tag.Get("acp"), ",") {
-		switch opt {
-		case "path":
-			t.path = true
-		case "uri":
-			t.uri = true
-		case "required":
-			t.required = true
-		}
-	}
-	return t
+	return fieldTag{path: serder.HasOption(f, tagKey, "path"), uri: serder.HasOption(f, tagKey, "uri")}
 }
-
-// jsonName is the member f is written as; "" for a field with no name of its
-// own, such as an embedded type or a union's variant.
-func jsonName(f reflect.StructField) string {
-	name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-	return name
-}
-
-// nullable is a Nullable, whose value the walkers reach through held.
-type nullable interface{ held() reflect.Value }
 
 // mapPaths maps the paths of the value v points to, a copy of a message: each
 // pointer, slice and map it passes is replaced by a new one before what it
@@ -73,8 +55,8 @@ func mapValue(v reflect.Value, tag fieldTag, path func(string) string) {
 	case *Value:
 		x.value = pathmap.Value(x.value, freeString(path))
 		return
-	case nullable:
-		if held := x.held(); held.IsValid() {
+	case serder.Holder:
+		if held := x.Held(); held.IsValid() {
 			mapValue(held, tag, path)
 		}
 		return
@@ -138,91 +120,8 @@ func freeString(path func(string) string) func(string) string {
 	}
 }
 
-// validator is a type of ACP's with a rule of its own that no tag says, such
-// as which members go together; validate checks it after its members.
-type validator interface{ validate() error }
-
 // validate checks v, a value of one of ACP's types or a pointer to one, as it
 // was read: every member tagged required is given, every union holds one
 // variant, and every type's own rule holds, at any depth. An error names the
 // member it is in.
-func validate(v any) error {
-	rv := reflect.ValueOf(v)
-	if rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return nil
-		}
-		return validValue(rv.Elem())
-	}
-	c := reflect.New(rv.Type()).Elem()
-	c.Set(rv)
-	return validValue(c)
-}
-
-// validValue checks v, which is addressable.
-func validValue(v reflect.Value) error {
-	if n, ok := v.Addr().Interface().(nullable); ok {
-		if held := n.held(); held.IsValid() {
-			return validValue(held)
-		}
-		return nil
-	}
-	switch v.Kind() {
-	case reflect.Pointer:
-		if !v.IsNil() {
-			return validValue(v.Elem())
-		}
-	case reflect.Slice:
-		for i := range v.Len() {
-			if err := in(fmt.Sprintf("[%d]", i), validValue(v.Index(i))); err != nil {
-				return err
-			}
-		}
-	case reflect.Map:
-		for it := v.MapRange(); it.Next(); {
-			item := reflect.New(v.Type().Elem()).Elem()
-			item.Set(it.Value())
-			if err := in(fmt.Sprintf("[%v]", it.Key()), validValue(item)); err != nil {
-				return err
-			}
-		}
-	case reflect.Struct:
-		return validStruct(v)
-	}
-	return nil
-}
-
-// validStruct checks the members of v, and then v's own rules.
-func validStruct(v reflect.Value) error {
-	for i := range v.NumField() {
-		f := v.Type().Field(i)
-		if !f.IsExported() {
-			continue
-		}
-		name := jsonName(f)
-		if fieldTagOf(f).required && isZero(v.Field(i)) {
-			return fmt.Errorf("%s is required", name)
-		}
-		if err := in(name, validValue(v.Field(i))); err != nil {
-			return err
-		}
-	}
-	if u, ok := v.Addr().Interface().(union); ok {
-		if _, err := heldArm(u.arms()); err != nil {
-			return err
-		}
-	}
-	if x, ok := v.Addr().Interface().(validator); ok {
-		return x.validate()
-	}
-	return nil
-}
-
-// isZero reports whether v is what omitzero leaves out: by v's own IsZero,
-// when its type has one, such as a Nullable's.
-func isZero(v reflect.Value) bool {
-	if z, ok := v.Interface().(interface{ IsZero() bool }); ok {
-		return z.IsZero()
-	}
-	return v.IsZero()
-}
+func validate(v any) error { return serder.Validate(v, tagKey) }

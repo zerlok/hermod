@@ -3,6 +3,7 @@ package acp
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/zerlok/hermod/internal/serder"
 )
 
 // An empty capability is ACP's way to say a side supports something: {} offers
@@ -132,19 +133,19 @@ type AuthMethod struct {
 	Agent    *AuthMethodAgent
 }
 
-func (u *AuthMethod) arms() []arm {
-	return []arm{
-		armOf("terminal", &u.Terminal),
-		armOf("", &u.Agent),
+func (u *AuthMethod) Arms() []serder.Arm {
+	return []serder.Arm{
+		serder.ArmOf("terminal", &u.Terminal),
+		serder.ArmOf("", &u.Agent),
 	}
 }
 
 func (u *AuthMethod) UnmarshalJSON(b []byte) error {
 	*u = AuthMethod{}
-	return decodeUnion[typeKey](b, u.arms())
+	return serder.DecodeUnion(b, "type", u.Arms())
 }
 
-func (u AuthMethod) MarshalJSON() ([]byte, error) { return encodeUnion[typeKey](u.arms()) }
+func (u AuthMethod) MarshalJSON() ([]byte, error) { return serder.EncodeUnion("type", u.Arms()) }
 
 // AuthMethodTerminal authenticates by running the agent in a terminal.
 type AuthMethodTerminal struct {
@@ -172,20 +173,20 @@ type MCPServer struct {
 	Stdio *MCPServerStdio
 }
 
-func (u *MCPServer) arms() []arm {
-	return []arm{
-		armOf("http", &u.HTTP),
-		armOf("sse", &u.SSE),
-		armOf("", &u.Stdio),
+func (u *MCPServer) Arms() []serder.Arm {
+	return []serder.Arm{
+		serder.ArmOf("http", &u.HTTP),
+		serder.ArmOf("sse", &u.SSE),
+		serder.ArmOf("", &u.Stdio),
 	}
 }
 
 func (u *MCPServer) UnmarshalJSON(b []byte) error {
 	*u = MCPServer{}
-	return decodeUnion[typeKey](b, u.arms())
+	return serder.DecodeUnion(b, "type", u.Arms())
 }
 
-func (u MCPServer) MarshalJSON() ([]byte, error) { return encodeUnion[typeKey](u.arms()) }
+func (u MCPServer) MarshalJSON() ([]byte, error) { return serder.EncodeUnion("type", u.Arms()) }
 
 // MCPServerHTTP is an MCP server reached at a URL.
 type MCPServerHTTP struct {
@@ -257,9 +258,9 @@ type SessionConfigOption struct {
 }
 
 // validate checks the value and the options against the option's type.
-func (o SessionConfigOption) validate() error {
+func (o SessionConfigOption) Validate() error {
 	return check(o.Type.check("currentValue", o.CurrentValue),
-		need((o.Type == ConfigSelect) == (o.Options != nil), "a select's options, and only a select's,"))
+		serder.Need((o.Type == ConfigSelect) == (o.Options != nil), "a select's options, and only a select's,"))
 }
 
 // ConfigOptionType is the type of a config option, which says what its values
@@ -272,7 +273,7 @@ const (
 )
 
 func (t *ConfigOptionType) UnmarshalJSON(b []byte) error {
-	return decodeEnum(b, t, ConfigSelect, ConfigBoolean)
+	return serder.UnmarshalEnum(b, t, ConfigSelect, ConfigBoolean)
 }
 
 // check rejects a value of member that is not of the type's values.
@@ -286,7 +287,7 @@ func (t ConfigOptionType) check(member string, v ConfigValue) error {
 	default:
 		return fmt.Errorf("type %q is not one Hermod reads", t)
 	}
-	return need(ok, fmt.Sprintf("%s, a %s's value,", member, t))
+	return serder.Need(ok, fmt.Sprintf("%s, a %s's value,", member, t))
 }
 
 // ConfigValue is a config option's value: the ID of one of a select's
@@ -310,7 +311,7 @@ func (v *ConfigValue) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func (v ConfigValue) MarshalJSON() ([]byte, error) { return marshal(v.value) }
+func (v ConfigValue) MarshalJSON() ([]byte, error) { return serder.MarshalJSON(v.value) }
 
 // SessionConfigSelectOptions are a select's choices, in groups or not.
 type SessionConfigSelectOptions struct {
@@ -366,16 +367,16 @@ func (o *SessionConfigSelectOptions) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func (o SessionConfigSelectOptions) validate() error {
-	return need((o.Grouped != nil) != (o.Ungrouped != nil), "options, grouped or not,")
+func (o SessionConfigSelectOptions) Validate() error {
+	return serder.Need((o.Grouped != nil) != (o.Ungrouped != nil), "options, grouped or not,")
 }
 
 func (o SessionConfigSelectOptions) MarshalJSON() ([]byte, error) {
 	if o.Grouped != nil {
-		return marshal(o.Grouped)
+		return serder.MarshalJSON(o.Grouped)
 	}
 	if o.Ungrouped == nil {
 		return []byte("[]"), nil
 	}
-	return marshal(o.Ungrouped)
+	return serder.MarshalJSON(o.Ungrouped)
 }

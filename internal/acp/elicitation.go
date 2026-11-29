@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/zerlok/hermod/internal/serder"
 
 	"github.com/zerlok/hermod/internal/session"
 )
@@ -17,11 +18,11 @@ type CreateElicitationParams struct {
 	// RequestedSchema is the form's, for the form mode.
 	RequestedSchema *ElicitationSchema `json:"requestedSchema,omitzero"`
 	// ElicitationID and URL are the URL mode's.
-	ElicitationID *string      `json:"elicitationId,omitzero"`
-	URL           *string      `json:"url,omitzero"`
-	SessionID     *SessionID   `json:"sessionId,omitzero"`
-	ToolCallID    *string      `json:"toolCallId,omitzero"`
-	RequestID     Nullable[ID] `json:"requestId,omitzero"`
+	ElicitationID *string             `json:"elicitationId,omitzero"`
+	URL           *string             `json:"url,omitzero"`
+	SessionID     *SessionID          `json:"sessionId,omitzero"`
+	ToolCallID    *string             `json:"toolCallId,omitzero"`
+	RequestID     serder.Nullable[ID] `json:"requestId,omitzero"`
 	Extensible
 }
 
@@ -35,17 +36,19 @@ func (p CreateElicitationParams) Chat() session.ChatID {
 // ElicitationMode is how the user is asked.
 type ElicitationMode string
 
-func (m *ElicitationMode) UnmarshalJSON(b []byte) error { return decodeEnum(b, m, "form", "url") }
+func (m *ElicitationMode) UnmarshalJSON(b []byte) error {
+	return serder.UnmarshalEnum(b, m, "form", "url")
+}
 
 // validate checks that the params hold what their mode and their scope need,
 // which ACP writes in one object.
-func (p CreateElicitationParams) validate() error {
+func (p CreateElicitationParams) Validate() error {
 	switch {
 	case p.Mode == "form" && p.RequestedSchema == nil:
 		return errors.New("a form elicitation has a requestedSchema")
 	case p.Mode == "url" && (p.ElicitationID == nil || p.URL == nil):
 		return errors.New("a URL elicitation has an elicitationId and a url")
-	case (p.SessionID == nil) == !p.RequestID.isGiven():
+	case (p.SessionID == nil) == !p.RequestID.IsGiven():
 		return errors.New("an elicitation is tied to a sessionId or to a requestId")
 	case p.ToolCallID != nil && p.SessionID == nil:
 		return errors.New("an elicitation's toolCallId is in a sessionId")
@@ -64,7 +67,7 @@ type ElicitationSchema struct {
 }
 
 // validate accepts only an object schema, the one ACP declares.
-func (s ElicitationSchema) validate() error {
+func (s ElicitationSchema) Validate() error {
 	if s.Type != nil && *s.Type != "object" {
 		return fmt.Errorf("an elicitation's schema is an object, not %q", *s.Type)
 	}
@@ -80,23 +83,23 @@ type ElicitationPropertySchema struct {
 	Array   *MultiSelectPropertySchema
 }
 
-func (u *ElicitationPropertySchema) arms() []arm {
-	return []arm{
-		armOf("string", &u.String),
-		armOf("number", &u.Number),
-		armOf("integer", &u.Integer),
-		armOf("boolean", &u.Boolean),
-		armOf("array", &u.Array),
+func (u *ElicitationPropertySchema) Arms() []serder.Arm {
+	return []serder.Arm{
+		serder.ArmOf("string", &u.String),
+		serder.ArmOf("number", &u.Number),
+		serder.ArmOf("integer", &u.Integer),
+		serder.ArmOf("boolean", &u.Boolean),
+		serder.ArmOf("array", &u.Array),
 	}
 }
 
 func (u *ElicitationPropertySchema) UnmarshalJSON(b []byte) error {
 	*u = ElicitationPropertySchema{}
-	return decodeUnion[typeKey](b, u.arms())
+	return serder.DecodeUnion(b, "type", u.Arms())
 }
 
 func (u ElicitationPropertySchema) MarshalJSON() ([]byte, error) {
-	return encodeUnion[typeKey](u.arms())
+	return serder.EncodeUnion("type", u.Arms())
 }
 
 // StringPropertySchema is a text property, or a choice of one of its values.
@@ -117,7 +120,7 @@ type StringPropertySchema struct {
 type StringFormat string
 
 func (f *StringFormat) UnmarshalJSON(b []byte) error {
-	return decodeEnum(b, f, "email", "uri", "date", "date-time")
+	return serder.UnmarshalEnum(b, f, "email", "uri", "date", "date-time")
 }
 
 // EnumOption is one titled value of a choice.
@@ -174,19 +177,19 @@ type MultiSelectItems struct {
 	Titled *TitledMultiSelectItems
 }
 
-func (u *MultiSelectItems) arms() []arm {
-	return []arm{
-		armOf("string", &u.Plain),
-		armOf("", &u.Titled),
+func (u *MultiSelectItems) Arms() []serder.Arm {
+	return []serder.Arm{
+		serder.ArmOf("string", &u.Plain),
+		serder.ArmOf("", &u.Titled),
 	}
 }
 
 func (u *MultiSelectItems) UnmarshalJSON(b []byte) error {
 	*u = MultiSelectItems{}
-	return decodeUnion[typeKey](b, u.arms())
+	return serder.DecodeUnion(b, "type", u.Arms())
 }
 
-func (u MultiSelectItems) MarshalJSON() ([]byte, error) { return encodeUnion[typeKey](u.arms()) }
+func (u MultiSelectItems) MarshalJSON() ([]byte, error) { return serder.EncodeUnion("type", u.Arms()) }
 
 // StringMultiSelectItems are plain values.
 type StringMultiSelectItems struct {
@@ -213,11 +216,11 @@ type CreateElicitationResult struct {
 type ElicitationAction string
 
 func (a *ElicitationAction) UnmarshalJSON(b []byte) error {
-	return decodeEnum(b, a, "accept", "decline", "cancel")
+	return serder.UnmarshalEnum(b, a, "accept", "decline", "cancel")
 }
 
 // validate accepts content only with an accept.
-func (r CreateElicitationResult) validate() error {
+func (r CreateElicitationResult) Validate() error {
 	if r.Content != nil && r.Action != "accept" {
 		return fmt.Errorf("an elicitation the user did not accept has no content, and %q does", r.Action)
 	}
@@ -230,7 +233,7 @@ type ElicitationValue struct{ value any }
 
 func (v *ElicitationValue) UnmarshalJSON(b []byte) error {
 	var value any
-	if err := decodeNumbers(b, &value); err != nil {
+	if err := serder.UnmarshalJSONNumbers(b, &value); err != nil {
 		return err
 	}
 	switch x := value.(type) {
@@ -248,7 +251,7 @@ func (v *ElicitationValue) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func (v ElicitationValue) MarshalJSON() ([]byte, error) { return marshal(v.value) }
+func (v ElicitationValue) MarshalJSON() ([]byte, error) { return serder.MarshalJSON(v.value) }
 
 // CompleteElicitationParams says a URL elicitation is done.
 type CompleteElicitationParams struct {

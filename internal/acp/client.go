@@ -2,6 +2,7 @@ package acp
 
 import (
 	"fmt"
+	"github.com/zerlok/hermod/internal/serder"
 	"time"
 
 	"github.com/zerlok/hermod/internal/agent"
@@ -87,7 +88,9 @@ type InitializeParams struct {
 func (InitializeParams) Kind() session.Kind { return session.Connect }
 
 // validate requires a protocol version, which ACP counts from 1.
-func (p InitializeParams) validate() error { return need(p.ProtocolVersion > 0, "protocolVersion") }
+func (p InitializeParams) Validate() error {
+	return serder.Need(p.ProtocolVersion > 0, "protocolVersion")
+}
 
 // withoutClientCapabilities is an initialize without the client capabilities
 // that act on the client's own workstation.
@@ -113,14 +116,16 @@ type InitializeResult struct {
 }
 
 // validate requires a protocol version, which ACP counts from 1.
-func (r InitializeResult) validate() error { return need(r.ProtocolVersion > 0, "protocolVersion") }
+func (r InitializeResult) Validate() error {
+	return serder.Need(r.ProtocolVersion > 0, "protocolVersion")
+}
 
 // toSession reads the answer as a handshake. ACP lets an agent leave out its
 // capabilities, which then offer nothing.
 func (r InitializeResult) toSession() (session.Result, bool) {
 	caps := []byte("{}")
 	if r.AgentCapabilities != nil {
-		b, err := marshal(r.AgentCapabilities)
+		b, err := serder.MarshalJSON(r.AgentCapabilities)
 		if err != nil {
 			return nil, false
 		}
@@ -307,7 +312,7 @@ type SetSessionConfigOptionParams struct {
 func (p SetSessionConfigOptionParams) Chat() session.ChatID { return p.SessionID.chat() }
 
 // validate checks the value against the option's type.
-func (p SetSessionConfigOptionParams) validate() error {
+func (p SetSessionConfigOptionParams) Validate() error {
 	t := ConfigSelect
 	if p.Type != nil {
 		t = *p.Type
@@ -341,5 +346,5 @@ type PromptResult struct {
 type StopReason string
 
 func (r *StopReason) UnmarshalJSON(b []byte) error {
-	return decodeEnum(b, r, "end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled")
+	return serder.UnmarshalEnum(b, r, "end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled")
 }

@@ -1,6 +1,10 @@
 package acp
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/zerlok/hermod/internal/serder"
+)
 
 // ContentBlock is one block of a prompt or of an agent's output.
 type ContentBlock struct {
@@ -11,22 +15,22 @@ type ContentBlock struct {
 	Resource     *EmbeddedResource
 }
 
-func (u *ContentBlock) arms() []arm {
-	return []arm{
-		armOf("text", &u.Text),
-		armOf("image", &u.Image),
-		armOf("audio", &u.Audio),
-		armOf("resource_link", &u.ResourceLink),
-		armOf("resource", &u.Resource),
+func (u *ContentBlock) Arms() []serder.Arm {
+	return []serder.Arm{
+		serder.ArmOf("text", &u.Text),
+		serder.ArmOf("image", &u.Image),
+		serder.ArmOf("audio", &u.Audio),
+		serder.ArmOf("resource_link", &u.ResourceLink),
+		serder.ArmOf("resource", &u.Resource),
 	}
 }
 
 func (u *ContentBlock) UnmarshalJSON(b []byte) error {
 	*u = ContentBlock{}
-	return decodeUnion[typeKey](b, u.arms())
+	return serder.DecodeUnion(b, "type", u.Arms())
 }
 
-func (u ContentBlock) MarshalJSON() ([]byte, error) { return encodeUnion[typeKey](u.arms()) }
+func (u ContentBlock) MarshalJSON() ([]byte, error) { return serder.EncodeUnion("type", u.Arms()) }
 
 // Annotations say whom content is for and how it matters.
 type Annotations struct {
@@ -39,7 +43,7 @@ type Annotations struct {
 // Role is whom content is for.
 type Role string
 
-func (r *Role) UnmarshalJSON(b []byte) error { return decodeEnum(b, r, "assistant", "user") }
+func (r *Role) UnmarshalJSON(b []byte) error { return serder.UnmarshalEnum(b, r, "assistant", "user") }
 
 // TextContent is text.
 type TextContent struct {
@@ -106,8 +110,8 @@ type BlobResourceContents struct {
 	Extensible
 }
 
-func (c *EmbeddedResourceContents) arms() []arm {
-	return []arm{armOf("", &c.Text), armOf("", &c.Blob)}
+func (c *EmbeddedResourceContents) Arms() []serder.Arm {
+	return []serder.Arm{serder.ArmOf("", &c.Text), serder.ArmOf("", &c.Blob)}
 }
 
 // UnmarshalJSON tells text from a blob by the member each has, as ACP names
@@ -133,7 +137,7 @@ func (c *EmbeddedResourceContents) UnmarshalJSON(b []byte) error {
 }
 
 func (c EmbeddedResourceContents) MarshalJSON() ([]byte, error) {
-	_, b, err := encodeHeld(c.arms())
+	b, err := serder.EncodeHeld(c.Arms())
 	return b, err
 }
 
@@ -169,14 +173,14 @@ type ToolCallUpdate struct {
 type ToolKind string
 
 func (k *ToolKind) UnmarshalJSON(b []byte) error {
-	return decodeEnum(b, k, "read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other")
+	return serder.UnmarshalEnum(b, k, "read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other")
 }
 
 // ToolCallStatus is how far a tool call is.
 type ToolCallStatus string
 
 func (s *ToolCallStatus) UnmarshalJSON(b []byte) error {
-	return decodeEnum(b, s, "pending", "in_progress", "completed", "failed")
+	return serder.UnmarshalEnum(b, s, "pending", "in_progress", "completed", "failed")
 }
 
 // ToolCallContent is what a tool call produced: content, a diff of a file, a
@@ -188,21 +192,21 @@ type ToolCallContent struct {
 	Session  *SessionReference
 }
 
-func (u *ToolCallContent) arms() []arm {
-	return []arm{
-		armOf("content", &u.Content),
-		armOf("diff", &u.Diff),
-		armOf("terminal", &u.Terminal),
-		armOf("session", &u.Session),
+func (u *ToolCallContent) Arms() []serder.Arm {
+	return []serder.Arm{
+		serder.ArmOf("content", &u.Content),
+		serder.ArmOf("diff", &u.Diff),
+		serder.ArmOf("terminal", &u.Terminal),
+		serder.ArmOf("session", &u.Session),
 	}
 }
 
 func (u *ToolCallContent) UnmarshalJSON(b []byte) error {
 	*u = ToolCallContent{}
-	return decodeUnion[typeKey](b, u.arms())
+	return serder.DecodeUnion(b, "type", u.Arms())
 }
 
-func (u ToolCallContent) MarshalJSON() ([]byte, error) { return encodeUnion[typeKey](u.arms()) }
+func (u ToolCallContent) MarshalJSON() ([]byte, error) { return serder.EncodeUnion("type", u.Arms()) }
 
 // ToolCallContentBlock is a block of content a tool call produced.
 type ToolCallContentBlock struct {

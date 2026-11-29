@@ -1,7 +1,10 @@
 // Package serder turns values into bytes and back: an Encoder writes a value,
 // a Decoder reads one, and a Codec does both. A stream that carries values
 // one per line, as the shell's line streams do, gives each value's bytes
-// without the line end.
+// without the line end. For JSON it also holds what a protocol built on it
+// needs beyond encoding/json: writing without HTML escapes, numbers read
+// with their digits, enums, unions named by a key member, members that may
+// be null, and checking the members a struct tag requires.
 package serder
 
 import (

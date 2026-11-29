@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/zerlok/hermod/internal/serder"
 	"io"
 	"log"
 	"math/rand/v2"
@@ -224,7 +225,7 @@ type cancelParams struct {
 func (c *Conn) write(f frame, v any) error {
 	f.JSONRPC = jsonrpcVersion
 	if v != nil {
-		b, err := marshal(v)
+		b, err := serder.MarshalJSON(v)
 		if err != nil {
 			return fmt.Errorf("acp: encode %T: %w", v, err)
 		}
@@ -234,7 +235,7 @@ func (c *Conn) write(f frame, v any) error {
 			f.Result = b
 		}
 	}
-	line, err := marshal(f)
+	line, err := serder.MarshalJSON(f)
 	if err != nil {
 		return fmt.Errorf("acp: encode a message: %w", err)
 	}

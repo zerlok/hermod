@@ -2,6 +2,7 @@ package acp
 
 import (
 	"encoding/json"
+	"github.com/zerlok/hermod/internal/serder"
 	"testing"
 	"time"
 
@@ -436,11 +437,11 @@ func TestErrorMapped(t *testing.T) {
 			if err := json.Unmarshal([]byte(tc.doc), &e); err != nil {
 				t.Fatal(err)
 			}
-			got, err := marshal(e.Mapped(toLocal))
+			got, err := serder.MarshalJSON(e.Mapped(toLocal))
 			if err != nil || !sameJSON(t, string(got), tc.want) {
 				t.Errorf("mapped to %s, %v, want %s", got, err, tc.want)
 			}
-			if orig, err := marshal(&e); err != nil || !sameJSON(t, string(orig), tc.doc) {
+			if orig, err := serder.MarshalJSON(&e); err != nil || !sameJSON(t, string(orig), tc.doc) {
 				t.Errorf("the original changed: wrote %s, want %s", orig, tc.doc)
 			}
 		})
@@ -481,7 +482,7 @@ func TestFromSession(t *testing.T) {
 			if tc.wantErr {
 				return
 			}
-			got, err := marshal(v)
+			got, err := serder.MarshalJSON(v)
 			if err != nil || !sameJSON(t, string(got), tc.want) {
 				t.Errorf("wrote %s, %v, want %s", got, err, tc.want)
 			}

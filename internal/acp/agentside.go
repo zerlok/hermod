@@ -1,6 +1,9 @@
 package acp
 
-import "github.com/zerlok/hermod/internal/session"
+import (
+	"github.com/zerlok/hermod/internal/serder"
+	"github.com/zerlok/hermod/internal/session"
+)
 
 // The agent's requests to the client, and its updates of a chat. A required
 // text that may be empty, such as a file's content, is not checked: the empty
@@ -58,7 +61,7 @@ type PermissionOption struct {
 type PermissionOptionKind string
 
 func (k *PermissionOptionKind) UnmarshalJSON(b []byte) error {
-	return decodeEnum(b, k, "allow_once", "allow_always", "reject_once", "reject_always")
+	return serder.UnmarshalEnum(b, k, "allow_once", "allow_always", "reject_once", "reject_always")
 }
 
 // RequestPermissionResult is the user's answer.
@@ -73,20 +76,20 @@ type RequestPermissionOutcome struct {
 	Selected  *SelectedPermissionOutcome
 }
 
-func (u *RequestPermissionOutcome) arms() []arm {
-	return []arm{
-		armOf("cancelled", &u.Cancelled),
-		armOf("selected", &u.Selected),
+func (u *RequestPermissionOutcome) Arms() []serder.Arm {
+	return []serder.Arm{
+		serder.ArmOf("cancelled", &u.Cancelled),
+		serder.ArmOf("selected", &u.Selected),
 	}
 }
 
 func (u *RequestPermissionOutcome) UnmarshalJSON(b []byte) error {
 	*u = RequestPermissionOutcome{}
-	return decodeUnion[outcomeKey](b, u.arms())
+	return serder.DecodeUnion(b, "outcome", u.Arms())
 }
 
 func (u RequestPermissionOutcome) MarshalJSON() ([]byte, error) {
-	return encodeUnion[outcomeKey](u.arms())
+	return serder.EncodeUnion("outcome", u.Arms())
 }
 
 // Cancelled is the outcome of a request its prompt's cancel ended.
@@ -197,37 +200,37 @@ type SessionUpdate struct {
 	SessionMessageChunk     *SessionMessageChunk
 }
 
-func (u *SessionUpdate) arms() []arm {
-	return []arm{
-		armOf("user_message_chunk", &u.UserMessageChunk),
-		armOf("agent_message_chunk", &u.AgentMessageChunk),
-		armOf("agent_thought_chunk", &u.AgentThoughtChunk),
-		armOf("tool_call", &u.ToolCall),
-		armOf("tool_call_update", &u.ToolCallUpdate),
-		armOf("plan", &u.Plan),
-		armOf("plan_update", &u.PlanUpdate),
-		armOf("plan_removed", &u.PlanRemoved),
-		armOf("available_commands_update", &u.AvailableCommandsUpdate),
-		armOf("current_mode_update", &u.CurrentModeUpdate),
-		armOf("config_option_update", &u.ConfigOptionUpdate),
-		armOf("session_info_update", &u.SessionInfoUpdate),
-		armOf("usage_update", &u.UsageUpdate),
-		armOf("notice", &u.Notice),
-		armOf("compaction_update", &u.CompactionUpdate),
-		armOf("compaction_summary_chunk", &u.CompactionSummaryChunk),
-		armOf("subagent_update", &u.SubagentUpdate),
-		armOf("session_message", &u.SessionMessage),
-		armOf("session_message_chunk", &u.SessionMessageChunk),
+func (u *SessionUpdate) Arms() []serder.Arm {
+	return []serder.Arm{
+		serder.ArmOf("user_message_chunk", &u.UserMessageChunk),
+		serder.ArmOf("agent_message_chunk", &u.AgentMessageChunk),
+		serder.ArmOf("agent_thought_chunk", &u.AgentThoughtChunk),
+		serder.ArmOf("tool_call", &u.ToolCall),
+		serder.ArmOf("tool_call_update", &u.ToolCallUpdate),
+		serder.ArmOf("plan", &u.Plan),
+		serder.ArmOf("plan_update", &u.PlanUpdate),
+		serder.ArmOf("plan_removed", &u.PlanRemoved),
+		serder.ArmOf("available_commands_update", &u.AvailableCommandsUpdate),
+		serder.ArmOf("current_mode_update", &u.CurrentModeUpdate),
+		serder.ArmOf("config_option_update", &u.ConfigOptionUpdate),
+		serder.ArmOf("session_info_update", &u.SessionInfoUpdate),
+		serder.ArmOf("usage_update", &u.UsageUpdate),
+		serder.ArmOf("notice", &u.Notice),
+		serder.ArmOf("compaction_update", &u.CompactionUpdate),
+		serder.ArmOf("compaction_summary_chunk", &u.CompactionSummaryChunk),
+		serder.ArmOf("subagent_update", &u.SubagentUpdate),
+		serder.ArmOf("session_message", &u.SessionMessage),
+		serder.ArmOf("session_message_chunk", &u.SessionMessageChunk),
 	}
 }
 
 func (u *SessionUpdate) UnmarshalJSON(b []byte) error {
 	*u = SessionUpdate{}
-	return decodeUnion[sessionUpdateKey](b, u.arms())
+	return serder.DecodeUnion(b, "sessionUpdate", u.Arms())
 }
 
 func (u SessionUpdate) MarshalJSON() ([]byte, error) {
-	return encodeUnion[sessionUpdateKey](u.arms())
+	return serder.EncodeUnion("sessionUpdate", u.Arms())
 }
 
 // ContentChunk is a part of a message of the user's or the agent's.
@@ -255,14 +258,14 @@ type PlanEntry struct {
 type PlanEntryPriority string
 
 func (p *PlanEntryPriority) UnmarshalJSON(b []byte) error {
-	return decodeEnum(b, p, "high", "medium", "low")
+	return serder.UnmarshalEnum(b, p, "high", "medium", "low")
 }
 
 // PlanEntryStatus is how far a step is.
 type PlanEntryStatus string
 
 func (s *PlanEntryStatus) UnmarshalJSON(b []byte) error {
-	return decodeEnum(b, s, "pending", "in_progress", "completed")
+	return serder.UnmarshalEnum(b, s, "pending", "in_progress", "completed")
 }
 
 // PlanUpdate is a plan the agent made or changed, by its ID.
@@ -277,19 +280,19 @@ type PlanUpdateContent struct {
 	Markdown *PlanMarkdown
 }
 
-func (u *PlanUpdateContent) arms() []arm {
-	return []arm{
-		armOf("items", &u.Items),
-		armOf("markdown", &u.Markdown),
+func (u *PlanUpdateContent) Arms() []serder.Arm {
+	return []serder.Arm{
+		serder.ArmOf("items", &u.Items),
+		serder.ArmOf("markdown", &u.Markdown),
 	}
 }
 
 func (u *PlanUpdateContent) UnmarshalJSON(b []byte) error {
 	*u = PlanUpdateContent{}
-	return decodeUnion[typeKey](b, u.arms())
+	return serder.DecodeUnion(b, "type", u.Arms())
 }
 
-func (u PlanUpdateContent) MarshalJSON() ([]byte, error) { return encodeUnion[typeKey](u.arms()) }
+func (u PlanUpdateContent) MarshalJSON() ([]byte, error) { return serder.EncodeUnion("type", u.Arms()) }
 
 // PlanItems is a plan as entries.
 type PlanItems struct {
@@ -347,8 +350,8 @@ type ConfigOptionUpdate struct {
 // SessionInfoUpdate changes what the chat's list entry says. A member left
 // out is unchanged, and null clears it.
 type SessionInfoUpdate struct {
-	Title     Nullable[string] `json:"title,omitzero"`
-	UpdatedAt Nullable[string] `json:"updatedAt,omitzero"`
+	Title     serder.Nullable[string] `json:"title,omitzero"`
+	UpdatedAt serder.Nullable[string] `json:"updatedAt,omitzero"`
 	Extensible
 }
 
@@ -380,11 +383,11 @@ type Notice struct {
 // is open, as a Notice's severity is. Its summary, error and _meta patch what
 // the client holds: a member left out is unchanged, and null clears it.
 type CompactionUpdate struct {
-	CompactionID string                   `json:"compactionId" acp:"required"`
-	Status       string                   `json:"status" acp:"required"`
-	Summary      Nullable[[]ContentBlock] `json:"summary,omitzero"`
-	Error        Nullable[string]         `json:"error,omitzero"`
-	Meta         Nullable[Meta]           `json:"_meta,omitzero"`
+	CompactionID string                          `json:"compactionId" acp:"required"`
+	Status       string                          `json:"status" acp:"required"`
+	Summary      serder.Nullable[[]ContentBlock] `json:"summary,omitzero"`
+	Error        serder.Nullable[string]         `json:"error,omitzero"`
+	Meta         serder.Nullable[Meta]           `json:"_meta,omitzero"`
 }
 
 // CompactionSummaryChunk is a part of a compaction's summary.
@@ -397,13 +400,13 @@ type CompactionSummaryChunk struct {
 // SubagentUpdate changes what the chat says of a child session. A member
 // left out is unchanged, and null clears it.
 type SubagentUpdate struct {
-	SessionID             SessionID                             `json:"sessionId" acp:"required"`
-	Title                 Nullable[string]                      `json:"title,omitzero"`
-	Description           Nullable[string]                      `json:"description,omitzero"`
-	Capabilities          Nullable[SubagentSessionCapabilities] `json:"capabilities,omitzero"`
-	State                 Nullable[StateUpdate]                 `json:"state,omitzero"`
-	Cwd                   Nullable[string]                      `json:"cwd,omitzero" acp:"path"`
-	AdditionalDirectories Nullable[[]string]                    `json:"additionalDirectories,omitzero" acp:"path"`
+	SessionID             SessionID                                    `json:"sessionId" acp:"required"`
+	Title                 serder.Nullable[string]                      `json:"title,omitzero"`
+	Description           serder.Nullable[string]                      `json:"description,omitzero"`
+	Capabilities          serder.Nullable[SubagentSessionCapabilities] `json:"capabilities,omitzero"`
+	State                 serder.Nullable[StateUpdate]                 `json:"state,omitzero"`
+	Cwd                   serder.Nullable[string]                      `json:"cwd,omitzero" acp:"path"`
+	AdditionalDirectories serder.Nullable[[]string]                    `json:"additionalDirectories,omitzero" acp:"path"`
 	Extensible
 }
 
@@ -421,21 +424,21 @@ type StateUpdate struct {
 	Unknown        *Capability
 }
 
-func (u *StateUpdate) arms() []arm {
-	return []arm{
-		armOf("running", &u.Running),
-		armOf("idle", &u.Idle),
-		armOf("requires_action", &u.RequiresAction),
-		armOf("unknown", &u.Unknown),
+func (u *StateUpdate) Arms() []serder.Arm {
+	return []serder.Arm{
+		serder.ArmOf("running", &u.Running),
+		serder.ArmOf("idle", &u.Idle),
+		serder.ArmOf("requires_action", &u.RequiresAction),
+		serder.ArmOf("unknown", &u.Unknown),
 	}
 }
 
 func (u *StateUpdate) UnmarshalJSON(b []byte) error {
 	*u = StateUpdate{}
-	return decodeUnion[stateKey](b, u.arms())
+	return serder.DecodeUnion(b, "state", u.Arms())
 }
 
-func (u StateUpdate) MarshalJSON() ([]byte, error) { return encodeUnion[stateKey](u.arms()) }
+func (u StateUpdate) MarshalJSON() ([]byte, error) { return serder.EncodeUnion("state", u.Arms()) }
 
 // IdleStateUpdate is a child session that does no work, and why it stopped,
 // if it says.
@@ -450,19 +453,19 @@ type IdleStateUpdate struct {
 type IdleStopReason string
 
 func (r *IdleStopReason) UnmarshalJSON(b []byte) error {
-	return decodeEnum(b, r, "end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled", "error")
+	return serder.UnmarshalEnum(b, r, "end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled", "error")
 }
 
 // SessionMessage is a message between two sessions. A member left out is
 // unchanged, and null clears it.
 type SessionMessage struct {
-	MessageID          string                   `json:"messageId" acp:"required"`
-	SenderSessionID    Nullable[SessionID]      `json:"senderSessionId,omitzero"`
-	RecipientSessionID Nullable[SessionID]      `json:"recipientSessionId,omitzero"`
-	SenderMessageID    Nullable[string]         `json:"senderMessageId,omitzero"`
-	RecipientMessageID Nullable[string]         `json:"recipientMessageId,omitzero"`
-	Content            Nullable[[]ContentBlock] `json:"content,omitzero"`
-	Meta               Nullable[Meta]           `json:"_meta,omitzero"`
+	MessageID          string                          `json:"messageId" acp:"required"`
+	SenderSessionID    serder.Nullable[SessionID]      `json:"senderSessionId,omitzero"`
+	RecipientSessionID serder.Nullable[SessionID]      `json:"recipientSessionId,omitzero"`
+	SenderMessageID    serder.Nullable[string]         `json:"senderMessageId,omitzero"`
+	RecipientMessageID serder.Nullable[string]         `json:"recipientMessageId,omitzero"`
+	Content            serder.Nullable[[]ContentBlock] `json:"content,omitzero"`
+	Meta               serder.Nullable[Meta]           `json:"_meta,omitzero"`
 }
 
 // SessionMessageChunk is a part of a message between two sessions.

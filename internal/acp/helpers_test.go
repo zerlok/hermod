@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/zerlok/hermod/internal/serder"
 	"io"
 	"log"
 	"reflect"
@@ -37,7 +38,7 @@ func read(t *testing.T, method string, result bool, doc string) session.Message 
 // written is msg's params or result as a Conn writes them.
 func written(t *testing.T, msg session.Message) string {
 	t.Helper()
-	b, err := marshal(carried(msg))
+	b, err := serder.MarshalJSON(carried(msg))
 	if err != nil {
 		t.Fatalf("write: %v", err)
 	}

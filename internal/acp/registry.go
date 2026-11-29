@@ -3,6 +3,7 @@ package acp
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/zerlok/hermod/internal/serder"
 	"reflect"
 	"strconv"
 
@@ -204,14 +205,14 @@ func (id ID) String() string {
 
 func (id ID) MarshalJSON() ([]byte, error) {
 	if id.text {
-		return marshal(id.s)
+		return serder.MarshalJSON(id.s)
 	}
 	return strconv.AppendInt(nil, id.n, 10), nil
 }
 
 func (id *ID) UnmarshalJSON(b []byte) error {
 	var v any
-	if err := decodeNumbers(b, &v); err != nil {
+	if err := serder.UnmarshalJSONNumbers(b, &v); err != nil {
 		return err
 	}
 	switch v := v.(type) {
