@@ -225,7 +225,8 @@ and it reports the remote's settings.
 ### 9. MCP servers that run local programs — decided: not bridged
 
 Air hands the agent a stdio MCP server (`jetbrains_air_ide`) whose command is the local IDE binary, connecting to
-the IDE on a local port with a token. On the remote it fails to start and Air's IDE tools are missing from the
+the IDE on a local port with a token. In chat mode `session/new` writes it with `"type":"stdio"`, which ACP's schema
+leaves out for such a server; Hermod reads either and passes it on as written. On the remote it fails to start and Air's IDE tools are missing from the
 session. A conversation keeps running after Air detaches, so its tools cannot depend on the local machine; see
 [MCP servers run on the remote only](#mcp-servers-run-on-the-remote-only).
 

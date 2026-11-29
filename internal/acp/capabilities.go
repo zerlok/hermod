@@ -172,7 +172,8 @@ type AuthMethodAgent struct {
 }
 
 // MCPServer is an MCP server the agent connects to: over HTTP or SSE, or a
-// program it starts, which ACP writes with no type.
+// program it starts, which ACP writes with no type and Air with the type
+// "stdio".
 //
 // NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
 // and String only on what may not be addressable, so both receivers are needed.
@@ -194,7 +195,9 @@ func (u *MCPServer) Arms() []serder.Arm {
 
 func (u *MCPServer) UnmarshalJSON(b []byte) error {
 	*u = MCPServer{}
-	return serder.DecodeUnion(b, "type", u.Arms())
+	// A program's server is read under the type "stdio" too, and keeps it in
+	// its Type, so it is written as it was given.
+	return serder.DecodeUnion(b, "type", append(u.Arms(), serder.ArmOf("stdio", &u.Stdio)))
 }
 
 func (u MCPServer) MarshalJSON() ([]byte, error) { return serder.EncodeUnion("type", u.Arms()) }
@@ -217,6 +220,7 @@ type HTTPHeader struct {
 // MCPServerStdio is an MCP server the agent starts. Its command lies on the
 // agent's workstation; its arguments are left as written, as any text is.
 type MCPServerStdio struct {
+	Type    string        `json:"type,omitzero"` // "stdio" when the client wrote one
 	Name    string        `json:"name" acp:"required"`
 	Command string        `json:"command" acp:"path,required"`
 	Args    []string      `json:"args" acp:"required"`
