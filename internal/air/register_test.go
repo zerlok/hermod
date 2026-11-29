@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/zerlok/hermod/internal/proxy"
 	"io"
 	"log"
 	"strings"
 	"testing"
 
 	"github.com/zerlok/hermod/internal/acp"
+	"github.com/zerlok/hermod/internal/proxy"
 )
 
 // JSON-RPC's codes for a method with no handler and for params that do not

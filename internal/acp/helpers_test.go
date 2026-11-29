@@ -5,14 +5,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/zerlok/hermod/internal/proxy"
-	"github.com/zerlok/hermod/internal/serder"
 	"io"
 	"log"
 	"reflect"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/zerlok/hermod/internal/proxy"
+	"github.com/zerlok/hermod/internal/serder"
 )
 
 // read is the message the standard registry reads from doc, the params of

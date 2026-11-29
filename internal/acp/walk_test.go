@@ -2,9 +2,10 @@ package acp
 
 import (
 	"encoding/json"
-	"github.com/zerlok/hermod/internal/serder"
 	"strings"
 	"testing"
+
+	"github.com/zerlok/hermod/internal/serder"
 )
 
 // walked is a type of every kind of field the path walker reaches.

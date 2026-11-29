@@ -3,10 +3,11 @@ package acp
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/zerlok/hermod/internal/proxy"
-	"github.com/zerlok/hermod/internal/serder"
 	"reflect"
 	"strconv"
+
+	"github.com/zerlok/hermod/internal/proxy"
+	"github.com/zerlok/hermod/internal/serder"
 )
 
 // Peer is the side of a connection that sends a message: a chat client, or

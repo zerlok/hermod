@@ -3,8 +3,9 @@ package acp
 import (
 	"encoding/json"
 	"errors"
-	"github.com/zerlok/hermod/internal/serder"
 	"net/url"
+
+	"github.com/zerlok/hermod/internal/serder"
 )
 
 // decode reads b into v, which points to a value of one of ACP's types, and
