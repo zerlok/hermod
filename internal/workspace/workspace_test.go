@@ -27,6 +27,14 @@ type rel struct {
 }
 
 // n is the name of the relay between local and remote on the test remote.
+
+// The tmux user options tmux keeps the workspace's tags as, as the fake tmux
+// lists them.
+const (
+	optWorkspace = "@" + tagWorkspace
+	optOrigin    = "@" + tagOrigin
+)
+
 func n(local, remote string) string {
 	return relayName(testHost, pathmap.Place{Local: local, Remote: remote})
 }
@@ -45,14 +53,14 @@ func syncsOf(rels ...rel) map[string]*mutagenSession {
 		}
 		syncs[name] = &mutagenSession{
 			local: r.local, beta: host + ":" + r.remote, paused: true,
-			labels: map[string]string{labelRemote: remoteLabel(host), labelWorkspace: ws},
+			labels: map[string]string{labelRemote: remoteLabel(host).Value, labelWorkspace: ws},
 		}
 	}
 	return syncs
 }
 
 func tagged(workspace string, state worker.State) *tmuxSession {
-	return &tmuxSession{state: state, tags: map[string]string{tagWorkspace: workspace}}
+	return &tmuxSession{state: state, tags: map[string]string{optWorkspace: workspace}}
 }
 
 func key(t *testing.T, name string) worker.Key {
@@ -542,8 +550,8 @@ func TestHostTags(t *testing.T) {
 		origin   string
 		wantTags map[string]string
 	}{
-		{"with an origin", "my laptop", map[string]string{tagWorkspace: n(api, apiR), tagOrigin: "my-laptop"}},
-		{"without one", "", map[string]string{tagWorkspace: n(api, apiR)}},
+		{"with an origin", "my laptop", map[string]string{optWorkspace: n(api, apiR), optOrigin: "my-laptop"}},
+		{"without one", "", map[string]string{optWorkspace: n(api, apiR)}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -726,7 +734,7 @@ func TestClose(t *testing.T) {
 		},
 		{
 			name:        "a worker that fails before the close reaches it is removed",
-			sessions:    map[string]*tmuxSession{"hermod-a": {state: worker.Running, tags: map[string]string{tagWorkspace: ws}, diesOnClose: true}},
+			sessions:    map[string]*tmuxSession{"hermod-a": {state: worker.Running, tags: map[string]string{optWorkspace: ws}, diesOnClose: true}},
 			key:         "hermod-a",
 			wantChanges: []string{"remove hermod-a", "flush " + ws, "terminate " + ws},
 		},

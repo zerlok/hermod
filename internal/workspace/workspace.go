@@ -260,7 +260,7 @@ func absolute(paths ...string) error {
 // list reads every FS relay of the remote. Two aliases can reduce to one
 // label value, so a relay of another alias is left out by its ends.
 func list(ctx context.Context, remote Remote, local Local) ([]found, error) {
-	listed, err := relay.List(ctx, remote.Read, local.Locks, relay.Label{Key: labelRemote, Value: remoteLabel(remote.Host)})
+	listed, err := relay.List(ctx, remote.Read, local.Locks, remoteLabel(remote.Host))
 	if err != nil {
 		return nil, err
 	}
@@ -527,7 +527,7 @@ func (w *Workspace) AdapterKey() (Key, error) { return adapterKey(w.name) }
 // State reads the workspace's members: its FS relays from Mutagen and its
 // workers from tmux.
 func (w *Workspace) State(ctx context.Context) (Members, error) {
-	relays, err := relay.List(ctx, w.remote.Read, w.local.Locks, relay.Label{Key: labelWorkspace, Value: w.name})
+	relays, err := relay.List(ctx, w.remote.Read, w.local.Locks, workspaceLabel(w.name))
 	if err != nil {
 		return Members{}, err
 	}
@@ -747,7 +747,7 @@ func (w *Workspace) Join(ctx context.Context, key Key, form Form, streams Stream
 // connect leases every FS relay of the workspace this process does not hold
 // yet: the relays are connected together.
 func (w *Workspace) connect(ctx context.Context) error {
-	relays, err := relay.List(ctx, w.remote.Read, w.local.Locks, relay.Label{Key: labelWorkspace, Value: w.name})
+	relays, err := relay.List(ctx, w.remote.Read, w.local.Locks, workspaceLabel(w.name))
 	if err != nil {
 		return err
 	}

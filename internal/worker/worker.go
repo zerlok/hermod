@@ -149,27 +149,32 @@ func (k Key) staging() (string, error) {
 	return path.Join(workersUnderHome, "."+k.name+"."+hex.EncodeToString(b)), nil
 }
 
-// Tag is one tmux user option a worker carries, such as `@hermod-workspace`,
-// by which List finds it again.
+// Tag is one name and value a worker carries, such as `hermod-workspace`, by
+// which List finds it again. The worker keeps it as a tmux user option.
 type Tag struct{ name, value string }
 
-// NewTag checks a tag: a session option shell's tmux takes, with a value,
-// since a session that lacks the option lists it empty.
+// NewTag checks a tag: its user option is a session option shell's tmux
+// takes, with a value, since a session that lacks the option lists it empty.
 func NewTag(name, value string) (Tag, error) {
-	if err := shell.CheckSessionOption(shell.SessionOption{Name: name, Value: value}); err != nil {
+	t := Tag{name: name, value: value}
+	if err := shell.CheckSessionOption(shell.SessionOption{Name: t.option(), Value: value}); err != nil {
 		return Tag{}, fmt.Errorf("worker: invalid tag: %w", err)
 	}
 	if value == "" {
 		return Tag{}, fmt.Errorf("worker: tag %s has an empty value", name)
 	}
-	return Tag{name: name, value: value}, nil
+	return t, nil
 }
+
+// option is the tmux user option the tag is kept as: tmux names a user's own
+// options with a leading '@'.
+func (t Tag) option() string { return "@" + t.name }
 
 // IsZero reports whether the tag is the zero value, which every untagged
 // session would match.
 func (t Tag) IsZero() bool { return t.name == "" }
 
-// Name is the tag's tmux option.
+// Name is the tag's name.
 func (t Tag) Name() string { return t.name }
 
 // Value is the tag's value.
@@ -362,7 +367,7 @@ func Start(ctx context.Context, remote Remote, spec Spec) (Worker, error) {
 	session := w.key.session()
 	options := make([]shell.SessionOption, len(spec.Tags))
 	for i, t := range spec.Tags {
-		options[i] = shell.SessionOption{Name: t.name, Value: t.value}
+		options[i] = shell.SessionOption{Name: t.option(), Value: t.value}
 	}
 	pane := append([]string{
 		"sh", "-c", string(paneScript), "pane",
@@ -494,13 +499,13 @@ func List(ctx context.Context, remote Remote, tag Tag) ([]Listed, error) {
 	if tag.IsZero() {
 		return nil, errors.New("worker: list needs a tag")
 	}
-	sessions, err := list(ctx, remote, tag.name)
+	sessions, err := list(ctx, remote, tag.option())
 	if err != nil {
 		return nil, err
 	}
 	var found []Listed
 	for _, s := range sessions {
-		if s.Options[tag.name] != tag.value {
+		if s.Options[tag.option()] != tag.value {
 			continue
 		}
 		key, err := NewKey(s.Name)

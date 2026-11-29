@@ -23,43 +23,23 @@ const (
 	labelWorkspace = "hermod-workspace"
 )
 
-// The tmux options a worker carries: the workspace it belongs to, by which the
+// The tags a worker carries: the workspace it belongs to, by which the
 // workspace reads its workers, and the machine it was started from.
 const (
-	tagWorkspace = "@hermod-workspace"
-	tagOrigin    = "@hermod-origin"
+	tagWorkspace = "hermod-workspace"
+	tagOrigin    = "hermod-origin"
 )
-
-// maxLabel is the longest label value Mutagen accepts. A relay's name is also
-// its workspace's label value, so a name is kept within it.
-const maxLabel = 63
 
 // localHashLen is how many hex digits of its local end's hash a relay's name
 // carries: one remote root can be joined to several local roots, such as one
 // directory's transcripts to two Claude config directories.
 const localHashLen = 8
 
-// nameSafe is s with every character Mutagen refuses in a name as a dash.
-func nameSafe(s string) string {
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
-			return r
-		default:
-			return '-'
-		}
-	}, s)
-}
+// remoteLabel is the label the remote's relays are listed by.
+func remoteLabel(host string) relay.Label { return relay.NewLabel(labelRemote, host) }
 
-// remoteLabel is the remote's alias as a label value, which may neither start
-// nor end with a dash.
-func remoteLabel(host string) string {
-	v := strings.Trim(nameSafe(host), "-")
-	if len(v) > maxLabel {
-		v = strings.TrimRight(v[:maxLabel], "-")
-	}
-	return v
-}
+// workspaceLabel is the label a workspace's relays are listed by.
+func workspaceLabel(workspace string) relay.Label { return relay.NewLabel(labelWorkspace, workspace) }
 
 func hash(s string) string {
 	sum := sha256.Sum256([]byte(s))
@@ -69,13 +49,14 @@ func hash(s string) string {
 // relayName is the name of the FS relay between place's two ends on host,
 // `hermod-<remote>-<slug>-<local>`. It depends on the ends and the remote
 // alone, so every session that needs the same two ends finds the same relay.
-// A name that would pass the longest label value has its slug cut short; the
+// A relay's name is also its workspace's label value, so a name that would
+// pass the longest label value has its slug cut short; the
 // relay's check of its remote end refuses a session found under a cut name
 // that joins another remote root.
 func relayName(host string, place pathmap.Place) string {
 	tag := "-" + hash(path.Clean(place.Local))[:localHashLen]
-	head := prefix + nameSafe(host) + "-" + strings.Trim(nameSafe(strings.ReplaceAll(path.Clean(place.Remote), "/", "-")), "-")
-	if room := maxLabel - len(tag); len(head) > room {
+	head := prefix + relay.NameWord(host) + "-" + strings.Trim(relay.NameWord(strings.ReplaceAll(path.Clean(place.Remote), "/", "-")), "-")
+	if room := relay.MaxLabel - len(tag); len(head) > room {
 		head = strings.TrimRight(head[:room], "-")
 	}
 	return head + tag
@@ -84,17 +65,17 @@ func relayName(host string, place pathmap.Place) string {
 // ioName is the name of the IO relay to key's stdio on host. A line stream's
 // single reader is enforced by its lock, so every process names it alike.
 func ioName(host string, key worker.Key) string {
-	return prefix + nameSafe(host) + "-io-" + key.String()
+	return prefix + relay.NameWord(host) + "-io-" + key.String()
 }
 
 // netName is the name of the Net relay from port on host.
 func netName(host string, port int) string {
-	return prefix + nameSafe(host) + "-net-" + strconv.Itoa(port)
+	return prefix + relay.NameWord(host) + "-net-" + strconv.Itoa(port)
 }
 
 // fsLabels are the labels of a relay that workspace makes on host.
 func fsLabels(host, workspace string) []relay.Label {
-	return []relay.Label{{Key: labelRemote, Value: remoteLabel(host)}, {Key: labelWorkspace, Value: workspace}}
+	return []relay.Label{remoteLabel(host), workspaceLabel(workspace)}
 }
 
 // ConversationKey is the key of the worker that runs the agent's conversation

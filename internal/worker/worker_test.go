@@ -427,7 +427,7 @@ func TestStartCommands(t *testing.T) {
 					Dir:     "/srv/api",
 					Command: []string{"claude", "--resume", "id"},
 					Vars:    env.New(env.NewPlain("GIT_AUTHOR_NAME", "Jane O'Neil")),
-					Tags:    []Tag{mustTag(t, "@hermod-workspace", "ws"), mustTag(t, "@hermod-origin", "my box;")},
+					Tags:    []Tag{mustTag(t, "hermod-workspace", "ws"), mustTag(t, "hermod-origin", "my box;")},
 					Form:    Terminal,
 				}
 			},
@@ -561,7 +561,7 @@ func TestList(t *testing.T) {
 				"untagged":     {state: Running},
 				"not.a.worker": {state: Running, tags: map[string]string{"@hermod-workspace": "ws"}},
 			},
-			func(t *testing.T) Tag { return mustTag(t, "@hermod-workspace", "ws") },
+			func(t *testing.T) Tag { return mustTag(t, "hermod-workspace", "ws") },
 			map[string]State{"hermod-a": Running, "hermod-b": Exited},
 			[][]string{listOf("@hermod-workspace")},
 			false,
@@ -569,7 +569,7 @@ func TestList(t *testing.T) {
 		{
 			"none",
 			map[string]session{},
-			func(t *testing.T) Tag { return mustTag(t, "@hermod-origin", "box") },
+			func(t *testing.T) Tag { return mustTag(t, "hermod-origin", "box") },
 			map[string]State{},
 			[][]string{listOf("@hermod-origin")},
 			false,
@@ -783,15 +783,14 @@ func TestNewTag(t *testing.T) {
 		name, value string
 		wantErr     bool
 	}{
-		{"@hermod-workspace", "hermod-box-api-1f2e", false},
-		{"@hermod-origin", "laptop.local", false},
-		{"hermod-origin", "x", true},
-		{"@", "x", true},
-		{"@hermod-origin", "", true},
-		{"@hermod-origin", "a b", false},
-		{"@hermod-origin", "a;", false},
-		{"@hermod-origin", "a\tb", true},
-		{"@hermod-origin", "a\nb", true},
+		{"hermod-workspace", "hermod-box-api-1f2e", false},
+		{"hermod-origin", "laptop.local", false},
+		{"", "x", true},
+		{"hermod-origin", "", true},
+		{"hermod-origin", "a b", false},
+		{"hermod-origin", "a;", false},
+		{"hermod-origin", "a\tb", true},
+		{"hermod-origin", "a\nb", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name+"="+tc.value, func(t *testing.T) {

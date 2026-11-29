@@ -18,8 +18,8 @@ import (
 	"github.com/zerlok/hermod/internal/shell"
 )
 
-// conversationsScript reports Claude's config directory and executable, its
-// transcripts and the conversations it runs. It is sent to sh as it is, its
+// conversationsScript reports Claude's config directory, its transcripts and
+// the conversations it runs. It is sent to sh as it is, its
 // inputs as arguments.
 //
 //go:embed conversations.sh

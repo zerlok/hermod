@@ -7,7 +7,11 @@
 package pathmap
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"path"
 	"sort"
 	"strings"
@@ -107,6 +111,30 @@ func Value(v any, mapString func(string) string) any {
 		return out
 	}
 	return v
+}
+
+// JSON is the JSON document doc with every string in it taken through
+// mapString, as Value maps it. Numbers stay as written, and a document that
+// is not exactly one JSON value is an error.
+func JSON(doc []byte, mapString func(string) string) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(doc))
+	// A float64 would round a large integer.
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("pathmap: more than one JSON value")
+	}
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	// A path may hold '&', '<' or '>', and the document is not HTML.
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(Value(v, mapString)); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(out.Bytes(), []byte("\n")), nil
 }
 
 // trimRoot drops trailing slashes, keeping the filesystem root "/" itself.

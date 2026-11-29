@@ -266,8 +266,8 @@ Two of these stores are files Hermod writes itself:
 | `cli`       | the process's interface | The only package that reads the arguments, the environment and the process's streams, and the one place every variable Hermod reads is named. Builds everything a command needs from the other adapters and hands it into the core: the agent implementation, the shells, the developer's git facts, the ACP connection and Air's own messages, and the contexts a command runs and tears down under ([Shutdown](#shutdown)): the only package that makes a root context. Decides nothing from a state. | the commands |
 | `session`   | [Session](#session) | The only package that decides from states: what to do for a pair of agent and worker states, and where a chat's message goes. Reaches relays and workers only through `workspace` (`relay.Filter` excepted), and an agent only through `agent.Agent` and `agent.ACP`. Declares the messages it routes by what they mean to it (start the connection, list the chats, open, suspend or close a chat, or pass through), a request as a call that returns its answer, and the channel they arrive on, and never a wire format, a request ID or a client's own method names. Keeps nothing past the process. | `Attach`, `Chat`, `ExitStatus`, `Channel`, `Caller`, `Inbound`, `Answer`, `Message`, `Kind`, `Result` |
 | `workspace` | [Workspace](#workspace) | The only package that imports both `relay` and `worker`, and the one that names and tags them. Its state is computed on every call. | `Workspace`, `State`, `Members` |
-| `relay`     | [Relay](#relay), [Leases](#leases) | The only package that takes a lock. FS runs the `mutagen` command; Net runs `ssh -R` and a listener in this process; IO copies between local streams and a remote stdio it is handed. | `Relay`, `State`, `Lease`, `Filter`, `Roots`; a constructor for each kind |
-| `worker`    | [Worker](#worker)                                    | Lifecycle only: key, tags, state, start, close and remove, through `shell`'s tmux on the remote; builds no tmux command. Does not know what its process is. Holds the [scripts](#remote-scripts) a worker starts with. | `Worker`, `State`, `Spec`, `Form`, `Stdio`, `List`                           |
+| `relay`     | [Relay](#relay), [Leases](#leases) | The only package that takes a lock. FS runs the `mutagen` command; Net runs `ssh -R` and a listener in this process; IO copies between local streams and a remote stdio it is handed. The one place Mutagen's rules for a name and a label value are kept. | `Relay`, `State`, `Lease`, `Filter`, `Roots`, `Label`, `NameWord`; a constructor for each kind |
+| `worker`    | [Worker](#worker)                                    | Lifecycle only: key, tags, state, start, close and remove, through `shell`'s tmux on the remote; builds no tmux command, and keeps each tag as a tmux user option. Does not know what its process is. Holds the [scripts](#remote-scripts) a worker starts with. | `Worker`, `State`, `Spec`, `Form`, `Stdio`, `List`                           |
 | `agent`     | [Agent](#agent), the contract                        | Interfaces of behaviour, performed through a `shell.Executor` an agent is handed; ACP is a separate, optional one. No dependency but the foundation. | `Agent`, `ACP`, `State`, `Conversation`, `Launch`, `Handshake`, `Hook`, `ErrUnknown` |
 | `claude`    | [Agent](#agent), for Claude Code | The only package that knows Claude Code's arguments, files, settings format and ACP adapter program. Two parts: Claude as an agent, and the [attach](#session) a `claude` command line asks for, as `session` options. Runs its commands through the `shell.Executor` it is built with, and knows nothing of which workstation that reaches, of Air, ports or tokens. | `Agent` (implements `agent.Agent` and `agent.ACP`; `AttachOptions`) |
 | `acp`       | the ACP wire format | A JSON-RPC 2.0 connection, one message per line, that knows no method and numbers its own requests. A registry of typed handlers, one Go type for each of ACP's messages, decodes and validates a message fully or rejects it. Standard library only. Routes nothing itself. | `Conn` (implements `session.Channel`), `Registry`, `Standard` |
@@ -641,7 +641,7 @@ local executor answers for the local workstation, and with a remote one for the 
 
 A `Launch` is what a start is given: the caller's arguments, the path map, the caller's variables, from which the
 agent takes only those it declares, a function that rewrites one `Hook`, a URL with its headers, or leaves it
-out, and a function that places a file in the worker's directory and returns its path there. The agent applies the
+out, and a function that places a file, private to the start, where the start runs and returns its path there. The agent applies the
 first function to every hook of its settings, and knows nothing of where the hooks go; it names each file it
 places by the path the second returns, so its command is built with every path resolved
 ([A worker's directory](#a-workers-directory)).
@@ -655,9 +655,10 @@ places by the path the second returns, so its command is built with every path r
 
 `cli` hands `agent.ACP` to the chat path only when the agent implements it.
 
-`claude`'s adapter is `claude-agent-acp`, run as plain argv with `CLAUDE_CODE_EXECUTABLE` set to a path the
-executor `claude` is built with resolves before the command is built: the remote environment's own
-`CLAUDE_CODE_EXECUTABLE` when it sets one, else `command -v claude`. No shell runs in front of it.
+`claude`'s adapter is `claude-agent-acp`, started by a short embedded script that takes no input: it sets
+`CLAUDE_CODE_EXECUTABLE` to the environment's own when it sets one, else `command -v claude`, and `exec`s the
+adapter, so no shell stays in front of it. The Claude is found where the adapter starts, so `claude` never
+assumes that the executor it is built with and the one a start is handed reach the same workstation.
 
 ### `session.Channel` and `session.Message` — a chat client's connection
 
@@ -1269,7 +1270,7 @@ Everything a session uses is found from its workspace or from the `hermod` prefi
 | Workspace | the name of its project FS relay | — | the two rows below |
 | Worker (remote) | tmux session `hermod-<key>`, or `hermod-acp-<workspace>` for an adapter; a plain `attach` keeps its name | options `@hermod-workspace`, `@hermod-origin` | `tmux ls -F '#{session_name} #{@hermod-workspace} #{@hermod-origin}'` |
 | Worker's directory (remote) | `~/.hermod/s/<tmux session>/` | — | — |
-| FS relay (local) | `hermod-<remote>-<slug>-<local>`: `<remote>` the alias reduced to the letters, digits and dashes Mutagen accepts, `<slug>` from its remote end, `<local>` a hash of its local end | labels `hermod-remote=<remote>`, `hermod-workspace=<workspace>` | `mutagen sync list --label-selector hermod-workspace=<workspace> --template '{{json .}}'` |
+| FS relay (local) | `hermod-<remote>-<slug>-<local>`: `<remote>` the alias reduced to the letters, digits and dashes Mutagen accepts (`relay.NameWord`), `<slug>` from its remote end, `<local>` a hash of its local end | labels `hermod-remote=<remote>`, `hermod-workspace=<workspace>` | `mutagen sync list --label-selector hermod-workspace=<workspace> --template '{{json .}}'` |
 | Log (local) | `~/.cache/hermod/air/<key>.log` | — | — |
 
 - **`@hermod-workspace`** is the workspace a worker belongs to. A workspace reads its workers by it, so no file on

@@ -205,3 +205,34 @@ func TestValue(t *testing.T) {
 		})
 	}
 }
+
+func TestJSON(t *testing.T) {
+	m, err := New(Place{Local: "/home/me/dev/api", Remote: "/home/u/dev/api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name    string
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{"an object's strings", `{"cwd":"/home/u/dev/api","n":1}`, `{"cwd":"/home/me/dev/api","n":1}`, false},
+		{"a large number stays as written", `[12345678901234567890,"/home/u/dev/api/a"]`, `[12345678901234567890,"/home/me/dev/api/a"]`, false},
+		{"a path with HTML's characters", `"/home/u/dev/api/a&b<c>"`, `"/home/me/dev/api/a&b<c>"`, false},
+		{"not JSON", `cwd=/home/u/dev/api`, "", true},
+		{"two values", `{} {}`, "", true},
+		{"nothing", ``, "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := JSON([]byte(tc.in), m.ToLocal)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("JSON() error = %v, want an error: %v", err, tc.wantErr)
+			}
+			if string(got) != tc.want {
+				t.Errorf("JSON() = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}

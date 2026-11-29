@@ -2,6 +2,7 @@ package claude
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"path"
@@ -9,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/zerlok/hermod/internal/agent"
-	"github.com/zerlok/hermod/internal/env"
 	"github.com/zerlok/hermod/internal/pathmap"
 	"github.com/zerlok/hermod/internal/secret"
 	"github.com/zerlok/hermod/internal/serder"
@@ -129,28 +129,25 @@ func (a Agent) read(l agent.Launch) (rewriter, error) {
 	return r, r.rewrite(l.Args[1:])
 }
 
-// adapterProgram is Claude's ACP adapter. It is installed without the Claude
-// it would otherwise bundle, so it is told which one to run.
-const adapterProgram = "claude-agent-acp"
+// adapterScript starts Claude's ACP adapter with the Claude found where it
+// starts. It is sent to sh as it is, and takes no input.
+//
+//go:embed adapter.sh
+var adapterScript string
 
-// Adapter runs claude-agent-acp through ex in the Launch's directory, mapped,
-// with the Claude that the executor this Agent is built with finds: the
-// caller's own CLAUDE_CODE_EXECUTABLE names a path of the caller's and is never
-// carried. The adapter reads the transcripts where Claude keeps them there,
-// and a chat's settings come over ACP, so it is given no file.
+// Adapter runs Claude's ACP adapter through ex in the Launch's directory,
+// mapped. The adapter finds its Claude where it starts: the caller's own
+// CLAUDE_CODE_EXECUTABLE names a path of the caller's and is never carried.
+// The adapter reads the transcripts where Claude keeps them there, and a
+// chat's settings come over ACP, so it is given no file.
 func (a Agent) Adapter(ctx context.Context, ex shell.Executor, l agent.Launch) error {
 	if !path.IsAbs(l.Dir) {
 		return fmt.Errorf("claude: directory %q is not absolute", l.Dir)
 	}
-	executable, err := a.report(ctx, "executable")
-	if err != nil {
-		return err
-	}
 	return run(ctx, ex,
-		shell.WithArgs(adapterProgram),
+		shell.WithArgs("sh", "-c", adapterScript, "adapter"),
 		shell.WithDir(l.Paths.ToRemote(path.Clean(l.Dir))),
 		shell.WithEnv(l.Environ.Select(declared)),
-		shell.WithEnvPairs(env.NewPlain(envExecutable, executable)),
 	)
 }
 

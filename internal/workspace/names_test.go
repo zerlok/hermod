@@ -61,7 +61,7 @@ func TestNames(t *testing.T) {
 		},
 		{
 			name: "the remote as a label value",
-			got:  func() (string, error) { return remoteLabel("-box.a-"), nil },
+			got:  func() (string, error) { return remoteLabel("-box.a-").Value, nil },
 			want: "box-a",
 		},
 		{
@@ -100,12 +100,12 @@ func TestNames(t *testing.T) {
 		{
 			name: "a worker's tags with an origin",
 			got:  func() (string, error) { return tags("hermod-prod-home-u-dev-api-48c04bfe", "My Laptop!") },
-			want: "@hermod-workspace=hermod-prod-home-u-dev-api-48c04bfe @hermod-origin=My-Laptop",
+			want: "hermod-workspace=hermod-prod-home-u-dev-api-48c04bfe hermod-origin=My-Laptop",
 		},
 		{
 			name: "a worker's tags with an origin that reduces to nothing",
 			got:  func() (string, error) { return tags("hermod-prod-home-u-dev-api-48c04bfe", " !") },
-			want: "@hermod-workspace=hermod-prod-home-u-dev-api-48c04bfe",
+			want: "hermod-workspace=hermod-prod-home-u-dev-api-48c04bfe",
 		},
 		{
 			name: "an origin keeps dots",

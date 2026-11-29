@@ -160,10 +160,10 @@ otherwise change Claude's session name.
 - **THEN** the argv carries no `--name` that the caller did not pass
 
 ### Requirement: Claude and its adapter start without a shell
-Hermod SHALL start Claude and `claude-agent-acp` on the remote as their own argv and variables, with no shell
-script in front, every path in the argv resolved before the start. The adapter SHALL be given
-`CLAUDE_CODE_EXECUTABLE`: the value the remote's environment sets, else the path of the `claude` the remote's shell
-finds.
+Hermod SHALL start Claude on the remote as its own argv and variables, with no shell script in front, every path
+in the argv resolved before the start. `claude-agent-acp` SHALL be given `CLAUDE_CODE_EXECUTABLE`, found where it
+starts: the value the remote's environment sets, else the path of the `claude` the remote's shell finds; a script
+that takes no input finds it and replaces itself with the adapter, so no shell stays in front of it.
 
 #### Scenario: Adapter finds the remote's Claude
 - **WHEN** the adapter starts on a remote whose environment sets no `CLAUDE_CODE_EXECUTABLE`

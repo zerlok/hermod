@@ -588,3 +588,28 @@ func TestListReads(t *testing.T) {
 		})
 	}
 }
+
+// TestNames checks the words of a relay's name and the label values Mutagen
+// accepts.
+func TestNames(t *testing.T) {
+	long := strings.Repeat("a", MaxLabel) + "-b"
+	cases := []struct {
+		name string
+		got  func() string
+		want string
+	}{
+		{"a name word keeps letters, digits and dashes", func() string { return NameWord("box-1.a_b c") }, "box-1-a-b-c"},
+		{"a name word of another script", func() string { return NameWord("проект") }, "------"},
+		{"a label value trimmed of dashes", func() string { return NewLabel("k", "-box.a-").Value }, "box-a"},
+		{"a label value cut to the longest", func() string { return NewLabel("k", long).Value }, strings.Repeat("a", MaxLabel)},
+		{"a label value that reduces to nothing", func() string { return NewLabel("k", ".-.").Value }, ""},
+		{"a label's key kept", func() string { return NewLabel("hermod-remote", "box").String() }, "hermod-remote=box"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.got(); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

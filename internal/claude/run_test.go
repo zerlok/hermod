@@ -273,54 +273,33 @@ func TestStart(t *testing.T) {
 }
 
 func TestAdapter(t *testing.T) {
-	resolve := []string{"sh", "-c", conversationsScript, "conversations", "executable"}
+	start := []string{"sh", "-c", adapterScript, "adapter"}
 	cases := []struct {
-		name         string
-		dir          string
-		environ      []string
-		answer       string // what resolving Claude's executable prints
-		resolveFails error
-		startFails   error
-		wantResolve  [][]string
-		want         [][]string
-		wantDir      string
-		wantEnv      []string
-		wantErr      error
+		name       string
+		dir        string
+		environ    []string
+		startFails error
+		want       [][]string
+		wantDir    string
+		wantEnv    []string
+		wantErr    error
 	}{
 		{
-			name:        "in the workspace's root, mapped, with the Claude found there",
-			dir:         localDir,
-			environ:     []string{"CLAUDE_CODE_EXECUTABLE=/home/me/bin/claude", "ANTHROPIC_API_KEY=" + credential},
-			answer:      "Welcome!\nconversations:\n/usr/local/bin/claude\n",
-			wantResolve: [][]string{resolve},
-			want:        [][]string{{"claude-agent-acp"}},
-			wantDir:     remoteDir,
-			wantEnv:     []string{"ANTHROPIC_API_KEY=" + credential, "CLAUDE_CODE_EXECUTABLE=/usr/local/bin/claude"},
+			name:    "in the workspace's root, mapped, with Claude's variables",
+			dir:     localDir,
+			environ: []string{"CLAUDE_CODE_EXECUTABLE=/home/me/bin/claude", "ANTHROPIC_API_KEY=" + credential},
+			want:    [][]string{start},
+			wantDir: remoteDir,
+			wantEnv: []string{"ANTHROPIC_API_KEY=" + credential},
 		},
 		{
-			name:        "the start fails",
-			dir:         localDir,
-			answer:      "conversations:\n/usr/local/bin/claude\n",
-			startFails:  errFailed,
-			wantResolve: [][]string{resolve},
-			want:        [][]string{{"claude-agent-acp"}},
-			wantDir:     remoteDir,
-			wantEnv:     []string{"CLAUDE_CODE_EXECUTABLE=/usr/local/bin/claude"},
-			wantErr:     errFailed,
-		},
-		{
-			name:        "no Claude found",
-			dir:         localDir,
-			answer:      "conversations:\n\n",
-			wantResolve: [][]string{resolve},
-			wantErr:     errAny,
-		},
-		{
-			name:         "resolving fails",
-			dir:          localDir,
-			resolveFails: errFailed,
-			wantResolve:  [][]string{resolve},
-			wantErr:      errFailed,
+			name:       "the start fails",
+			dir:        localDir,
+			startFails: errFailed,
+			want:       [][]string{start},
+			wantDir:    remoteDir,
+			wantEnv:    []string{},
+			wantErr:    errFailed,
 		},
 		{
 			name:    "a relative directory",
@@ -330,15 +309,11 @@ func TestAdapter(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			resolver := answering(tc.answer, tc.resolveFails)
 			ex := answering("", tc.startFails)
 			launch := agent.Launch{Dir: tc.dir, Paths: paths(t), Environ: env.Parse(tc.environ)}
-			err := New(Config{Exec: resolver}).Adapter(context.Background(), ex, launch)
+			err := New(Config{}).Adapter(context.Background(), ex, launch)
 			if !matches(err, tc.wantErr) {
 				t.Fatalf("Adapter() error = %v, want %v", err, tc.wantErr)
-			}
-			if !reflect.DeepEqual(resolver.Snapshot().Args(), tc.wantResolve) {
-				t.Errorf("resolved with %q, want %q", resolver.Snapshot().Args(), tc.wantResolve)
 			}
 			if !reflect.DeepEqual(ex.Snapshot().Args(), tc.want) {
 				t.Fatalf("executed %q, want %q", ex.Snapshot().Args(), tc.want)
@@ -356,30 +331,39 @@ func TestAdapter(t *testing.T) {
 	}
 }
 
-// TestExecutableOperation runs the script's executable operation in a local
-// sh, with Claude's variable set and unset, as a program started there finds
-// Claude.
-func TestExecutableOperation(t *testing.T) {
+// TestAdapterScript runs the adapter's script in a local sh over a stand-in
+// for the adapter that prints the Claude it is told to run, with Claude's
+// variable set and unset, as the adapter's workstation finds Claude.
+func TestAdapterScript(t *testing.T) {
 	bin := t.TempDir()
 	if err := os.WriteFile(bin+"/claude", nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin+"/claude-agent-acp", []byte("#!/bin/sh\nprintf '%s\\n' \"$CLAUDE_CODE_EXECUTABLE\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	noClaude := t.TempDir()
+	if err := os.Link(bin+"/claude-agent-acp", noClaude+"/claude-agent-acp"); err != nil {
 		t.Fatal(err)
 	}
 	cases := []struct {
 		name    string
 		environ []string
 		want    string
+		wantErr bool
 	}{
-		{"the environment's own", []string{"HOME=/home/u", "PATH=" + bin, envExecutable + "=/opt/claude"}, "conversations:\n/opt/claude\n"},
-		{"found on PATH", []string{"HOME=/home/u", "PATH=" + bin}, "conversations:\n" + bin + "/claude\n"},
-		{"none", []string{"HOME=/home/u", "PATH=" + t.TempDir()}, "conversations:\n\n"},
+		{"the environment's own", []string{"PATH=" + bin, envExecutable + "=/opt/claude"}, "/opt/claude\n", false},
+		{"found on PATH", []string{"PATH=" + bin}, bin + "/claude\n", false},
+		{"none", []string{"PATH=" + noClaude}, "", true},
+		{"a relative one", []string{"PATH=" + bin, envExecutable + "=claude"}, "", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command("/bin/sh", "-c", conversationsScript, "conversations", "executable")
+			cmd := exec.Command("/bin/sh", "-c", adapterScript, "adapter")
 			cmd.Env = tc.environ
 			out, err := cmd.Output()
-			if err != nil {
-				t.Fatalf("run: %v", err)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("run: %v, want an error: %v", err, tc.wantErr)
 			}
 			if string(out) != tc.want {
 				t.Errorf("printed %q, want %q", out, tc.want)
@@ -389,49 +373,43 @@ func TestExecutableOperation(t *testing.T) {
 }
 
 // TestDeclaredVars checks that both of Claude's starts take the same
-// variables from the caller's, and only those, the adapter adding the Claude
-// it runs.
+// variables from the caller's, and only those.
 func TestDeclaredVars(t *testing.T) {
-	const executable = envExecutable + "=/usr/local/bin/claude"
 	cases := []struct {
-		name        string
-		environ     []string
-		want        []string
-		wantAdapter []string
+		name    string
+		environ []string
+		want    []string
 	}{
 		{
 			"Claude's variables kept, local paths left out",
 			[]string{"CLAUDE_CODE_ENTRYPOINT=sdk-ts", "CLAUDE_CODE_EXECUTABLE=/home/me/.local/share/hermod/bin/claude", "CLAUDE_CONFIG_DIR=/home/me/.claude", "PATH=/usr/bin"},
 			[]string{"CLAUDE_CODE_ENTRYPOINT=sdk-ts"},
-			[]string{"CLAUDE_CODE_ENTRYPOINT=sdk-ts", executable},
 		},
 		{
 			"Anthropic and thinking tokens kept in order",
 			[]string{"MAX_THINKING_TOKENS=1024", "HOME=/home/me", "ANTHROPIC_API_KEY=" + credential, "CLAUDE_AGENT_SDK_VERSION=0.1"},
 			[]string{"MAX_THINKING_TOKENS=1024", "ANTHROPIC_API_KEY=" + credential, "CLAUDE_AGENT_SDK_VERSION=0.1"},
-			[]string{"MAX_THINKING_TOKENS=1024", "ANTHROPIC_API_KEY=" + credential, "CLAUDE_AGENT_SDK_VERSION=0.1", executable},
 		},
 		{
 			"what a parent Claude sets for its children left out",
 			[]string{"CLAUDE_CODE_EXECPATH=/opt/claude", "CLAUDE_PID=7", "CLAUDE_CODE_SESSION_ID=s", "CLAUDE_CODE_BRIDGE_SESSION_ID=b", "CLAUDE_CODE_CHILD_SESSION=1", "CLAUDE_CODE_SESSION_ATTENDED=1", "CLAUDE_CODE_MESSAGING_SOCKET=/tmp/s", "CLAUDE_CODE_MESSAGING_TOKEN=t", "CLAUDE_CODE_SSE_PORT=1", "CLAUDE_PROJECT_DIR=/p", "CLAUDE_ENV_FILE=/e", "CLAUDE_CODE_ENTRYPOINT=cli"},
 			[]string{"CLAUDE_CODE_ENTRYPOINT=cli"},
-			[]string{"CLAUDE_CODE_ENTRYPOINT=cli", executable},
 		},
-		{"an undeclared credential and look-alikes left out", []string{"GITHUB_TOKEN=" + credential, "CLAUDE=1", "MY_CLAUDE_X=1", "MAX_THINKING_TOKENS_X=1"}, []string{}, []string{executable}},
-		{"empty", nil, []string{}, []string{executable}},
+		{"an undeclared credential and look-alikes left out", []string{"GITHUB_TOKEN=" + credential, "CLAUDE=1", "MY_CLAUDE_X=1", "MAX_THINKING_TOKENS_X=1"}, []string{}},
+		{"empty", nil, []string{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			launch := agent.Launch{Args: []string{"claude", "--session-id", uuid}, Dir: localDir, Paths: paths(t), Environ: env.Parse(tc.environ)}
 			ex := answering("", nil)
-			a := New(Config{Exec: answering("conversations:\n/usr/local/bin/claude\n", nil)})
+			a := New(Config{})
 			if err := a.Start(context.Background(), ex, launch); err != nil {
 				t.Fatalf("Start() error: %v", err)
 			}
 			if err := a.Adapter(context.Background(), ex, launch); err != nil {
 				t.Fatalf("Adapter() error: %v", err)
 			}
-			for i, want := range [][]string{tc.want, tc.wantAdapter} {
+			for i, want := range [][]string{tc.want, tc.want} {
 				if got := ex.Snapshot().Commands()[i].Env.Entries(env.Value.Reveal); !reflect.DeepEqual(got, want) {
 					t.Errorf("start %d: variables %q, want %q", i, got, want)
 				}

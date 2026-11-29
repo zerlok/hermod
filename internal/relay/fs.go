@@ -19,7 +19,35 @@ type Label struct {
 	Value string
 }
 
+// NewLabel is the label key with value made one Mutagen accepts: name-safe,
+// neither starting nor ending with a dash, and at most MaxLabel long.
+func NewLabel(key, value string) Label {
+	v := strings.Trim(NameWord(value), "-")
+	if len(v) > MaxLabel {
+		v = strings.TrimRight(v[:MaxLabel], "-")
+	}
+	return Label{Key: key, Value: v}
+}
+
 func (l Label) String() string { return l.Key + "=" + l.Value }
+
+// MaxLabel is the longest label value Mutagen accepts. A name that is also a
+// label value is kept within it.
+const MaxLabel = 63
+
+// NameWord is s as a part of a relay's name: every character Mutagen refuses
+// in a name is a dash. A relay's name is also its lock's, so every kind of
+// relay is named by the same rule.
+func NameWord(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
+			return r
+		default:
+			return '-'
+		}
+	}, s)
+}
 
 // Roots are an FS relay's two ends: a root on this workstation and a root on a
 // remote, the remote named by its ssh alias.

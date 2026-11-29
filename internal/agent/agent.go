@@ -61,9 +61,9 @@ type Launch struct {
 	// Hook rewrites one hook of the agent's settings, or leaves it out when
 	// ok is false. Nil keeps every hook as it is.
 	Hook func(h Hook) (rewritten Hook, ok bool)
-	// Place puts a file into the directory of the worker the start runs in
-	// and returns its path there, so a command names its files with every
-	// path resolved and carries no secret on its command line.
+	// Place puts a file, private to the start, where the start runs, and
+	// returns its path there, so a command names its files with every path
+	// resolved and carries no secret on its command line.
 	Place func(name string, content secret.Token) (path string)
 }
 
