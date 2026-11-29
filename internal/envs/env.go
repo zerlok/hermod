@@ -60,10 +60,6 @@ func (v Value) Format(f fmt.State, verb rune) {
 // MarshalText keeps a secret masked in a display encoding.
 func (v Value) MarshalText() ([]byte, error) { return []byte(v.String()), nil }
 
-// WorkerDir is the variable the worker sets to its own directory, an absolute
-// path on the remote, for the process it starts.
-const WorkerDir = "HERMOD_WORKER_DIR"
-
 // Var is one variable.
 type Var struct {
 	Key   string

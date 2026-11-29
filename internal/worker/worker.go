@@ -226,13 +226,17 @@ func checkFileName(name string) error {
 	return nil
 }
 
+// envWorkerDir is the variable the worker sets to its own directory, an
+// absolute path on the remote, for the process it starts.
+const envWorkerDir = "HERMOD_WORKER_DIR"
+
 // Spec says what to start.
 type Spec struct {
 	Key     Key
 	Dir     string    // where the process starts on the remote, absolute or under the remote user's home
 	Command []string  // the process and its arguments; none runs the user's login shell
 	Files   []File    // written into the worker's directory
-	Vars    envs.Vars // given to the process from a file in the worker's directory, never on a command line; env.WorkerDir is the worker's own
+	Vars    envs.Vars // given to the process from a file in the worker's directory, never on a command line; envWorkerDir is the worker's own
 	Tags    []Tag
 	Form    Form
 }
@@ -260,7 +264,7 @@ func (s Spec) check() error {
 		}
 		// The process is given its directory under this name after the
 		// variables, so a value of the caller's would never reach it.
-		if v.Key == envs.WorkerDir {
+		if v.Key == envWorkerDir {
 			return fmt.Errorf("worker: variable %s is the worker's own", v)
 		}
 	}
@@ -377,7 +381,7 @@ func Start(ctx context.Context, remote Remote, spec Spec) (Worker, error) {
 	}
 	pane := append([]string{
 		"sh", "-c", string(paneScript), "pane",
-		w.key.underHome(), staging, spec.Dir, envs.WorkerDir, pidFile, envFile,
+		w.key.underHome(), staging, spec.Dir, envWorkerDir, pidFile, envFile,
 		spec.Form.String(), fifo, outLog, errLog, shell.JoinArgs(session.KeepFailedPane()),
 	}, spec.Command...)
 	newSession, err := handed(ctx, func(in shell.Executor) shell.Executor {
@@ -640,7 +644,7 @@ func (w Worker) Close(ctx context.Context) error {
 	session := w.key.session()
 	err := w.exec(ctx, "close", act("close",
 		shell.JoinArgs(session.PaneDead()), shell.JoinArgs(session.Kill()),
-		w.key.underHome(), pidFile, envs.WorkerDir))
+		w.key.underHome(), pidFile, envWorkerDir))
 	switch code, _ := shell.ExitCode(err); {
 	case err == nil:
 		return nil

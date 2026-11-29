@@ -820,7 +820,7 @@ func TestSpecRefused(t *testing.T) {
 		}},
 		{"a zero tag", func(t *testing.T) Spec { return Spec{Key: mustKey(t, "k"), Tags: []Tag{{}}} }},
 		{"the variable the worker sets itself", func(t *testing.T) Spec {
-			return Spec{Key: mustKey(t, "k"), Vars: envs.New(envs.VarPlain(envs.WorkerDir, "/elsewhere"))}
+			return Spec{Key: mustKey(t, "k"), Vars: envs.New(envs.VarPlain(envWorkerDir, "/elsewhere"))}
 		}},
 	}
 	for _, tc := range cases {
