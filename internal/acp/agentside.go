@@ -71,6 +71,11 @@ type RequestPermissionResult struct {
 }
 
 // RequestPermissionOutcome is the answer: cancelled, or one option selected.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type RequestPermissionOutcome struct {
 	Cancelled *Cancelled
 	Selected  *SelectedPermissionOutcome
@@ -178,6 +183,11 @@ type SessionNotification struct {
 func (p SessionNotification) Chat() proxy.ChatID { return p.SessionID.chat() }
 
 // SessionUpdate is what changed in a chat.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type SessionUpdate struct {
 	UserMessageChunk        *ContentChunk
 	AgentMessageChunk       *ContentChunk
@@ -275,6 +285,11 @@ type PlanUpdate struct {
 }
 
 // PlanUpdateContent is a plan as entries or as markdown.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type PlanUpdateContent struct {
 	Items    *PlanItems
 	Markdown *PlanMarkdown
@@ -417,6 +432,11 @@ type SubagentSessionCapabilities struct {
 }
 
 // StateUpdate is a child session's state.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type StateUpdate struct {
 	Running        *Capability
 	Idle           *IdleStateUpdate

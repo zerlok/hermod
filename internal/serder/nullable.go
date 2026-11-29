@@ -7,6 +7,11 @@ import (
 
 // Nullable is a JSON member read three ways: left out keeps what the other
 // side holds, null clears it, and a value replaces it.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type Nullable[T any] struct {
 	value T
 	state nullState

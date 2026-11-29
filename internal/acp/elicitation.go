@@ -75,6 +75,11 @@ func (s ElicitationSchema) Validate() error {
 }
 
 // ElicitationPropertySchema is one property of a form.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type ElicitationPropertySchema struct {
 	String  *StringPropertySchema
 	Number  *NumberPropertySchema
@@ -172,6 +177,11 @@ type MultiSelectPropertySchema struct {
 
 // MultiSelectItems are the values of a choice of several: plain, or titled,
 // which ACP writes with no type, as MCP does.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type MultiSelectItems struct {
 	Plain  *StringMultiSelectItems
 	Titled *TitledMultiSelectItems
@@ -229,6 +239,11 @@ func (r CreateElicitationResult) Validate() error {
 
 // ElicitationValue is one value of a form's content: a string, a number, a
 // boolean, or a list of strings.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type ElicitationValue struct{ value any }
 
 func (v *ElicitationValue) UnmarshalJSON(b []byte) error {

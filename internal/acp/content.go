@@ -7,6 +7,11 @@ import (
 )
 
 // ContentBlock is one block of a prompt or of an agent's output.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type ContentBlock struct {
 	Text         *TextContent
 	Image        *ImageContent
@@ -89,6 +94,11 @@ type EmbeddedResource struct {
 }
 
 // EmbeddedResourceContents are a resource's contents, as text or as a blob.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type EmbeddedResourceContents struct {
 	Text *TextResourceContents
 	Blob *BlobResourceContents
@@ -185,6 +195,11 @@ func (s *ToolCallStatus) UnmarshalJSON(b []byte) error {
 
 // ToolCallContent is what a tool call produced: content, a diff of a file, a
 // terminal, or another session.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type ToolCallContent struct {
 	Content  *ToolCallContentBlock
 	Diff     *Diff

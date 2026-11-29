@@ -129,6 +129,11 @@ type Implementation struct {
 
 // AuthMethod is a way an agent authenticates: in a terminal, or by the agent
 // itself, which ACP writes with no type.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type AuthMethod struct {
 	Terminal *AuthMethodTerminal
 	Agent    *AuthMethodAgent
@@ -168,6 +173,11 @@ type AuthMethodAgent struct {
 
 // MCPServer is an MCP server the agent connects to: over HTTP or SSE, or a
 // program it starts, which ACP writes with no type.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type MCPServer struct {
 	HTTP  *MCPServerHTTP
 	SSE   *MCPServerHTTP
@@ -266,6 +276,11 @@ func (o SessionConfigOption) Validate() error {
 
 // ConfigOptionType is the type of a config option, which says what its values
 // are.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type ConfigOptionType string
 
 const (
@@ -293,6 +308,11 @@ func (t ConfigOptionType) check(member string, v ConfigValue) error {
 
 // ConfigValue is a config option's value: the ID of one of a select's
 // choices, or a boolean. An ID is no path, and is never mapped.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type ConfigValue struct{ value any }
 
 // IsZero reports whether the value was left out.
@@ -315,6 +335,11 @@ func (v *ConfigValue) UnmarshalJSON(b []byte) error {
 func (v ConfigValue) MarshalJSON() ([]byte, error) { return serder.MarshalJSON(v.value) }
 
 // SessionConfigSelectOptions are a select's choices, in groups or not.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type SessionConfigSelectOptions struct {
 	Ungrouped []SessionConfigSelectOption
 	Grouped   []SessionConfigSelectGroup

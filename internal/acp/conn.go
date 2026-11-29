@@ -105,7 +105,7 @@ func (c *Conn) Err() error { return c.err }
 // connection ends returns errEnded. An error Call itself returns is a request
 // that was not written, and returned is not called.
 func (c *Conn) Call(ctx context.Context, msg proxy.Message, returned func(proxy.Message, error)) error {
-	name, m, params, err := c.outgoing(msg, true)
+	name, m, params, err := c.buildOutgoing(msg, true)
 	if err != nil {
 		return err
 	}
@@ -186,18 +186,18 @@ func (cl *call) result(result []byte, err error) (proxy.Message, error) {
 
 // Notify writes msg as a notification.
 func (c *Conn) Notify(msg proxy.Message) error {
-	name, _, params, err := c.outgoing(msg, false)
+	name, _, params, err := c.buildOutgoing(msg, false)
 	if err != nil {
 		return err
 	}
 	return c.write(frame{Method: name}, params)
 }
 
-// outgoing is what msg carries to the wire as its params, and the method its
+// buildOutgoing is what msg carries to the wire as its params, and the method its
 // Go type is the params of, which c's registry registers as a request or as a
 // notification as asked. A message of any type goes on the wire when it is
 // such params, and passes the check a message read does.
-func (c *Conn) outgoing(msg proxy.Message, request bool) (string, method, any, error) {
+func (c *Conn) buildOutgoing(msg proxy.Message, request bool) (string, method, any, error) {
 	params := carried(msg)
 	name, ok := c.reg.byParams[reflect.TypeOf(params)]
 	m := c.reg.methods[name]
@@ -298,18 +298,18 @@ func (c *Conn) serve(line []byte) bool {
 	}
 	switch {
 	case f.Method == "":
-		c.answered(f)
+		c.buildAnswer(f)
 	case f.Method == cancelMethod && f.ID == nil:
-		c.cancelled(f.Params)
+		c.cancel(f.Params)
 	default:
-		return c.arrived(f)
+		return c.dispatch(f)
 	}
 	return true
 }
 
-// answered returns an answer to the call that waits for it, on the reading
+// buildAnswer returns an answer to the call that waits for it, on the reading
 // goroutine, so it keeps its place among the messages read around it.
-func (c *Conn) answered(f frame) {
+func (c *Conn) buildAnswer(f frame) {
 	var cl *call
 	if f.ID != nil {
 		cl = c.take(*f.ID)
@@ -327,9 +327,9 @@ func (c *Conn) answered(f frame) {
 	cl.returned(cl.result(f.Result, err))
 }
 
-// cancelled ends the context of the peer's request that params name. The
+// cancel ends the context of the peer's request that params name. The
 // request is still answered.
-func (c *Conn) cancelled(params json.RawMessage) {
+func (c *Conn) cancel(params json.RawMessage) {
 	var p cancelParams
 	if err := decode(params, &p); err != nil {
 		c.log.Printf("acp: dropped a cancel from the %s of no request: %v: %s", c.peer, err, params)
@@ -339,14 +339,14 @@ func (c *Conn) cancelled(params json.RawMessage) {
 	r, ok := c.served[*p.RequestID]
 	c.mu.Unlock()
 	if ok {
-		r.cancel()
+		r.cancelCtx()
 	}
 }
 
-// arrived reads a request or a notification by its method and delivers it.
+// dispatch reads a request or a notification by its method and delivers it.
 // A request whose method has no handler is answered -32601, and one whose
 // params do not read -32602; a notification either way is dropped.
-func (c *Conn) arrived(f frame) bool {
+func (c *Conn) dispatch(f frame) bool {
 	isRequest := f.ID != nil
 	m, ok := c.reg.methods[f.Method]
 	if !ok || m.from != c.peer || m.request != isRequest {
@@ -359,7 +359,7 @@ func (c *Conn) arrived(f frame) bool {
 	in := proxy.Inbound{Message: msg}
 	if isRequest {
 		ctx, cancel := context.WithCancel(c.ctx)
-		r := &request{c: c, id: *f.ID, name: f.Method, m: m, cancel: cancel}
+		r := &request{c: c, id: *f.ID, name: f.Method, m: m, cancelCtx: cancel}
 		c.mu.Lock()
 		c.served[r.id] = r
 		c.mu.Unlock()
@@ -395,12 +395,12 @@ func (c *Conn) reject(f frame, code int, err error) bool {
 // request is a request that arrived, the proxy.Answer that answers it under
 // its ID.
 type request struct {
-	c        *Conn
-	id       ID
-	name     string
-	m        method
-	cancel   context.CancelFunc
-	answered bool // under c.mu
+	c         *Conn
+	id        ID
+	name      string
+	m         method
+	cancelCtx context.CancelFunc
+	answered  bool // under c.mu
 }
 
 // Return answers with msg, which a message of any type may be when it is the
@@ -449,7 +449,7 @@ func (r *request) finish(f frame, v any) error {
 		delete(r.c.served, r.id)
 	}
 	r.c.mu.Unlock()
-	r.cancel()
+	r.cancelCtx()
 	switch {
 	case done:
 		return fmt.Errorf("acp: request %s is answered already", r.id)

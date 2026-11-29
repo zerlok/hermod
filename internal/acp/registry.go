@@ -189,6 +189,11 @@ const (
 // ID is a JSON-RPC request's ID: an integer or a string, as its sender wrote
 // it. It is comparable, so that it keys the requests each side waits on, and
 // the integer 7 and the string "7" are two IDs.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type ID struct {
 	n    int64
 	s    string

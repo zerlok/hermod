@@ -54,6 +54,11 @@ func (m *Meta) UnmarshalJSON(b []byte) error {
 // Value is a JSON value whose shape ACP leaves open, such as a tool's raw
 // input or an error's data. It is carried whole, every string in it mapped as
 // in a Meta: a tool names its files in its input, as Air's plan file is.
+//
+// NOTE: encoding/json calls UnmarshalJSON on a pointer, and MarshalJSON, IsZero
+// and String only on what may not be addressable, so both receivers are needed.
+//
+//goland:noinspection GoMixedReceiverTypes
 type Value struct {
 	value any
 	set   bool
