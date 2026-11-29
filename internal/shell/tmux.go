@@ -67,7 +67,7 @@ func NewTmux(inner Executor, session string, opts ...TmuxOption) Executor {
 func (t tmux) Exec(ctx context.Context, cmd Command) Execution {
 	opts, err := t.newSession(cmd)
 	if err != nil {
-		return NewExecError(cmd, err)
+		return NewExecError(ctx, cmd, err)
 	}
 	return t.inner.Exec(ctx, NewCommand(opts...))
 }

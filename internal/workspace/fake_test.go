@@ -330,7 +330,7 @@ func (f *fake) act(c workertest.Command) play {
 			if s, ok := f.sessions[c.Session]; ok {
 				state = map[worker.State]string{worker.Running: "0", worker.Exited: "1"}[s.state]
 			}
-			_, _ = fmt.Fprintf(out, "state %s\nout\n", state)
+			_, _ = fmt.Fprintf(out, "state %s\nend\n", state)
 		case "port":
 			_, _ = fmt.Fprintln(out, c.Ports[0])
 		case "remove":

@@ -66,14 +66,14 @@ func NewDryRun(plan io.Writer) Executor { return dryRun{plan: plan} }
 
 // Exec prints the command; the execution ran nothing and succeeded unless the
 // plan could not be written.
-func (d dryRun) Exec(_ context.Context, cmd Command) Execution {
+func (d dryRun) Exec(ctx context.Context, cmd Command) Execution {
 	// A plan line that a shell would parse differently is refused rather than
 	// printed as one that can be pasted.
 	if err := refuseBadKeys("dry-run", cmd); err != nil {
-		return NewExecError(cmd, err)
+		return NewExecError(ctx, cmd, err)
 	}
 	if _, err := fmt.Fprintln(d.plan, cmd.plan()); err != nil {
-		return NewExecError(cmd, err)
+		return NewExecError(ctx, cmd, err)
 	}
-	return NewExecError(cmd, nil)
+	return NewExecError(ctx, cmd, nil)
 }

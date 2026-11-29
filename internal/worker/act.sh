@@ -14,7 +14,7 @@
 #   attach HAS ATTACH               join a terminal worker on the caller's tty
 #   feed FIFO                       copy stdin into a line stream's FIFO
 #   log DEAD LOG POS                deliver a line stream's log
-#   look DEAD WDIR LINE [FILE]...   read a worker's state and files, and run LINE
+#   look DEAD WDIR [FILE]...        read a worker's state and files
 #   port DIR RECORD [PORT]...       pick a port free on the remote
 #
 # HAS, DEAD, KILL, ATTACH and LIST are tmux commands on the worker's session,
@@ -23,7 +23,7 @@
 # it, ATTACH joins it, and LIST lists every session, printing nothing when there
 # is none. HAS, DEAD and LIST exit ABSENT, or 0 for LIST, when the session or
 # the tmux server is missing, and with another failure when tmux cannot tell,
-# having said why on stderr. LINE is a command quoted for this shell. WDIR,
+# having said why on stderr. WDIR,
 # FIFO, LOG and POS are under $HOME. A command it is sent with runs here
 # unchanged, so it reads the same in the repository as on the remote.
 refused=$1 lingers=$2 unreadable=$3 absent=$4 op=$5
@@ -152,12 +152,10 @@ at() { cat "$pos" 2>/dev/null || echo 0; }
 
 # Reads in one call what a caller decides from: the worker's state, by DEAD,
 # as `state 0`, `state 1` for a dead pane or `state absent`; each FILE of its
-# directory that exists, as `file NAME LENGTH` and its bytes; then `out` and
-# what the command LINE writes. A LINE that fails fails the look, since its
-# output then answers nothing.
+# directory that exists, as `file NAME LENGTH` and its bytes; then `end`.
 look() {
-  pane=$1 wd=$HOME/$2 line=$3
-  shift 3
+  pane=$1 wd=$HOME/$2
+  shift 2
   if present "$pane"; then printf 'state %s\n' "$dead"; else echo 'state absent'; fi
   for f; do
     if [ -f "$wd/$f" ]; then
@@ -165,8 +163,7 @@ look() {
       cat "$wd/$f"
     fi
   done
-  echo out
-  if [ -n "$line" ]; then eval "exec $line" </dev/null; fi
+  echo end
 }
 
 # Prints the first PORT that no worker's directory under DIR records in its

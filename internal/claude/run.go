@@ -200,7 +200,7 @@ type file struct {
 }
 
 // rewriter carries a conversation's arguments to where it runs.
-type rewriter struct { // []shell.CommandOption ?
+type rewriter struct {
 	agent    Agent
 	dir      string // the caller's directory, which a relative file is under
 	paths    pathmap.Map

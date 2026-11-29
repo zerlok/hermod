@@ -405,9 +405,9 @@ func handed(ctx context.Context, wrap func(shell.Executor) shell.Executor, args 
 // handed and runs nothing.
 type capture struct{ args []string }
 
-func (c *capture) Exec(_ context.Context, cmd shell.Command) shell.Execution {
+func (c *capture) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
 	c.args = cmd.Args
-	return shell.NewExecError(cmd, nil)
+	return shell.NewExecError(ctx, cmd, nil)
 }
 
 // writeDir writes the variables and spec's files into staging, each name
@@ -517,12 +517,11 @@ func List(ctx context.Context, remote Remote, tag Tag) ([]Listed, error) {
 	return found, nil
 }
 
-// Look is what one read of a worker found: its state, the files asked for
-// that its directory holds, and what the command run beside it wrote.
+// Look is what one read of a worker found: its state, and the files asked for
+// that its directory holds.
 type Look struct {
 	State State
 	Files []File
-	Out   []byte
 }
 
 // File is the file under name the look found in the worker's directory; ok is
@@ -536,27 +535,17 @@ func (l Look) File(name string) (File, bool) {
 	return File{}, false
 }
 
-// Look reads in one call on the remote the worker's state, the named files of
-// its directory and the output of cmd, run under the remote user's login
-// shell, where a program such as an agent is found; an empty cmd runs nothing.
-// A state and an answer read in one call cannot fall apart between two reads.
-// The files may hold a secret, so they travel on the command's output and
-// print masked. It only reads a state, so it runs in a dry run too.
-func (w Worker) Look(ctx context.Context, cmd []string, files ...string) (Look, error) {
+// Look reads in one call on the remote the worker's state and the named files
+// of its directory, which cannot fall apart between two reads. The files may
+// hold a secret, so they travel on the command's output and print masked. It
+// only reads a state, so it runs in a dry run too.
+func (w Worker) Look(ctx context.Context, files ...string) (Look, error) {
 	for _, name := range files {
 		if err := checkFileName(name); err != nil {
 			return Look{}, err
 		}
 	}
-	var line string
-	if len(cmd) > 0 {
-		login, err := handed(ctx, shell.NewLogin, cmd)
-		if err != nil {
-			return Look{}, fmt.Errorf("look at worker %s: %w", w.key, err)
-		}
-		line = shell.JoinArgs(login)
-	}
-	args := []string{shell.JoinArgs(w.key.session().PaneDead()), w.key.underHome(), line}
+	args := []string{shell.JoinArgs(w.key.session().PaneDead()), w.key.underHome()}
 	out, err := shell.RunText(ctx, w.remote.Read, act("look", append(args, files...)...))
 	if err != nil {
 		return Look{}, fmt.Errorf("look at worker %s: %w%s", w.key, err, detail(out))
@@ -569,7 +558,7 @@ func (w Worker) Look(ctx context.Context, cmd []string, files ...string) (Look, 
 }
 
 // parseLook reads look's output: the state line, each file's header and
-// bytes, then `out` and the command's output.
+// bytes, then `end`.
 func parseLook(out string) (Look, error) {
 	head, rest, _ := strings.Cut(out, "\n")
 	var look Look
@@ -588,8 +577,7 @@ func parseLook(out string) (Look, error) {
 		if !found {
 			return Look{}, errors.New("incomplete output")
 		}
-		if line == "out" {
-			look.Out = []byte(after)
+		if line == "end" && after == "" {
 			return look, nil
 		}
 		fields := strings.Fields(line)

@@ -381,7 +381,7 @@ func (f *fake) act(c workertest.Command) play {
 					_, _ = fmt.Fprintf(out, "file %s %d\n%s", name, len(content), content)
 				}
 			}
-			_, _ = fmt.Fprintln(out, "out")
+			_, _ = fmt.Fprintln(out, "end")
 		case "port":
 			_, _ = fmt.Fprintln(out, c.Ports[0])
 		case "close":

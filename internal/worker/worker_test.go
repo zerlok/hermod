@@ -876,7 +876,6 @@ func (c *canned) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
 func TestLook(t *testing.T) {
 	cases := []struct {
 		name      string
-		cmd       []string
 		files     []string
 		out       string
 		err       error
@@ -886,39 +885,40 @@ func TestLook(t *testing.T) {
 		wantCalls int
 	}{
 		{
-			"a running worker with its files and the command's output",
-			[]string{"claude", "agents", "--json"}, []string{"port", "token"},
-			"state 0\nfile port 6\n20001\nfile token 3\nabcout\n[{\"id\":1}]\n", nil,
-			actArgs("look", deadK, ".hermod/s/hermod-k", `sh -c 'exec "$SHELL" -lc "$1"' sh 'claude agents --json'`, "port", "token"),
-			Look{State: Running, Files: []File{{Name: "port", Content: []byte("20001\n")}, {Name: "token", Content: []byte("abc")}}, Out: []byte("[{\"id\":1}]\n")},
+			"a running worker with its files",
+			[]string{"port", "token"},
+			"state 0\nfile port 6\n20001\nfile token 3\nabcend\n", nil,
+			actArgs("look", deadK, ".hermod/s/hermod-k", "port", "token"),
+			Look{State: Running, Files: []File{{Name: "port", Content: []byte("20001\n")}, {Name: "token", Content: []byte("abc")}}},
 			false, 1,
 		},
 		{
-			"an exited worker, no file and no command",
-			nil, []string{"port"},
-			"state 1\nout\n", nil,
-			actArgs("look", deadK, ".hermod/s/hermod-k", "", "port"),
-			Look{State: Exited, Out: []byte{}},
+			"an exited worker and no file",
+			[]string{"port"},
+			"state 1\nend\n", nil,
+			actArgs("look", deadK, ".hermod/s/hermod-k", "port"),
+			Look{State: Exited},
 			false, 1,
 		},
 		{
-			"an absent worker, a command word quoted",
-			[]string{"probe", "a b"}, nil,
-			"state absent\nout\n", nil,
-			actArgs("look", deadK, ".hermod/s/hermod-k", `sh -c 'exec "$SHELL" -lc "$1"' sh 'probe '\''a b'\'''`),
-			Look{State: Absent, Out: []byte{}},
+			"an absent worker",
+			nil,
+			"state absent\nend\n", nil,
+			actArgs("look", deadK, ".hermod/s/hermod-k"),
+			Look{State: Absent},
 			false, 1,
 		},
-		{"an unreadable state", nil, nil, "state x\nout\n", nil, nil, Look{}, true, 1},
-		{"a file longer than the output", nil, []string{"port"}, "state 0\nfile port 9\n1\nout\n", nil, nil, Look{}, true, 1},
-		{"an output cut short", nil, nil, "state 0\n", nil, nil, Look{}, true, 1},
-		{"a command that fails", []string{"false"}, nil, "state 0\nout\n", exitError(1), nil, Look{}, true, 1},
-		{"a reserved file name", nil, []string{"pid"}, "", nil, nil, Look{}, true, 0},
+		{"an unreadable state", nil, "state x\nend\n", nil, nil, Look{}, true, 1},
+		{"a file longer than the output", []string{"port"}, "state 0\nfile port 9\n1\nend\n", nil, nil, Look{}, true, 1},
+		{"an output cut short", nil, "state 0\n", nil, nil, Look{}, true, 1},
+		{"output after the end", nil, "state 0\nend\nmore\n", nil, nil, Look{}, true, 1},
+		{"a look that fails", nil, "state 0\nend\n", exitError(1), nil, Look{}, true, 1},
+		{"a reserved file name", []string{"pid"}, "", nil, nil, Look{}, true, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			exec, read := &canned{}, &canned{out: tc.out, err: tc.err}
-			got, err := New(Remote{Exec: exec, Read: read}, mustKey(t, "hermod-k")).Look(context.Background(), tc.cmd, tc.files...)
+			got, err := New(Remote{Exec: exec, Read: read}, mustKey(t, "hermod-k")).Look(context.Background(), tc.files...)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("error = %v, want error %v", err, tc.wantErr)
 			}
@@ -1088,16 +1088,15 @@ func runScript(t *testing.T, home string, args []string, stdin io.Reader) (strin
 // above only replay the script's answers.
 func TestActScript(t *testing.T) {
 	const (
-		absent      = "(exit 1)" // what shell's HAS and DEAD exit with for a missing session
-		unreadable  = `echo "lost server" >&2; (exit 2)`
-		running     = "echo 0"
-		dead        = "echo 1"
-		present     = "true"
-		killed      = "echo killed"
-		wdir        = ".hermod/s/hermod-k"
-		listed      = `printf '0\thermod-k\n'`
-		joined      = "echo joined"
-		lookCommand = "echo answer"
+		absent     = "(exit 1)" // what shell's HAS and DEAD exit with for a missing session
+		unreadable = `echo "lost server" >&2; (exit 2)`
+		running    = "echo 0"
+		dead       = "echo 1"
+		present    = "true"
+		killed     = "echo killed"
+		wdir       = ".hermod/s/hermod-k"
+		listed     = `printf '0\thermod-k\n'`
+		joined     = "echo joined"
 	)
 	cases := []struct {
 		name       string
@@ -1118,10 +1117,10 @@ func TestActScript(t *testing.T) {
 		{"close when tmux cannot tell", []string{"close", unreadable, killed, wdir, "pid", "HERMOD_WORKER_DIR"}, "", readFailed},
 		{"attach", []string{"attach", present, joined}, "joined\n", 0},
 		{"attach to nothing", []string{"attach", absent, joined}, "", refusedStatus},
-		{"look at a running worker", []string{"look", running, wdir, lookCommand}, "state 0\nout\nanswer\n", 0},
-		{"look at an exited worker", []string{"look", dead, wdir, ""}, "state 1\nout\n", 0},
-		{"look at an absent worker", []string{"look", absent, wdir, ""}, "state absent\nout\n", 0},
-		{"look when tmux cannot tell", []string{"look", unreadable, wdir, ""}, "", readFailed},
+		{"look at a running worker", []string{"look", running, wdir}, "state 0\nend\n", 0},
+		{"look at an exited worker", []string{"look", dead, wdir}, "state 1\nend\n", 0},
+		{"look at an absent worker", []string{"look", absent, wdir}, "state absent\nend\n", 0},
+		{"look when tmux cannot tell", []string{"look", unreadable, wdir}, "", readFailed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

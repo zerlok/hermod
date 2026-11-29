@@ -32,9 +32,10 @@ func NewExec(stdio *Stdio, wait func() error) Execution {
 }
 
 // NewExecError is the execution of cmd that ran nothing and ended with err:
-// its pipes take no input and give no output, and its channels close.
-func NewExecError(cmd Command, err error) Execution {
-	stdio, openErr := OpenStdio(context.Background(), cmd)
+// its pipes take no input and give no output, and its channels close. ctx
+// bounds what its channel streams wait for, as OpenStdio's does.
+func NewExecError(ctx context.Context, cmd Command, err error) Execution {
+	stdio, openErr := OpenStdio(ctx, cmd)
 	return finished(stdio, errors.Join(err, openErr))
 }
 

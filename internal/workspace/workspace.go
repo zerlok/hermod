@@ -527,7 +527,7 @@ func (w *Workspace) AdapterKey() (Key, error) { return adapterKey(w.name) }
 // State reads the workspace's members: its FS relays from Mutagen and its
 // workers from tmux.
 func (w *Workspace) State(ctx context.Context) (Members, error) {
-	relays, err := relay.List(ctx, w.remote.Read, w.local.Locks, workspaceLabel(w.name))
+	relays, err := w.relays(ctx)
 	if err != nil {
 		return Members{}, err
 	}
@@ -587,13 +587,28 @@ func (w *Workspace) addFS(ctx context.Context, name, owner string, roots relay.R
 	if w.leases.has(name) {
 		return nil
 	}
-	fs := relay.NewFS(w.remote.Exec, w.remote.Read, w.local.Locks, roots, name, w.local.Output, fsLabels(w.remote.Host, w.name)...)
-	lease, err := fs.Connect(ctx)
+	fs, err := w.leaseFS(ctx, name, owner, roots)
 	if err != nil {
 		return err
 	}
-	w.leases.add(held{name: name, owner: owner, fs: true, lease: lease})
 	return fs.Flush(ctx)
+}
+
+// leaseFS connects the workspace's FS relay name between roots and keeps its
+// lease, owned by the workspace owner.
+func (w *Workspace) leaseFS(ctx context.Context, name, owner string, roots relay.Roots) (*relay.FS, error) {
+	fs := relay.NewFS(w.remote.Exec, w.remote.Read, w.local.Locks, roots, name, w.local.Output, fsLabels(w.remote.Host, w.name)...)
+	lease, err := fs.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	w.leases.add(held{name: name, owner: owner, fs: true, lease: lease})
+	return fs, nil
+}
+
+// relays lists the workspace's FS relays, from Mutagen.
+func (w *Workspace) relays(ctx context.Context) ([]relay.Listed, error) {
+	return relay.List(ctx, w.remote.Read, w.local.Locks, workspaceLabel(w.name))
 }
 
 // AddNet adds the Net relay from port on the remote to the local address
@@ -667,7 +682,7 @@ type host struct {
 }
 
 func (h host) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
-	return shell.NewExecError(cmd, h.start(ctx, cmd))
+	return shell.NewExecError(ctx, cmd, h.start(ctx, cmd))
 }
 
 func (h host) start(ctx context.Context, cmd shell.Command) error {
@@ -747,7 +762,7 @@ func (w *Workspace) Join(ctx context.Context, key Key, form Form, streams Stream
 // connect leases every FS relay of the workspace this process does not hold
 // yet: the relays are connected together.
 func (w *Workspace) connect(ctx context.Context) error {
-	relays, err := relay.List(ctx, w.remote.Read, w.local.Locks, workspaceLabel(w.name))
+	relays, err := w.relays(ctx)
 	if err != nil {
 		return err
 	}
@@ -755,11 +770,9 @@ func (w *Workspace) connect(ctx context.Context) error {
 		if w.leases.has(r.Name) {
 			continue
 		}
-		lease, err := relay.NewFS(w.remote.Exec, w.remote.Read, w.local.Locks, r.Roots, r.Name, w.local.Output, fsLabels(w.remote.Host, w.name)...).Connect(ctx)
-		if err != nil {
+		if _, err := w.leaseFS(ctx, r.Name, w.name, r.Roots); err != nil {
 			return err
 		}
-		w.leases.add(held{name: r.Name, owner: w.name, fs: true, lease: lease})
 	}
 	return nil
 }
@@ -820,7 +833,7 @@ func (t Teardown) Detach(w *Workspace) error {
 // Look reads in one call the state of the worker under key and the named
 // files of its directory.
 func (w *Workspace) Look(ctx context.Context, key Key, files ...string) (Look, error) {
-	return worker.New(w.workerRemote(), key).Look(ctx, nil, files...)
+	return worker.New(w.workerRemote(), key).Look(ctx, files...)
 }
 
 // FreePort picks the first of candidates free on the remote and recorded in no

@@ -239,7 +239,7 @@ func (m *Mock) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
 	stdio, err := shell.OpenStdio(ctx, cmd)
 	if err != nil {
 		m.record(id, err)
-		return shell.NewExecError(cmd, err)
+		return shell.NewExecError(ctx, cmd, err)
 	}
 	ec := &ExecCtx{Id: id, Cmd: cmd, Stdin: stdio.Stdin, Stdout: stdio.Stdout, Stderr: stdio.Stderr}
 	if ec.Stdin == nil {

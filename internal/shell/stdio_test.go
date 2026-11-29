@@ -175,7 +175,7 @@ func TestNeverRanEndsItsStreams(t *testing.T) {
 		name string
 		ex   func(cmd Command) Execution
 	}{
-		{"refused", func(cmd Command) Execution { return NewExecError(cmd, errRefused) }},
+		{"refused", func(cmd Command) Execution { return NewExecError(context.Background(), cmd, errRefused) }},
 		{"dry run", func(cmd Command) Execution { return NewDryRun(io.Discard).Exec(context.Background(), cmd) }},
 	}
 	for _, tc := range cases {

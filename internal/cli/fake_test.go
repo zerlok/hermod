@@ -92,8 +92,8 @@ func runRemote(line string, environ []string) (string, error) {
 // planner is the dry-run leaf, told apart from the local one by its type.
 type planner struct{ plan io.Writer }
 
-func (planner) Exec(_ context.Context, cmd shell.Command) shell.Execution {
-	return shell.NewExecError(cmd, nil)
+func (planner) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
+	return shell.NewExecError(ctx, cmd, nil)
 }
 
 // goneWriter is a stream whose reader has gone.

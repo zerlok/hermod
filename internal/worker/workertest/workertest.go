@@ -31,7 +31,6 @@ type Command struct {
 // Look is what a look reads beside the worker's state.
 type Look struct {
 	WorkerDir string   // under the home
-	Line      string   // the command line it runs; "" for none
 	Files     []string // the files of the worker's directory it reads
 }
 
@@ -89,7 +88,7 @@ func readAct(args []string) (Command, bool) {
 		c.Session = target(c.Args[0])
 	case "look":
 		c.Session = target(c.Args[0])
-		c.Look = Look{WorkerDir: c.Args[1], Line: c.Args[2], Files: c.Args[3:]}
+		c.Look = Look{WorkerDir: c.Args[1], Files: c.Args[2:]}
 	case "port":
 		c.Ports = c.Args[3:]
 	}
