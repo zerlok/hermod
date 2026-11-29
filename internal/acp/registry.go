@@ -3,6 +3,8 @@ package acp
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"strconv"
 
 	"github.com/zerlok/hermod/internal/session"
 )
@@ -27,38 +29,60 @@ func (p Peer) String() string {
 }
 
 // Registry types every method a Conn carries: a typed handler for each, which
-// reads its params into the method's Go type and checks them with that type's
-// Validate, and, for a request, reads its answer the same way.
+// reads its params into the method's Go type and checks them, and, for a
+// request, reads its answer the same way. Each method's params are a Go type
+// of their own, which names the method a message of that type is sent by. A
+// type's fields say by their acp tags which hold paths and which ACP requires
+// (fieldTag), for any package's types as for acp's own.
 type Registry struct {
-	methods map[string]method
+	methods  map[string]method
+	byParams map[reflect.Type]string
 }
 
 type method struct {
-	from    Peer // the side that sends it
-	request bool
-	params  func(b []byte) (session.Message, error)
-	result  func(b []byte) (session.Message, error) // a request's only
+	from       Peer // the side that sends it
+	request    bool
+	paramsType reflect.Type
+	params     func(b []byte) (session.Message, error)
+	resultType reflect.Type                            // a request's only
+	result     func(b []byte) (session.Message, error) // a request's only
 }
 
 // NewRegistry is a registry of no method; Standard is ACP's own.
-func NewRegistry() *Registry { return &Registry{methods: map[string]method{}} }
+func NewRegistry() *Registry {
+	return &Registry{methods: map[string]method{}, byParams: map[reflect.Type]string{}}
+}
 
 // Request registers the request name, which from sends with params P and is
-// answered with a result R. A method of a name r already has replaces it.
+// answered with a result R. A method of a name r already has replaces it. P
+// must be the params of no other method: a message of it would not say which
+// it is sent by.
 func Request[P, R any](r *Registry, name string, from Peer) {
-	r.methods[name] = method{from: from, request: true, params: reader[P](name), result: reader[R](name)}
+	r.add(name, method{from: from, request: true, paramsType: reflect.TypeFor[P](), params: reader[P](),
+		resultType: reflect.TypeFor[R](), result: reader[R]()})
 }
 
 // Notification registers the notification name, which from sends with params
-// P.
+// P, as Request does.
 func Notification[P any](r *Registry, name string, from Peer) {
-	r.methods[name] = method{from: from, params: reader[P](name)}
+	r.add(name, method{from: from, paramsType: reflect.TypeFor[P](), params: reader[P]()})
 }
 
-// reader reads a message of method name as a T. JSON-RPC lets params be left
-// out, and a type then reads as one with no members, which its Validate
-// rejects when it requires any.
-func reader[T any](name string) func(b []byte) (session.Message, error) {
+func (r *Registry) add(name string, m method) {
+	if other, ok := r.byParams[m.paramsType]; ok && other != name {
+		panic(fmt.Sprintf("acp: %v are the params of %q already, and cannot be %q's", m.paramsType, other, name))
+	}
+	if old, ok := r.methods[name]; ok {
+		delete(r.byParams, old.paramsType)
+	}
+	r.methods[name] = m
+	r.byParams[m.paramsType] = name
+}
+
+// reader reads a message as a T. JSON-RPC lets params be left out, and a type
+// then reads as one with no members, which fails its check when it requires
+// any.
+func reader[T any]() func(b []byte) (session.Message, error) {
 	return func(b []byte) (session.Message, error) {
 		if b == nil {
 			b = []byte("{}")
@@ -67,22 +91,21 @@ func reader[T any](name string) func(b []byte) (session.Message, error) {
 		if err := decode(b, &v); err != nil {
 			return nil, err
 		}
-		return message[T]{method: name, value: v}, nil
+		return message[T]{value: v}, nil
 	}
 }
 
 // message is one of the messages a registry reads: the params of a request or
 // a notification, or the result of an answer, as their method's type.
-type message[T any] struct {
-	method string
-	value  T
-}
+type message[T any] struct{ value T }
 
-// wire is a message of acp's, as a Conn writes it.
-type wire interface {
-	session.Message
-	name() string
-	params() any
+// carried is what msg carries to the wire: a message a registry read carries
+// its params or result, and any other message is itself the value to write.
+func carried(msg session.Message) any {
+	if m, ok := msg.(interface{ payload() any }); ok {
+		return m.payload()
+	}
+	return msg
 }
 
 // The parts of a type that say something to a session. A type of ACP's has
@@ -95,8 +118,7 @@ type (
 	resulter interface{ toSession() (session.Result, bool) }
 )
 
-func (m message[T]) name() string { return m.method }
-func (m message[T]) params() any  { return m.value }
+func (m message[T]) payload() any { return m.value }
 
 func (m message[T]) Kind() session.Kind {
 	if k, ok := any(m.value).(kinder); ok {
@@ -129,13 +151,11 @@ func (m message[T]) Result() session.Result {
 }
 
 func (m message[T]) Mapped(path func(session.Path) session.Path) session.Message {
-	if p, ok := any(&m.value).(pather); ok {
-		p.mapPaths(mapperOf(path))
-	}
+	mapPaths(&m.value, mapperOf(path))
 	return m
 }
 
-func mapperOf(path func(session.Path) session.Path) mapper {
+func mapperOf(path func(session.Path) session.Path) func(string) string {
 	return func(s string) string { return string(path(session.Path(s))) }
 }
 
@@ -153,11 +173,9 @@ func (e *Error) Error() string { return fmt.Sprintf("acp: %s (%d)", e.Message, e
 // error answer crosses to the other side mapped, as any answer does.
 func (e *Error) Mapped(path func(session.Path) session.Path) error {
 	mapped := *e
-	mapped.mapPaths(mapperOf(path))
+	mapPaths(&mapped, mapperOf(path))
 	return &mapped
 }
-
-func (e *Error) mapPaths(m mapper) { m.value(&e.Data) }
 
 // JSON-RPC's error codes, and ACP's for a cancelled request.
 const (
@@ -167,12 +185,55 @@ const (
 	codeCancelled      = -32800
 )
 
+// ID is a JSON-RPC request's ID: an integer or a string, as its sender wrote
+// it. It is comparable, so that it keys the requests each side waits on, and
+// the integer 7 and the string "7" are two IDs.
+type ID struct {
+	n    int64
+	s    string
+	text bool // the ID is the string s, not the integer n
+}
+
+func numberID(n int64) ID { return ID{n: n} }
+
+// String is the ID as JSON writes it.
+func (id ID) String() string {
+	b, _ := id.MarshalJSON() // NOTE: an integer or a string always encodes.
+	return string(b)
+}
+
+func (id ID) MarshalJSON() ([]byte, error) {
+	if id.text {
+		return marshal(id.s)
+	}
+	return strconv.AppendInt(nil, id.n, 10), nil
+}
+
+func (id *ID) UnmarshalJSON(b []byte) error {
+	var v any
+	if err := decodeNumbers(b, &v); err != nil {
+		return err
+	}
+	switch v := v.(type) {
+	case string:
+		*id = ID{s: v, text: true}
+		return nil
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			*id = numberID(n)
+			return nil
+		}
+	}
+	return fmt.Errorf("an ID is an integer or a string, not %s", b)
+}
+
 // frame is one JSON-RPC message as it is read and written. A request has a
 // method and an ID, a notification a method and no ID, and an answer an ID and
-// a result or an error.
+// a result or an error. Its params and result are read in a second step, by
+// the type its method gives them.
 type frame struct {
 	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
+	ID      *ID             `json:"id,omitempty"`
 	Method  string          `json:"method,omitempty"`
 	Params  json.RawMessage `json:"params,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`

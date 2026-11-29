@@ -1,6 +1,9 @@
 package acp
 
-import "fmt"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 // An empty capability is ACP's way to say a side supports something: {} offers
 // it, and leaving it out, or null, does not.
@@ -22,16 +25,6 @@ type ClientCapabilities struct {
 	Extensible
 }
 
-func (c *ClientCapabilities) mapPaths(m mapper) {
-	mapOpt(m, &c.FS)
-	mapOpt(m, &c.Session)
-	mapOpt(m, &c.Subagents)
-	mapOpt(m, &c.Plan)
-	mapOpt(m, &c.Auth)
-	mapOpt(m, &c.Elicitation)
-	m.meta(&c.Meta)
-}
-
 // FileSystemCapabilities are the client's files the agent may ask for.
 type FileSystemCapabilities struct {
 	ReadTextFile  *bool `json:"readTextFile,omitzero"`
@@ -47,23 +40,11 @@ type ClientSessionCapabilities struct {
 	Extensible
 }
 
-func (c *ClientSessionCapabilities) mapPaths(m mapper) {
-	mapOpt(m, &c.Compaction)
-	mapOpt(m, &c.ConfigOptions)
-	mapOpt(m, &c.Notices)
-	m.meta(&c.Meta)
-}
-
 // SessionConfigOptionsCapabilities are the kinds of config option a client
 // supports beyond selects.
 type SessionConfigOptionsCapabilities struct {
 	Boolean *Capability `json:"boolean,omitzero"`
 	Extensible
-}
-
-func (c *SessionConfigOptionsCapabilities) mapPaths(m mapper) {
-	mapOpt(m, &c.Boolean)
-	m.meta(&c.Meta)
 }
 
 // AuthCapabilities are the ways of authenticating a client supports.
@@ -79,12 +60,6 @@ type ElicitationCapabilities struct {
 	Extensible
 }
 
-func (c *ElicitationCapabilities) mapPaths(m mapper) {
-	mapOpt(m, &c.Form)
-	mapOpt(m, &c.URL)
-	m.meta(&c.Meta)
-}
-
 // AgentCapabilities are what an agent supports.
 type AgentCapabilities struct {
 	LoadSession         *bool                  `json:"loadSession,omitzero"`
@@ -93,14 +68,6 @@ type AgentCapabilities struct {
 	SessionCapabilities *SessionCapabilities   `json:"sessionCapabilities,omitzero"`
 	Auth                *AgentAuthCapabilities `json:"auth,omitzero"`
 	Extensible
-}
-
-func (c *AgentCapabilities) mapPaths(m mapper) {
-	mapOpt(m, &c.PromptCapabilities)
-	mapOpt(m, &c.MCPCapabilities)
-	mapOpt(m, &c.SessionCapabilities)
-	mapOpt(m, &c.Auth)
-	m.meta(&c.Meta)
 }
 
 // PromptCapabilities are the content a prompt may hold beyond text.
@@ -129,26 +96,11 @@ type SessionCapabilities struct {
 	Extensible
 }
 
-func (c *SessionCapabilities) mapPaths(m mapper) {
-	mapOpt(m, &c.List)
-	mapOpt(m, &c.Delete)
-	mapOpt(m, &c.AdditionalDirectories)
-	mapOpt(m, &c.SystemPrompt)
-	mapOpt(m, &c.Resume)
-	mapOpt(m, &c.Close)
-	m.meta(&c.Meta)
-}
-
 // SessionSystemPromptCapabilities are the ways an agent takes a client's
 // system prompt beyond appending it.
 type SessionSystemPromptCapabilities struct {
 	Mode *SessionSystemPromptModeCapabilities `json:"mode,omitzero"`
 	Extensible
-}
-
-func (c *SessionSystemPromptCapabilities) mapPaths(m mapper) {
-	mapOpt(m, &c.Mode)
-	m.meta(&c.Meta)
 }
 
 // SessionSystemPromptModeCapabilities say whether an agent lets a client's
@@ -158,11 +110,6 @@ type SessionSystemPromptModeCapabilities struct {
 	Extensible
 }
 
-func (c *SessionSystemPromptModeCapabilities) mapPaths(m mapper) {
-	mapOpt(m, &c.Override)
-	m.meta(&c.Meta)
-}
-
 // AgentAuthCapabilities are the authentication methods an agent supports
 // beyond authenticate.
 type AgentAuthCapabilities struct {
@@ -170,21 +117,12 @@ type AgentAuthCapabilities struct {
 	Extensible
 }
 
-func (c *AgentAuthCapabilities) mapPaths(m mapper) {
-	mapOpt(m, &c.Logout)
-	m.meta(&c.Meta)
-}
-
 // Implementation names a client's or an agent's program.
 type Implementation struct {
-	Name    string  `json:"name"`
+	Name    string  `json:"name" acp:"required"`
 	Title   *string `json:"title,omitzero"`
-	Version string  `json:"version"`
+	Version string  `json:"version" acp:"required"`
 	Extensible
-}
-
-func (i Implementation) Validate() error {
-	return check(need(i.Name != "", "name"), need(i.Version != "", "version"))
 }
 
 // AuthMethod is a way an agent authenticates: in a terminal, or by the agent
@@ -203,45 +141,27 @@ func (u *AuthMethod) arms() []arm {
 
 func (u *AuthMethod) UnmarshalJSON(b []byte) error {
 	*u = AuthMethod{}
-	return decodeUnion(b, "type", u.arms())
+	return decodeUnion[typeKey](b, u.arms())
 }
 
-func (u AuthMethod) MarshalJSON() ([]byte, error) { return encodeUnion("type", u.arms()) }
-
-func (u AuthMethod) Validate() error {
-	_, err := heldArm(u.arms())
-	return err
-}
-
-func (u *AuthMethod) mapPaths(m mapper) {
-	mapOpt(m, &u.Terminal)
-	mapOpt(m, &u.Agent)
-}
+func (u AuthMethod) MarshalJSON() ([]byte, error) { return encodeUnion[typeKey](u.arms()) }
 
 // AuthMethodTerminal authenticates by running the agent in a terminal.
 type AuthMethodTerminal struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
+	ID          string            `json:"id" acp:"required"`
+	Name        string            `json:"name" acp:"required"`
 	Description *string           `json:"description,omitzero"`
 	Args        []string          `json:"args,omitzero"`
 	Env         map[string]string `json:"env,omitzero"`
 	Extensible
 }
 
-func (m AuthMethodTerminal) Validate() error {
-	return check(need(m.ID != "", "id"), need(m.Name != "", "name"))
-}
-
 // AuthMethodAgent authenticates by the agent itself.
 type AuthMethodAgent struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
+	ID          string  `json:"id" acp:"required"`
+	Name        string  `json:"name" acp:"required"`
 	Description *string `json:"description,omitzero"`
 	Extensible
-}
-
-func (m AuthMethodAgent) Validate() error {
-	return check(need(m.ID != "", "id"), need(m.Name != "", "name"))
 }
 
 // MCPServer is an MCP server the agent connects to: over HTTP or SSE, or a
@@ -262,147 +182,84 @@ func (u *MCPServer) arms() []arm {
 
 func (u *MCPServer) UnmarshalJSON(b []byte) error {
 	*u = MCPServer{}
-	return decodeUnion(b, "type", u.arms())
+	return decodeUnion[typeKey](b, u.arms())
 }
 
-func (u MCPServer) MarshalJSON() ([]byte, error) { return encodeUnion("type", u.arms()) }
-
-func (u MCPServer) Validate() error {
-	_, err := heldArm(u.arms())
-	return err
-}
-
-func (u *MCPServer) mapPaths(m mapper) {
-	mapOpt(m, &u.HTTP)
-	mapOpt(m, &u.SSE)
-	mapOpt(m, &u.Stdio)
-}
+func (u MCPServer) MarshalJSON() ([]byte, error) { return encodeUnion[typeKey](u.arms()) }
 
 // MCPServerHTTP is an MCP server reached at a URL.
 type MCPServerHTTP struct {
-	Name    string       `json:"name"`
-	URL     string       `json:"url"`
-	Headers []HTTPHeader `json:"headers"`
+	Name    string       `json:"name" acp:"required"`
+	URL     string       `json:"url" acp:"required"`
+	Headers []HTTPHeader `json:"headers" acp:"required"`
 	Extensible
-}
-
-func (s *MCPServerHTTP) mapPaths(m mapper) {
-	mapEach(m, &s.Headers)
-	m.meta(&s.Meta)
-}
-
-func (s MCPServerHTTP) Validate() error {
-	return check(need(s.Name != "", "name"), need(s.URL != "", "url"), need(s.Headers != nil, "headers"), each("headers", s.Headers))
 }
 
 // HTTPHeader is one header of a request to an MCP server.
 type HTTPHeader struct {
-	Name  string `json:"name"`
+	Name  string `json:"name" acp:"required"`
 	Value string `json:"value"`
 	Extensible
 }
 
-func (h HTTPHeader) Validate() error { return need(h.Name != "", "name") }
-
-// MCPServerStdio is an MCP server the agent starts.
+// MCPServerStdio is an MCP server the agent starts. Its command lies on the
+// agent's workstation; its arguments are left as written, as any text is.
 type MCPServerStdio struct {
-	Name    string        `json:"name"`
-	Command string        `json:"command"`
-	Args    []string      `json:"args"`
-	Env     []EnvVariable `json:"env"`
+	Name    string        `json:"name" acp:"required"`
+	Command string        `json:"command" acp:"path,required"`
+	Args    []string      `json:"args" acp:"required"`
+	Env     []EnvVariable `json:"env" acp:"required"`
 	Extensible
-}
-
-// mapPaths maps the program the agent starts, which lies on the agent's
-// workstation; its arguments are left as written, as any text is.
-func (s *MCPServerStdio) mapPaths(m mapper) {
-	m.path(&s.Command)
-	mapEach(m, &s.Env)
-	m.meta(&s.Meta)
-}
-
-func (s MCPServerStdio) Validate() error {
-	return check(need(s.Name != "", "name"), need(s.Command != "", "command"), need(s.Args != nil, "args"),
-		need(s.Env != nil, "env"), each("env", s.Env))
 }
 
 // EnvVariable is one variable of a program's environment.
 type EnvVariable struct {
-	Name  string `json:"name"`
+	Name  string `json:"name" acp:"required"`
 	Value string `json:"value"`
 	Extensible
 }
 
-func (v EnvVariable) Validate() error { return need(v.Name != "", "name") }
-
 // SystemPrompt is a client's instructions for a chat.
 type SystemPrompt struct {
-	Mode    string         `json:"mode"`
-	Content []ContentBlock `json:"content"`
+	Mode    string         `json:"mode" acp:"required"`
+	Content []ContentBlock `json:"content" acp:"required"`
 	Extensible
-}
-
-func (p *SystemPrompt) mapPaths(m mapper) {
-	mapEach(m, &p.Content)
-	m.meta(&p.Meta)
-}
-
-func (p SystemPrompt) Validate() error {
-	return check(need(p.Mode != "", "mode"), need(p.Content != nil, "content"))
 }
 
 // SessionModeState is a chat's mode and the modes it may take.
 type SessionModeState struct {
-	CurrentModeID  string        `json:"currentModeId"`
-	AvailableModes []SessionMode `json:"availableModes"`
+	CurrentModeID  string        `json:"currentModeId" acp:"required"`
+	AvailableModes []SessionMode `json:"availableModes" acp:"required"`
 	Extensible
-}
-
-func (s *SessionModeState) mapPaths(m mapper) {
-	mapEach(m, &s.AvailableModes)
-	m.meta(&s.Meta)
-}
-
-func (s SessionModeState) Validate() error {
-	return check(need(s.CurrentModeID != "", "currentModeId"), need(s.AvailableModes != nil, "availableModes"),
-		each("availableModes", s.AvailableModes))
 }
 
 // SessionMode is one mode a chat may take.
 type SessionMode struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
+	ID          string  `json:"id" acp:"required"`
+	Name        string  `json:"name" acp:"required"`
 	Description *string `json:"description,omitzero"`
 	Extensible
-}
-
-func (m SessionMode) Validate() error {
-	return check(need(m.ID != "", "id"), need(m.Name != "", "name"))
 }
 
 // SessionConfigOption is one of a chat's options: a select, whose value is
 // one of its options' values, or a boolean.
 type SessionConfigOption struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
+	ID          string  `json:"id" acp:"required"`
+	Name        string  `json:"name" acp:"required"`
 	Description *string `json:"description,omitzero"`
 	// Category is the option's kind, such as its mode or model; ACP leaves the
 	// set of them open.
 	Category     *string                     `json:"category,omitzero"`
 	Type         ConfigOptionType            `json:"type"`
-	CurrentValue Value                       `json:"currentValue"`
+	CurrentValue ConfigValue                 `json:"currentValue"`
 	Options      *SessionConfigSelectOptions `json:"options,omitzero"`
 	Extensible
 }
 
-func (o SessionConfigOption) Validate() error {
-	return check(need(o.ID != "", "id"), need(o.Name != "", "name"), o.Type.check("currentValue", o.CurrentValue),
-		need((o.Type == ConfigSelect) == (o.Options != nil), "a select's options, and only a select's,"), opt("options", o.Options))
-}
-
-func (o *SessionConfigOption) mapPaths(m mapper) {
-	mapOpt(m, &o.Options)
-	m.meta(&o.Meta)
+// validate checks the value and the options against the option's type.
+func (o SessionConfigOption) validate() error {
+	return check(o.Type.check("currentValue", o.CurrentValue),
+		need((o.Type == ConfigSelect) == (o.Options != nil), "a select's options, and only a select's,"))
 }
 
 // ConfigOptionType is the type of a config option, which says what its values
@@ -419,7 +276,7 @@ func (t *ConfigOptionType) UnmarshalJSON(b []byte) error {
 }
 
 // check rejects a value of member that is not of the type's values.
-func (t ConfigOptionType) check(member string, v Value) error {
+func (t ConfigOptionType) check(member string, v ConfigValue) error {
 	var ok bool
 	switch t {
 	case ConfigSelect:
@@ -432,6 +289,29 @@ func (t ConfigOptionType) check(member string, v Value) error {
 	return need(ok, fmt.Sprintf("%s, a %s's value,", member, t))
 }
 
+// ConfigValue is a config option's value: the ID of one of a select's
+// choices, or a boolean. An ID is no path, and is never mapped.
+type ConfigValue struct{ value any }
+
+// IsZero reports whether the value was left out.
+func (v ConfigValue) IsZero() bool { return v.value == nil }
+
+func (v *ConfigValue) UnmarshalJSON(b []byte) error {
+	var value any
+	if err := json.Unmarshal(b, &value); err != nil {
+		return err
+	}
+	switch value.(type) {
+	case string, bool:
+	default:
+		return fmt.Errorf("a config option's value is a string or a boolean, not %s", b)
+	}
+	v.value = value
+	return nil
+}
+
+func (v ConfigValue) MarshalJSON() ([]byte, error) { return marshal(v.value) }
+
 // SessionConfigSelectOptions are a select's choices, in groups or not.
 type SessionConfigSelectOptions struct {
 	Ungrouped []SessionConfigSelectOption
@@ -440,62 +320,54 @@ type SessionConfigSelectOptions struct {
 
 // SessionConfigSelectOption is one choice of a select.
 type SessionConfigSelectOption struct {
-	Value       string  `json:"value"`
-	Name        string  `json:"name"`
+	Value       string  `json:"value" acp:"required"`
+	Name        string  `json:"name" acp:"required"`
 	Description *string `json:"description,omitzero"`
 	Extensible
 }
 
-func (o SessionConfigSelectOption) Validate() error {
-	return check(need(o.Value != "", "value"), need(o.Name != "", "name"))
-}
-
 // SessionConfigSelectGroup is a group of a select's choices.
 type SessionConfigSelectGroup struct {
-	Group   string                      `json:"group"`
-	Name    string                      `json:"name"`
-	Options []SessionConfigSelectOption `json:"options"`
+	Group   string                      `json:"group" acp:"required"`
+	Name    string                      `json:"name" acp:"required"`
+	Options []SessionConfigSelectOption `json:"options" acp:"required"`
 	Extensible
 }
 
-func (g *SessionConfigSelectGroup) mapPaths(m mapper) {
-	mapEach(m, &g.Options)
-	m.meta(&g.Meta)
-}
-
-func (g SessionConfigSelectGroup) Validate() error {
-	return check(need(g.Group != "", "group"), need(g.Name != "", "name"), need(g.Options != nil, "options"), each("options", g.Options))
-}
-
 // UnmarshalJSON reads groups when the first choice is one: ACP writes the two
-// lists alike, and only a group has a group ID.
+// lists alike, and only a group has a group ID. It reads the members of both
+// at once, and then makes each item what the first is.
 func (o *SessionConfigSelectOptions) UnmarshalJSON(b []byte) error {
-	var items []map[string]any
-	if err := decodeNumbers(b, &items); err != nil {
+	var items []struct {
+		SessionConfigSelectOption
+		Group   *string                     `json:"group"`
+		Options []SessionConfigSelectOption `json:"options"`
+	}
+	if err := json.Unmarshal(b, &items); err != nil {
 		return err
 	}
-	*o = SessionConfigSelectOptions{}
-	if len(items) > 0 {
-		if _, grouped := items[0]["group"]; grouped {
-			return decode(b, &o.Grouped)
+	if len(items) == 0 || items[0].Group == nil {
+		ungrouped := make([]SessionConfigSelectOption, len(items))
+		for i, item := range items {
+			ungrouped[i] = item.SessionConfigSelectOption
 		}
+		*o = SessionConfigSelectOptions{Ungrouped: ungrouped}
+		return nil
 	}
-	if err := decode(b, &o.Ungrouped); err != nil {
-		return err
+	grouped := make([]SessionConfigSelectGroup, len(items))
+	for i, item := range items {
+		g := SessionConfigSelectGroup{Name: item.Name, Options: item.Options, Extensible: item.Extensible}
+		if item.Group != nil {
+			g.Group = *item.Group
+		}
+		grouped[i] = g
 	}
-	if o.Ungrouped == nil {
-		o.Ungrouped = []SessionConfigSelectOption{}
-	}
+	*o = SessionConfigSelectOptions{Grouped: grouped}
 	return nil
 }
 
-func (o SessionConfigSelectOptions) Validate() error {
-	return check(need(o.Grouped != nil || o.Ungrouped != nil, "options"), each("options", o.Grouped), each("options", o.Ungrouped))
-}
-
-func (o *SessionConfigSelectOptions) mapPaths(m mapper) {
-	mapEach(m, &o.Ungrouped)
-	mapEach(m, &o.Grouped)
+func (o SessionConfigSelectOptions) validate() error {
+	return need((o.Grouped != nil) != (o.Ungrouped != nil), "options, grouped or not,")
 }
 
 func (o SessionConfigSelectOptions) MarshalJSON() ([]byte, error) {

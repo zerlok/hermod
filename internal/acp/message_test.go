@@ -260,7 +260,7 @@ func TestMessages(t *testing.T) {
 }
 
 // TestInvalid reads params and results that do not decode, or that their
-// type's Validate rejects.
+// type's checks reject.
 func TestInvalid(t *testing.T) {
 	cases := []struct {
 		name   string

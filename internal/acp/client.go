@@ -86,27 +86,19 @@ type InitializeParams struct {
 
 func (InitializeParams) Kind() session.Kind { return session.Connect }
 
-// Validate requires a protocol version, which ACP counts from 1.
-func (p InitializeParams) Validate() error {
-	return check(need(p.ProtocolVersion > 0, "protocolVersion"), opt("clientInfo", p.ClientInfo))
-}
-
-func (p *InitializeParams) mapPaths(m mapper) {
-	mapOpt(m, &p.ClientCapabilities)
-	mapOpt(m, &p.ClientInfo)
-	m.meta(&p.Meta)
-}
+// validate requires a protocol version, which ACP counts from 1.
+func (p InitializeParams) validate() error { return need(p.ProtocolVersion > 0, "protocolVersion") }
 
 // withoutClientCapabilities is an initialize without the client capabilities
 // that act on the client's own workstation.
-func withoutClientCapabilities(m message[InitializeParams]) message[InitializeParams] {
-	if m.value.ClientCapabilities == nil {
-		return m
+func withoutClientCapabilities(p InitializeParams) InitializeParams {
+	if p.ClientCapabilities == nil {
+		return p
 	}
-	caps := *m.value.ClientCapabilities
+	caps := *p.ClientCapabilities
 	caps.FS, caps.Terminal = nil, nil
-	m.value.ClientCapabilities = &caps
-	return m
+	p.ClientCapabilities = &caps
+	return p
 }
 
 // InitializeResult answers an initialize. Hermod asks for no authentication of
@@ -120,16 +112,8 @@ type InitializeResult struct {
 	Extensible
 }
 
-func (r InitializeResult) Validate() error {
-	return check(need(r.ProtocolVersion > 0, "protocolVersion"), opt("agentInfo", r.AgentInfo))
-}
-
-func (r *InitializeResult) mapPaths(m mapper) {
-	mapOpt(m, &r.AgentCapabilities)
-	mapEach(m, &r.AuthMethods)
-	mapOpt(m, &r.AgentInfo)
-	m.meta(&r.Meta)
-}
+// validate requires a protocol version, which ACP counts from 1.
+func (r InitializeResult) validate() error { return need(r.ProtocolVersion > 0, "protocolVersion") }
 
 // toSession reads the answer as a handshake. ACP lets an agent leave out its
 // capabilities, which then offer nothing.
@@ -151,11 +135,9 @@ func (r InitializeResult) toSession() (session.Result, bool) {
 
 // AuthenticateParams authenticates the client with one of the agent's methods.
 type AuthenticateParams struct {
-	MethodID string `json:"methodId"`
+	MethodID string `json:"methodId" acp:"required"`
 	Extensible
 }
-
-func (p AuthenticateParams) Validate() error { return need(p.MethodID != "", "methodId") }
 
 // AuthenticateResult answers an authenticate.
 type AuthenticateResult struct{ EmptyResult }
@@ -170,9 +152,9 @@ type LogoutResult struct{ EmptyResult }
 
 // NewSessionParams opens a new chat in a directory.
 type NewSessionParams struct {
-	Cwd                   string        `json:"cwd"`
-	AdditionalDirectories []string      `json:"additionalDirectories,omitzero"`
-	MCPServers            []MCPServer   `json:"mcpServers"`
+	Cwd                   string        `json:"cwd" acp:"path,required"`
+	AdditionalDirectories []string      `json:"additionalDirectories,omitzero" acp:"path"`
+	MCPServers            []MCPServer   `json:"mcpServers" acp:"required"`
 	SystemPrompt          *SystemPrompt `json:"systemPrompt,omitzero"`
 	Extensible
 }
@@ -180,21 +162,9 @@ type NewSessionParams struct {
 func (NewSessionParams) Kind() session.Kind  { return session.Open }
 func (p NewSessionParams) Dir() session.Path { return session.Path(p.Cwd) }
 
-func (p NewSessionParams) Validate() error {
-	return check(need(p.Cwd != "", "cwd"), need(p.MCPServers != nil, "mcpServers"), opt("systemPrompt", p.SystemPrompt))
-}
-
-func (p *NewSessionParams) mapPaths(m mapper) {
-	m.path(&p.Cwd)
-	m.paths(&p.AdditionalDirectories)
-	mapEach(m, &p.MCPServers)
-	mapOpt(m, &p.SystemPrompt)
-	m.meta(&p.Meta)
-}
-
 // NewSessionResult answers a session/new with the chat it made.
 type NewSessionResult struct {
-	SessionID     SessionID             `json:"sessionId"`
+	SessionID     SessionID             `json:"sessionId" acp:"required"`
 	Modes         *SessionModeState     `json:"modes,omitzero"`
 	ConfigOptions []SessionConfigOption `json:"configOptions,omitzero"`
 	Extensible
@@ -202,22 +172,12 @@ type NewSessionResult struct {
 
 func (r NewSessionResult) Chat() session.ChatID { return r.SessionID.chat() }
 
-func (r NewSessionResult) Validate() error {
-	return check(need(r.SessionID != "", "sessionId"), opt("modes", r.Modes), each("configOptions", r.ConfigOptions))
-}
-
-func (r *NewSessionResult) mapPaths(m mapper) {
-	mapOpt(m, &r.Modes)
-	mapEach(m, &r.ConfigOptions)
-	m.meta(&r.Meta)
-}
-
 // LoadSessionParams opens a chat again, its history replayed.
 type LoadSessionParams struct {
-	SessionID             SessionID     `json:"sessionId"`
-	Cwd                   string        `json:"cwd"`
-	AdditionalDirectories []string      `json:"additionalDirectories,omitzero"`
-	MCPServers            []MCPServer   `json:"mcpServers"`
+	SessionID             SessionID     `json:"sessionId" acp:"required"`
+	Cwd                   string        `json:"cwd" acp:"path,required"`
+	AdditionalDirectories []string      `json:"additionalDirectories,omitzero" acp:"path"`
+	MCPServers            []MCPServer   `json:"mcpServers" acp:"required"`
 	SystemPrompt          *SystemPrompt `json:"systemPrompt,omitzero"`
 	Extensible
 }
@@ -225,18 +185,6 @@ type LoadSessionParams struct {
 func (LoadSessionParams) Kind() session.Kind     { return session.Open }
 func (p LoadSessionParams) Chat() session.ChatID { return p.SessionID.chat() }
 func (p LoadSessionParams) Dir() session.Path    { return session.Path(p.Cwd) }
-
-func (p LoadSessionParams) Validate() error {
-	return check(need(p.SessionID != "", "sessionId"), need(p.Cwd != "", "cwd"), need(p.MCPServers != nil, "mcpServers"), opt("systemPrompt", p.SystemPrompt))
-}
-
-func (p *LoadSessionParams) mapPaths(m mapper) {
-	m.path(&p.Cwd)
-	m.paths(&p.AdditionalDirectories)
-	mapEach(m, &p.MCPServers)
-	mapOpt(m, &p.SystemPrompt)
-	m.meta(&p.Meta)
-}
 
 // OpenedSession is what the answer to a session/load or a session/resume
 // holds: the chat's modes and options.
@@ -246,24 +194,14 @@ type OpenedSession struct {
 	Extensible
 }
 
-func (r OpenedSession) Validate() error {
-	return check(opt("modes", r.Modes), each("configOptions", r.ConfigOptions))
-}
-
-func (r *OpenedSession) mapPaths(m mapper) {
-	mapOpt(m, &r.Modes)
-	mapEach(m, &r.ConfigOptions)
-	m.meta(&r.Meta)
-}
-
 // LoadSessionResult answers a session/load.
 type LoadSessionResult struct{ OpenedSession }
 
 // ResumeSessionParams opens a chat again without replaying its history.
 type ResumeSessionParams struct {
-	SessionID             SessionID     `json:"sessionId"`
-	Cwd                   string        `json:"cwd"`
-	AdditionalDirectories []string      `json:"additionalDirectories,omitzero"`
+	SessionID             SessionID     `json:"sessionId" acp:"required"`
+	Cwd                   string        `json:"cwd" acp:"path,required"`
+	AdditionalDirectories []string      `json:"additionalDirectories,omitzero" acp:"path"`
 	MCPServers            []MCPServer   `json:"mcpServers,omitzero"`
 	SystemPrompt          *SystemPrompt `json:"systemPrompt,omitzero"`
 	Extensible
@@ -273,24 +211,12 @@ func (ResumeSessionParams) Kind() session.Kind     { return session.Open }
 func (p ResumeSessionParams) Chat() session.ChatID { return p.SessionID.chat() }
 func (p ResumeSessionParams) Dir() session.Path    { return session.Path(p.Cwd) }
 
-func (p ResumeSessionParams) Validate() error {
-	return check(need(p.SessionID != "", "sessionId"), need(p.Cwd != "", "cwd"), opt("systemPrompt", p.SystemPrompt))
-}
-
-func (p *ResumeSessionParams) mapPaths(m mapper) {
-	m.path(&p.Cwd)
-	m.paths(&p.AdditionalDirectories)
-	mapEach(m, &p.MCPServers)
-	mapOpt(m, &p.SystemPrompt)
-	m.meta(&p.Meta)
-}
-
 // ResumeSessionResult answers a session/resume.
 type ResumeSessionResult struct{ OpenedSession }
 
 // ListSessionsParams asks for the chats of a directory.
 type ListSessionsParams struct {
-	Cwd    *string `json:"cwd,omitzero"`
+	Cwd    *string `json:"cwd,omitzero" acp:"path"`
 	Cursor *string `json:"cursor,omitzero"`
 	Extensible
 }
@@ -304,57 +230,31 @@ func (p ListSessionsParams) Dir() session.Path {
 	return session.Path(*p.Cwd)
 }
 
-func (p *ListSessionsParams) mapPaths(m mapper) {
-	m.optPath(&p.Cwd)
-	m.meta(&p.Meta)
-}
-
 // ListSessionsResult answers a session/list.
 type ListSessionsResult struct {
-	Sessions   []SessionInfo `json:"sessions"`
+	Sessions   []SessionInfo `json:"sessions" acp:"required"`
 	NextCursor *string       `json:"nextCursor,omitzero"`
 	Extensible
 }
 
-func (r ListSessionsResult) Validate() error {
-	return check(need(r.Sessions != nil, "sessions"), each("sessions", r.Sessions))
-}
-
-func (r *ListSessionsResult) mapPaths(m mapper) {
-	mapEach(m, &r.Sessions)
-	m.meta(&r.Meta)
-}
-
 // SessionInfo is one chat a session/list answers with.
 type SessionInfo struct {
-	SessionID             SessionID `json:"sessionId"`
-	Cwd                   string    `json:"cwd"`
-	AdditionalDirectories []string  `json:"additionalDirectories,omitzero"`
+	SessionID             SessionID `json:"sessionId" acp:"required"`
+	Cwd                   string    `json:"cwd" acp:"path,required"`
+	AdditionalDirectories []string  `json:"additionalDirectories,omitzero" acp:"path"`
 	Title                 *string   `json:"title,omitzero"`
 	UpdatedAt             *string   `json:"updatedAt,omitzero"`
 	Extensible
 }
 
-func (i SessionInfo) Validate() error {
-	return check(need(i.SessionID != "", "sessionId"), need(i.Cwd != "", "cwd"))
-}
-
-func (i *SessionInfo) mapPaths(m mapper) {
-	m.path(&i.Cwd)
-	m.paths(&i.AdditionalDirectories)
-	m.meta(&i.Meta)
-}
-
 // ChatParams are what the params of a message that names a chat and nothing
 // else hold, such as session/delete's.
 type ChatParams struct {
-	SessionID SessionID `json:"sessionId"`
+	SessionID SessionID `json:"sessionId" acp:"required"`
 	Extensible
 }
 
 func (p ChatParams) Chat() session.ChatID { return p.SessionID.chat() }
-func (p ChatParams) Validate() error      { return need(p.SessionID != "", "sessionId") }
-func (p *ChatParams) mapPaths(m mapper)   { m.meta(&p.Meta) }
 
 // EmptyResult is what the result of an answer that returns nothing but its
 // _meta holds.
@@ -384,16 +284,12 @@ type CancelParams struct{ ChatParams }
 
 // SetSessionModeParams sets a chat's mode.
 type SetSessionModeParams struct {
-	SessionID SessionID `json:"sessionId"`
-	ModeID    string    `json:"modeId"`
+	SessionID SessionID `json:"sessionId" acp:"required"`
+	ModeID    string    `json:"modeId" acp:"required"`
 	Extensible
 }
 
 func (p SetSessionModeParams) Chat() session.ChatID { return p.SessionID.chat() }
-
-func (p SetSessionModeParams) Validate() error {
-	return check(need(p.SessionID != "", "sessionId"), need(p.ModeID != "", "modeId"))
-}
 
 // SetSessionModeResult answers a session/set_mode.
 type SetSessionModeResult struct{ EmptyResult }
@@ -401,64 +297,45 @@ type SetSessionModeResult struct{ EmptyResult }
 // SetSessionConfigOptionParams sets one of a chat's options to a value its
 // type allows. ACP leaves out the type of a select's.
 type SetSessionConfigOptionParams struct {
-	SessionID SessionID         `json:"sessionId"`
-	ConfigID  string            `json:"configId"`
+	SessionID SessionID         `json:"sessionId" acp:"required"`
+	ConfigID  string            `json:"configId" acp:"required"`
 	Type      *ConfigOptionType `json:"type,omitzero"`
-	Value     Value             `json:"value"`
+	Value     ConfigValue       `json:"value" acp:"required"`
 	Extensible
 }
 
 func (p SetSessionConfigOptionParams) Chat() session.ChatID { return p.SessionID.chat() }
 
-func (p SetSessionConfigOptionParams) Validate() error {
+// validate checks the value against the option's type.
+func (p SetSessionConfigOptionParams) validate() error {
 	t := ConfigSelect
 	if p.Type != nil {
 		t = *p.Type
 	}
-	return check(need(p.SessionID != "", "sessionId"), need(p.ConfigID != "", "configId"), t.check("value", p.Value))
+	return t.check("value", p.Value)
 }
 
 // SetSessionConfigOptionResult answers a session/set_config_option with every
 // option of the chat.
 type SetSessionConfigOptionResult struct {
-	ConfigOptions []SessionConfigOption `json:"configOptions"`
+	ConfigOptions []SessionConfigOption `json:"configOptions" acp:"required"`
 	Extensible
-}
-
-func (r SetSessionConfigOptionResult) Validate() error {
-	return check(need(r.ConfigOptions != nil, "configOptions"), each("configOptions", r.ConfigOptions))
-}
-
-func (r *SetSessionConfigOptionResult) mapPaths(m mapper) {
-	mapEach(m, &r.ConfigOptions)
-	m.meta(&r.Meta)
 }
 
 // PromptParams is the client's prompt in a chat.
 type PromptParams struct {
-	SessionID SessionID      `json:"sessionId"`
-	Prompt    []ContentBlock `json:"prompt"`
+	SessionID SessionID      `json:"sessionId" acp:"required"`
+	Prompt    []ContentBlock `json:"prompt" acp:"required"`
 	Extensible
 }
 
 func (p PromptParams) Chat() session.ChatID { return p.SessionID.chat() }
 
-func (p PromptParams) Validate() error {
-	return check(need(p.SessionID != "", "sessionId"), need(p.Prompt != nil, "prompt"))
-}
-
-func (p *PromptParams) mapPaths(m mapper) {
-	mapEach(m, &p.Prompt)
-	m.meta(&p.Meta)
-}
-
 // PromptResult answers a prompt once its turn ends.
 type PromptResult struct {
-	StopReason StopReason `json:"stopReason"`
+	StopReason StopReason `json:"stopReason" acp:"required"`
 	Extensible
 }
-
-func (r PromptResult) Validate() error { return need(r.StopReason != "", "stopReason") }
 
 // StopReason is why a prompt's turn ended.
 type StopReason string

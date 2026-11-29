@@ -14,7 +14,7 @@ import (
 	"io"
 	"log"
 	"math/rand/v2"
-	"strconv"
+	"reflect"
 	"sync"
 
 	"github.com/zerlok/hermod/internal/session"
@@ -45,14 +45,14 @@ type Conn struct {
 
 	mu     sync.Mutex
 	next   int64
-	calls  map[int64]*call     // this side's requests, until returned
-	ended  bool                // every call was returned errEnded, and none is taken
-	served map[string]*request // the peer's requests, by their ID's key
+	calls  map[ID]*call    // this side's requests, until returned
+	ended  bool            // every call was returned errEnded, and none is taken
+	served map[ID]*request // the peer's requests
 }
 
 // call is one of this side's requests waiting for its answer.
 type call struct {
-	w        wire
+	name     string
 	m        method
 	returned func(session.Message, error)
 	stop     func() bool // ends the wait for the call's context; nil until set
@@ -82,8 +82,8 @@ func NewConn(ctx context.Context, in io.Reader, out io.Writer, reg *Registry, pe
 		// answer to an earlier connection's request may arrive on this one:
 		// numbering from a random start keeps it from matching one of ours.
 		next:   rand.Int64N(1 << 52),
-		calls:  map[int64]*call{},
-		served: map[string]*request{},
+		calls:  map[ID]*call{},
+		served: map[ID]*request{},
 	}
 	// A reader blocked on input that never comes would hold the calls
 	// waiting past the connection's end.
@@ -106,12 +106,12 @@ func (c *Conn) Err() error { return c.err }
 // connection ends returns errEnded. An error Call itself returns is a request
 // that was not written, and returned is not called.
 func (c *Conn) Call(ctx context.Context, msg session.Message, returned func(session.Message, error)) error {
-	w, m, err := c.method(msg, true)
+	name, m, params, err := c.outgoing(msg, true)
 	if err != nil {
 		return err
 	}
-	if init, ok := w.(message[InitializeParams]); ok && c.peer == Agent {
-		w = withoutClientCapabilities(init)
+	if init, ok := params.(InitializeParams); ok && c.peer == Agent {
+		params = withoutClientCapabilities(init)
 	}
 	c.mu.Lock()
 	if c.ended {
@@ -119,12 +119,11 @@ func (c *Conn) Call(ctx context.Context, msg session.Message, returned func(sess
 		return errEnded
 	}
 	c.next++
-	id := c.next
-	cl := &call{w: w, m: m, returned: returned}
+	id := numberID(c.next)
+	cl := &call{name: name, m: m, returned: returned}
 	c.calls[id] = cl
 	c.mu.Unlock()
-	rawID := strconv.AppendInt(nil, id, 10)
-	if err := c.write(frame{ID: rawID, Method: w.name()}, w.params()); err != nil {
+	if err := c.write(frame{ID: &id, Method: name}, params); err != nil {
 		if c.take(id) == nil {
 			return nil // the connection's end returned it already
 		}
@@ -137,8 +136,8 @@ func (c *Conn) Call(ctx context.Context, msg session.Message, returned func(sess
 			if c.take(id) == nil {
 				return // its answer won
 			}
-			if err := c.write(frame{Method: cancelMethod}, cancelParams{RequestID: rawID}); err != nil {
-				c.log.Printf("acp: cancel %s %d: %v", w.name(), id, err)
+			if err := c.write(frame{Method: cancelMethod}, cancelParams{RequestID: &id}); err != nil {
+				c.log.Printf("acp: cancel %s %s: %v", name, id, err)
 			}
 			returned(nil, ctx.Err())
 		})
@@ -148,7 +147,7 @@ func (c *Conn) Call(ctx context.Context, msg session.Message, returned func(sess
 
 // take removes the call id from those waiting, for the one who returns it;
 // nil when it was returned already.
-func (c *Conn) take(id int64) *call {
+func (c *Conn) take(id ID) *call {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cl, ok := c.calls[id]
@@ -167,7 +166,7 @@ func (c *Conn) take(id int64) *call {
 func (c *Conn) endCalls() {
 	c.mu.Lock()
 	waiting := c.calls
-	c.calls, c.ended = map[int64]*call{}, true
+	c.calls, c.ended = map[ID]*call{}, true
 	c.mu.Unlock()
 	for _, cl := range waiting {
 		if cl.stop != nil {
@@ -184,37 +183,40 @@ func (cl *call) result(result []byte, err error) (session.Message, error) {
 	}
 	msg, err := cl.m.result(result)
 	if err != nil {
-		return nil, fmt.Errorf("acp: the answer to %s: %w", cl.w.name(), err)
+		return nil, fmt.Errorf("acp: the answer to %s: %w", cl.name, err)
 	}
 	return msg, nil
 }
 
 // Notify writes msg as a notification.
 func (c *Conn) Notify(msg session.Message) error {
-	w, _, err := c.method(msg, false)
+	name, _, params, err := c.outgoing(msg, false)
 	if err != nil {
 		return err
 	}
-	return c.write(frame{Method: w.name()}, w.params())
+	return c.write(frame{Method: name}, params)
 }
 
-// method is msg as acp writes it, with its method, which r registers as a
-// request or as a notification as asked.
-func (c *Conn) method(msg session.Message, request bool) (wire, method, error) {
-	w, ok := msg.(wire)
-	if !ok {
-		return nil, method{}, fmt.Errorf("acp: a %T is no message of acp's", msg)
-	}
-	m, ok := c.reg.methods[w.name()]
+// outgoing is what msg carries to the wire as its params, and the method its
+// Go type is the params of, which c's registry registers as a request or as a
+// notification as asked. A message of any type goes on the wire when it is
+// such params, and passes the check a message read does.
+func (c *Conn) outgoing(msg session.Message, request bool) (string, method, any, error) {
+	params := carried(msg)
+	name, ok := c.reg.byParams[reflect.TypeOf(params)]
+	m := c.reg.methods[name]
 	if !ok || m.request != request {
-		return nil, method{}, fmt.Errorf("acp: %q is registered as no %s", w.name(), kindOf(request))
+		return "", method{}, nil, fmt.Errorf("acp: a %T is the params of no %s this connection carries", params, kindOf(request))
 	}
-	return w, m, nil
+	if err := validate(params); err != nil {
+		return "", method{}, nil, fmt.Errorf("acp: invalid params of %q: %w", name, err)
+	}
+	return name, m, params, nil
 }
 
 // cancelParams are the params of $/cancel_request.
 type cancelParams struct {
-	RequestID json.RawMessage `json:"requestId"`
+	RequestID *ID `json:"requestId" acp:"required"`
 	Extensible
 }
 
@@ -286,59 +288,40 @@ func (c *Conn) close(err error) {
 }
 
 // serve handles one line: an answer to one of this side's calls, a cancel, or
-// a message to deliver. It is false once the connection's context ended.
+// a message to deliver. It is false once the connection's context ended. A
+// request has an ID; JSON-RPC's null ID names none.
 func (c *Conn) serve(line []byte) bool {
 	var f frame
-	if err := json.Unmarshal(line, &f); err != nil || f.JSONRPC != jsonrpcVersion {
-		c.log.Printf("acp: dropped a line from the %s that is no JSON-RPC %s message: %.200s", c.peer, jsonrpcVersion, line)
+	err := json.Unmarshal(line, &f)
+	if err == nil && f.JSONRPC != jsonrpcVersion {
+		err = fmt.Errorf("version %q", f.JSONRPC)
+	}
+	if err != nil {
+		c.log.Printf("acp: dropped a line from the %s that is no JSON-RPC %s message: %v: %.200s", c.peer, jsonrpcVersion, err, line)
 		return true
 	}
-	key, isRequest, err := idKey(f.ID)
 	switch {
-	case err != nil:
-		c.log.Printf("acp: dropped a message from the %s: %v", c.peer, err)
 	case f.Method == "":
 		c.answered(f)
-	case f.Method == cancelMethod && !isRequest:
+	case f.Method == cancelMethod && f.ID == nil:
 		c.cancelled(f.Params)
 	default:
-		return c.arrived(f, key, isRequest)
+		return c.arrived(f)
 	}
 	return true
-}
-
-// idKey is a request's ID as a key that tells a number from a string, and
-// whether there is one: JSON-RPC's null ID names no request.
-func idKey(id json.RawMessage) (key string, ok bool, err error) {
-	if id == nil || isNull(id) {
-		return "", false, nil
-	}
-	var v any
-	if err := decodeNumbers(id, &v); err != nil {
-		return "", false, err
-	}
-	switch v := v.(type) {
-	case string:
-		return "s" + v, true, nil
-	case json.Number:
-		if _, err := v.Int64(); err == nil {
-			return "n" + v.String(), true, nil
-		}
-	}
-	return "", false, fmt.Errorf("an ID is an integer or a string, not %s", id)
 }
 
 // answered returns an answer to the call that waits for it, on the reading
 // goroutine, so it keeps its place among the messages read around it.
 func (c *Conn) answered(f frame) {
 	var cl *call
-	if id, err := strconv.ParseInt(string(f.ID), 10, 64); err == nil {
-		cl = c.take(id)
+	if f.ID != nil {
+		cl = c.take(*f.ID)
 	}
 	var err error
 	switch {
 	case cl == nil:
-		c.log.Printf("acp: dropped an answer from the %s to %s, which this side does not wait for", c.peer, f.ID)
+		c.log.Printf("acp: dropped an answer from the %s to %v, which this side does not wait for", c.peer, f.ID)
 		return
 	case f.Error != nil && f.Result == nil:
 		err = f.Error
@@ -352,14 +335,12 @@ func (c *Conn) answered(f frame) {
 // request is still answered.
 func (c *Conn) cancelled(params json.RawMessage) {
 	var p cancelParams
-	err := decode(params, &p)
-	key, ok, idErr := idKey(p.RequestID)
-	if err != nil || idErr != nil || !ok {
-		c.log.Printf("acp: dropped a cancel from the %s of no request: %s", c.peer, params)
+	if err := decode(params, &p); err != nil {
+		c.log.Printf("acp: dropped a cancel from the %s of no request: %v: %s", c.peer, err, params)
 		return
 	}
 	c.mu.Lock()
-	r, ok := c.served[key]
+	r, ok := c.served[*p.RequestID]
 	c.mu.Unlock()
 	if ok {
 		r.cancel()
@@ -369,21 +350,22 @@ func (c *Conn) cancelled(params json.RawMessage) {
 // arrived reads a request or a notification by its method and delivers it.
 // A request whose method has no handler is answered -32601, and one whose
 // params do not read -32602; a notification either way is dropped.
-func (c *Conn) arrived(f frame, key string, isRequest bool) bool {
+func (c *Conn) arrived(f frame) bool {
+	isRequest := f.ID != nil
 	m, ok := c.reg.methods[f.Method]
 	if !ok || m.from != c.peer || m.request != isRequest {
-		return c.reject(f, isRequest, codeMethodNotFound, fmt.Errorf("method not found: no %s %q from the %s", kindOf(isRequest), f.Method, c.peer))
+		return c.reject(f, codeMethodNotFound, fmt.Errorf("method not found: no %s %q from the %s", kindOf(isRequest), f.Method, c.peer))
 	}
 	msg, err := m.params(f.Params)
 	if err != nil {
-		return c.reject(f, isRequest, codeInvalidParams, fmt.Errorf("invalid params of %q: %w", f.Method, err))
+		return c.reject(f, codeInvalidParams, fmt.Errorf("invalid params of %q: %w", f.Method, err))
 	}
 	in := session.Inbound{Message: msg}
 	if isRequest {
 		ctx, cancel := context.WithCancel(c.ctx)
-		r := &request{c: c, id: f.ID, key: key, cancel: cancel}
+		r := &request{c: c, id: *f.ID, name: f.Method, m: m, cancel: cancel}
 		c.mu.Lock()
-		c.served[key] = r
+		c.served[r.id] = r
 		c.mu.Unlock()
 		in.Context, in.Answer = ctx, r
 	}
@@ -404,9 +386,9 @@ func kindOf(isRequest bool) string {
 
 // reject logs a message that is not delivered, and answers it when it is a
 // request: nothing undecoded reaches the other side.
-func (c *Conn) reject(f frame, isRequest bool, code int, err error) bool {
+func (c *Conn) reject(f frame, code int, err error) bool {
 	c.log.Printf("acp: dropped a message from the %s: %v", c.peer, err)
-	if isRequest {
+	if f.ID != nil {
 		if err := c.write(frame{ID: f.ID, Error: &Error{Code: code, Message: err.Error()}}, nil); err != nil {
 			c.log.Printf("acp: could not answer the rejected request %s: %v", f.ID, err)
 		}
@@ -418,18 +400,24 @@ func (c *Conn) reject(f frame, isRequest bool, code int, err error) bool {
 // its ID.
 type request struct {
 	c        *Conn
-	id       json.RawMessage
-	key      string
+	id       ID
+	name     string
+	m        method
 	cancel   context.CancelFunc
 	answered bool // under c.mu
 }
 
+// Return answers with msg, which a message of any type may be when it is the
+// result of the request's method and passes the check an answer read does.
 func (r *request) Return(msg session.Message) error {
-	w, ok := msg.(wire)
-	if !ok {
-		return r.Fail(fmt.Errorf("hermod: a %T is no answer of acp's", msg))
+	result := carried(msg)
+	if reflect.TypeOf(result) != r.m.resultType {
+		return r.Fail(fmt.Errorf("hermod: a %T is no answer to %s", result, r.name))
 	}
-	return r.finish(frame{}, w.params())
+	if err := validate(result); err != nil {
+		return r.Fail(fmt.Errorf("hermod: an invalid answer to %s: %w", r.name, err))
+	}
+	return r.finish(frame{}, result)
 }
 
 func (r *request) Reply(result session.Result) error {
@@ -461,8 +449,8 @@ func (r *request) finish(f frame, v any) error {
 	r.c.mu.Lock()
 	done := r.answered
 	r.answered = true
-	if r.c.served[r.key] == r {
-		delete(r.c.served, r.key)
+	if r.c.served[r.id] == r {
+		delete(r.c.served, r.id)
 	}
 	r.c.mu.Unlock()
 	r.cancel()
@@ -472,6 +460,6 @@ func (r *request) finish(f frame, v any) error {
 	case r.c.ctx.Err() != nil:
 		return nil
 	}
-	f.ID = r.id
+	f.ID = &r.id
 	return r.c.write(f, v)
 }

@@ -64,7 +64,7 @@ func TestConnRejects(t *testing.T) {
 			e.send(t, tc.line)
 			if tc.wantID != "" {
 				f := frameOf(t, e.next(t))
-				if string(f.ID) != tc.wantID || f.Error == nil || f.Error.Code != tc.wantCode {
+				if fmt.Sprint(f.ID) != tc.wantID || f.Error == nil || f.Error.Code != tc.wantCode {
 					t.Errorf("answered %s with %+v, want %s with code %d", f.ID, f.Error, tc.wantID, tc.wantCode)
 				}
 			}
@@ -334,7 +334,7 @@ func TestPerHopIDs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client := dial(t, Client)
 			adapters := []*farEnd{dial(t, Agent), dial(t, Agent)}
-			sent := map[string]*farEnd{}
+			sent := map[ID]*farEnd{}
 			for i, a := range adapters {
 				a.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"method":"fs/read_text_file","params":{"sessionId":"s%d","path":"/p"}}`, tc.id, i))
 				in := a.inbound(t)
@@ -349,10 +349,10 @@ func TestPerHopIDs(t *testing.T) {
 					t.Fatalf("Call: %v", err)
 				}
 				req := frameOf(t, client.next(t))
-				if _, taken := sent[string(req.ID)]; taken {
+				if _, taken := sent[*req.ID]; taken {
 					t.Fatalf("the client's connection wrote a second request under %s", req.ID)
 				}
-				sent[string(req.ID)] = a
+				sent[*req.ID] = a
 			}
 			for id, a := range sent {
 				client.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"content":"for %s"}}`, id, id))
@@ -413,6 +413,59 @@ func TestConnEnds(t *testing.T) {
 			}
 			if fmt.Sprint(kinds) != fmt.Sprint(tc.wantKinds) || (c.Err() != nil) != tc.wantErr {
 				t.Errorf("delivered %v, ended with %v, want %v and an error: %v", kinds, c.Err(), tc.wantKinds, tc.wantErr)
+			}
+		})
+	}
+}
+
+// foreignParams is a session.Message of a type of its own, as another
+// package's may be, which a registry may register as a method's params.
+type foreignParams struct {
+	Title string `json:"title" acp:"required"`
+}
+
+func (foreignParams) Kind() session.Kind                                       { return session.Pass }
+func (foreignParams) Chat() session.ChatID                                     { return "" }
+func (foreignParams) Dir() session.Path                                        { return "" }
+func (p foreignParams) Mapped(func(session.Path) session.Path) session.Message { return p }
+func (foreignParams) Result() session.Result                                   { return nil }
+
+// unregisteredParams is a session.Message no registry registers.
+type unregisteredParams struct{ foreignParams }
+
+// TestConnSends writes any session.Message whose Go type is the params of one
+// of its registry's methods and passes the check a message read does, and
+// writes nothing for any other.
+func TestConnSends(t *testing.T) {
+	const foreignMethod = "_test/foreign"
+	cases := []struct {
+		name     string
+		msg      func(t *testing.T) session.Message
+		wantLine string // "" for none, and an error
+	}{
+		{"a message acp read", func(t *testing.T) session.Message { return read(t, "session/cancel", false, `{"sessionId":"s1"}`) },
+			`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s1"}}`},
+		{"a message of another type, registered", func(*testing.T) session.Message { return foreignParams{Title: "t"} },
+			`{"jsonrpc":"2.0","method":"` + foreignMethod + `","params":{"title":"t"}}`},
+		{"a message of another type, registered and invalid", func(*testing.T) session.Message { return foreignParams{} }, ""},
+		{"a message of another type, unregistered", func(*testing.T) session.Message { return unregisteredParams{foreignParams{Title: "t"}} }, ""},
+		{"a request's params", func(t *testing.T) session.Message {
+			return read(t, "session/prompt", false, `{"sessionId":"s1","prompt":[]}`)
+		}, ""},
+		{"no message", func(*testing.T) session.Message { return nil }, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := Standard()
+			Notification[foreignParams](reg, foreignMethod, Client)
+			var out safeBuffer
+			c := NewConn(context.Background(), strings.NewReader(""), &out, reg, Agent, testLogger())
+			err := c.Notify(tc.msg(t))
+			if (err != nil) != (tc.wantLine == "") {
+				t.Fatalf("Notify: %v, want an error: %v", err, tc.wantLine == "")
+			}
+			if got := strings.TrimSpace(out.String()); tc.wantLine == "" && got != "" || tc.wantLine != "" && !sameJSON(t, got, tc.wantLine) {
+				t.Errorf("wrote %q, want %q", got, tc.wantLine)
 			}
 		})
 	}

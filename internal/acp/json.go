@@ -6,18 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
-
-	"github.com/zerlok/hermod/internal/pathmap"
 )
 
-// validator is a type that checks the members ACP requires of it. encoding/json
-// reads a missing member as its zero value, which would let a message that
-// lacks, say, its cwd pass as one naming the empty directory.
-type validator interface{ Validate() error }
-
-// decode reads b into v and checks it with v's own Validate, when it has one.
+// decode reads b into v, which points to a value of one of ACP's types, and
+// then checks it whole.
 func decode(b []byte, v any) error {
 	if isNull(b) {
 		return errors.New("null where a value is required")
@@ -25,10 +20,7 @@ func decode(b []byte, v any) error {
 	if err := json.Unmarshal(b, v); err != nil {
 		return err
 	}
-	if x, ok := v.(validator); ok {
-		return x.Validate()
-	}
-	return nil
+	return validate(v)
 }
 
 // check is the first of errs that is not nil.
@@ -49,39 +41,30 @@ func need(present bool, member string) error {
 	return fmt.Errorf("%s is required", member)
 }
 
-// in is err, from checking member, prefixed with its name.
+// in is err, from checking member, prefixed with its name: an item's index
+// follows its list's name, as in locations[0], and any other member's name is
+// set off by a colon. A member of no name of its own, "", adds none.
 func in(member string, err error) error {
-	if err != nil {
-		return fmt.Errorf("%s: %w", member, err)
+	if err == nil || member == "" {
+		return err
 	}
-	return nil
-}
-
-// valid checks v, a value of one of ACP's types, when the type has a Validate.
-func valid(v any) error {
-	if x, ok := v.(validator); ok {
-		return x.Validate()
-	}
-	return nil
-}
-
-// opt checks the member at p, when it is given.
-func opt[T any](member string, p *T) error {
-	if p == nil {
-		return nil
-	}
-	return in(member, valid(*p))
-}
-
-// each checks every item of the list member.
-func each[T any](member string, items []T) error {
-	for i, item := range items {
-		if err := valid(item); err != nil {
-			return fmt.Errorf("%s[%d]: %w", member, i, err)
+	if inner, ok := err.(*memberError); ok {
+		if strings.HasPrefix(inner.member, "[") {
+			return &memberError{member: member + inner.member, err: inner.err}
 		}
+		return &memberError{member: member + ": " + inner.member, err: inner.err}
 	}
-	return nil
+	return &memberError{member: member, err: err}
 }
+
+// memberError is err found in the member of the path member.
+type memberError struct {
+	member string
+	err    error
+}
+
+func (e *memberError) Error() string { return e.member + ": " + e.err.Error() }
+func (e *memberError) Unwrap() error { return e.err }
 
 func isNull(b []byte) bool { return bytes.Equal(bytes.TrimSpace(b), []byte("null")) }
 
@@ -124,11 +107,9 @@ func decodeEnum[T ~string](b []byte, v *T, known ...T) error {
 	return nil
 }
 
-// A union of ACP's is an object one member of which, its tag, names the
+// A union of ACP's is an object one member of which, its key, names the
 // variant it is; its Go type has a pointer field for each variant, one of them
-// set, and lists its arms once for reading, writing and checking it. A
-// variant is checked as it is read, so a list of a union needs no check of
-// its items.
+// set, and lists its arms once for reading, writing and checking it.
 
 // arm is one variant of a union: the tag that names it, "" for the variant
 // ACP writes with no tag, how to read it into its field, and the field's
@@ -139,11 +120,15 @@ type arm struct {
 	value any
 }
 
+// union is a type of ACP's that holds one of its arms; validate rejects one
+// that holds none or more than one.
+type union interface{ arms() []arm }
+
 // armOf is the arm tag of the variant held in field.
 func armOf[T any](tag string, field **T) arm {
 	a := arm{tag: tag, read: func(b []byte) error {
 		v := new(T)
-		if err := decode(b, v); err != nil {
+		if err := json.Unmarshal(b, v); err != nil {
 			return err
 		}
 		*field = v
@@ -155,40 +140,58 @@ func armOf[T any](tag string, field **T) arm {
 	return a
 }
 
-// decodeUnion reads b into the arm its member key names, or the arm of no tag
-// when it has none, and rejects a variant the union does not have: ACP
-// reserves other values for its future variants and for extensions, whose
-// members no type here declares.
-func decodeUnion(b []byte, key string, arms []arm) error {
-	tag, ok, err := tagOf(b, key)
-	if err != nil {
+// The keys of ACP's unions, each the one member that names a variant, so that
+// encoding/json reads and writes a key as any other member.
+type (
+	typeKey struct {
+		Tag *string `json:"type,omitzero"`
+	}
+	outcomeKey struct {
+		Tag *string `json:"outcome,omitzero"`
+	}
+	sessionUpdateKey struct {
+		Tag *string `json:"sessionUpdate,omitzero"`
+	}
+	stateKey struct {
+		Tag *string `json:"state,omitzero"`
+	}
+)
+
+type unionKey interface {
+	typeKey | outcomeKey | sessionUpdateKey | stateKey
+}
+
+// keyTag is every unionKey without its member's name: Go converts between
+// struct types that differ in their field tags only, so a key's tag is read
+// and set through it.
+type keyTag struct{ Tag *string }
+
+// keyName is the member K names a variant by.
+func keyName[K unionKey]() string { return jsonName(reflect.TypeFor[K]().Field(0)) }
+
+// decodeUnion reads b into the arm its key names, or the arm of no tag when it
+// has none, and rejects a variant the union does not have: ACP reserves other
+// values for its future variants and for extensions, whose members no type
+// here declares.
+func decodeUnion[K unionKey](b []byte, arms []arm) error {
+	var key K
+	if err := json.Unmarshal(b, &key); err != nil {
 		return err
+	}
+	var tag string
+	given := keyTag(key).Tag
+	if given != nil {
+		tag = *given
 	}
 	for _, a := range arms {
 		if a.tag == tag {
 			return a.read(b)
 		}
 	}
-	if !ok {
-		return fmt.Errorf("%s is required", key)
+	if given == nil {
+		return fmt.Errorf("%s is required", keyName[K]())
 	}
-	return fmt.Errorf("%s %q is not one Hermod reads", key, tag)
-}
-
-// tagOf is the string member key of the object b; ok is false when b has none.
-func tagOf(b []byte, key string) (tag string, ok bool, err error) {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(b, &members); err != nil {
-		return "", false, err
-	}
-	raw, ok := members[key]
-	if !ok {
-		return "", false, nil
-	}
-	if err := json.Unmarshal(raw, &tag); err != nil {
-		return "", false, fmt.Errorf("%s: %w", key, err)
-	}
-	return tag, true, nil
+	return fmt.Errorf("%s %q is not one Hermod reads", keyName[K](), tag)
 }
 
 // heldArm is the one arm whose variant the union holds; a union that holds
@@ -207,26 +210,34 @@ func heldArm(arms []arm) (arm, error) {
 	return found[0], nil
 }
 
-// encodeUnion writes the variant the union holds, with its member key naming
-// it first, unless it is the variant of no tag.
-func encodeUnion(key string, arms []arm) ([]byte, error) {
+// encodeHeld writes the variant the union holds, as it is.
+func encodeHeld(arms []arm) (arm, []byte, error) {
 	a, err := heldArm(arms)
 	if err != nil {
-		return nil, err
+		return arm{}, nil, err
 	}
 	body, err := marshal(a.value)
+	return a, body, err
+}
+
+// encodeUnion writes the variant the union holds, with its key naming it
+// first, unless it is the variant of no tag.
+func encodeUnion[K unionKey](arms []arm) ([]byte, error) {
+	a, body, err := encodeHeld(arms)
 	if err != nil || a.tag == "" {
 		return body, err
 	}
-	head, err := marshal(map[string]string{key: a.tag})
+	head, err := marshal(K(keyTag{Tag: &a.tag}))
 	if err != nil {
 		return nil, err
 	}
 	if bytes.Equal(body, []byte("{}")) {
 		return head, nil
 	}
-	// NOTE: both are JSON objects, head with one member and body with at
-	// least one, so joining them inside one pair of braces is one object.
+	// NOTE: Go embeds no type parameter, so no generic struct holds a key
+	// beside the members of any variant, and the two objects are joined:
+	// head has one member and body at least one, so one pair of braces
+	// around both is one object.
 	return slices.Concat(head[:len(head)-1], []byte(","), body[1:]), nil
 }
 
@@ -237,13 +248,10 @@ func encodeUnion(key string, arms []arm) ([]byte, error) {
 type Meta map[string]any
 
 // Extensible is embedded by every type of ACP's, to declare its _meta: as an
-// untagged embedded field, its _meta is a member of the type's own object, and
-// its mapPaths maps it for a type that declares no path of its own.
+// untagged embedded field, its _meta is a member of the type's own object.
 type Extensible struct {
 	Meta Meta `json:"_meta,omitzero"`
 }
-
-func (e *Extensible) mapPaths(m mapper) { m.meta(&e.Meta) }
 
 func (m *Meta) UnmarshalJSON(b []byte) error {
 	var members map[string]any
@@ -292,13 +300,25 @@ const (
 // member at all.
 func (n Nullable[T]) IsZero() bool { return n.state == leftOut }
 
+// isGiven reports whether the member holds a value, neither left out nor null.
+func (n Nullable[T]) isGiven() bool { return n.state == given }
+
+// held is the value, for the walkers to reach into, when it is given; the
+// zero reflect.Value otherwise.
+func (n *Nullable[T]) held() reflect.Value {
+	if n.state != given {
+		return reflect.Value{}
+	}
+	return reflect.ValueOf(&n.value).Elem()
+}
+
 func (n *Nullable[T]) UnmarshalJSON(b []byte) error {
 	if isNull(b) {
 		*n = Nullable[T]{state: null}
 		return nil
 	}
 	var v T
-	if err := decode(b, &v); err != nil {
+	if err := json.Unmarshal(b, &v); err != nil {
 		return err
 	}
 	*n = Nullable[T]{value: v, state: given}
@@ -310,106 +330,6 @@ func (n Nullable[T]) MarshalJSON() ([]byte, error) {
 		return []byte("null"), nil
 	}
 	return marshal(n.value)
-}
-
-// pather is a type of ACP's that maps the fields it declares as paths, and
-// its _meta and any other field ACP leaves free-form. Mapped hands it a copy of
-// a message, which it maps in place; each field it maps gets a new value, so
-// the message it was copied from keeps its own. A text that only mentions a
-// path, such as a prompt or a title, says what its writer wrote and is not
-// mapped.
-type pather interface{ mapPaths(m mapper) }
-
-// mapper is the path function Mapped is handed.
-type mapper func(string) string
-
-// path maps a field that holds an absolute path.
-func (m mapper) path(p *string) { *p = m(*p) }
-
-func (m mapper) optPath(p **string) {
-	if *p != nil {
-		s := m(**p)
-		*p = &s
-	}
-}
-
-func (m mapper) paths(p *[]string) {
-	if *p == nil {
-		return
-	}
-	out := make([]string, len(*p))
-	for i, s := range *p {
-		out[i] = m(s)
-	}
-	*p = out
-}
-
-// uri maps a field that holds a URI, which names a file by a file URI.
-func (m mapper) uri(p *string) { *p = mapFileURI(*p, m) }
-
-func (m mapper) optURI(p **string) {
-	if *p != nil {
-		s := mapFileURI(**p, m)
-		*p = &s
-	}
-}
-
-// meta maps every string of a _meta.
-func (m mapper) meta(p *Meta) {
-	if *p == nil {
-		return
-	}
-	// NOTE: pathmap.Value returns a map[string]any for one, so the assertion
-	// holds.
-	*p = pathmap.Value(map[string]any(*p), m.anyString).(map[string]any)
-}
-
-// value maps every string of a free-form value.
-func (m mapper) value(p *Value) { p.value = pathmap.Value(p.value, m.anyString) }
-
-// anyString maps a string of a free-form value: a file URI as one, and any
-// other string as a path, which the path map leaves as it is unless it lies
-// under a root.
-func (m mapper) anyString(s string) string {
-	if strings.HasPrefix(s, fileScheme+"://") {
-		return mapFileURI(s, m)
-	}
-	return m(s)
-}
-
-// mapOpt maps an optional field into a new value.
-func mapOpt[T any, P interface {
-	*T
-	pather
-}](m mapper, p **T) {
-	if *p == nil {
-		return
-	}
-	v := **p
-	P(&v).mapPaths(m)
-	*p = &v
-}
-
-// mapEach maps every item of a list into a new list.
-func mapEach[T any, P interface {
-	*T
-	pather
-}](m mapper, items *[]T) {
-	if *items == nil {
-		return
-	}
-	out := slices.Clone(*items)
-	for i := range out {
-		P(&out[i]).mapPaths(m)
-	}
-	*items = out
-}
-
-// mapNullable maps a Nullable's value when it is given.
-func mapNullable[T any](n *Nullable[T], mapValue func(*T)) {
-	if n.state == given {
-		mapValue(&n.value)
-	}
 }
 
 const fileScheme = "file"

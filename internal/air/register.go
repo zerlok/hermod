@@ -1,8 +1,6 @@
 package air
 
 import (
-	"errors"
-
 	"github.com/zerlok/hermod/internal/acp"
 	"github.com/zerlok/hermod/internal/session"
 )
@@ -32,17 +30,7 @@ type UnarchiveResult struct{ acp.EmptyResult }
 // RenameParams give a chat a title.
 type RenameParams struct {
 	acp.ChatParams
-	Title string `json:"title"`
-}
-
-func (p RenameParams) Validate() error {
-	if err := p.ChatParams.Validate(); err != nil {
-		return err
-	}
-	if p.Title == "" {
-		return errors.New("title is required")
-	}
-	return nil
+	Title string `json:"title" acp:"required"`
 }
 
 // RenameResult answers a _session/rename.
