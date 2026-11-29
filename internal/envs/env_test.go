@@ -183,11 +183,11 @@ func TestSecretsPrintMasked(t *testing.T) {
 		hidden string // "" when nothing must be hidden
 		want   string
 	}{
-		{"vars %v", func() string { return fmt.Sprintf("%v", vars) }, credential, "env.Vars[ANTHROPIC_API_KEY=secret.Token(redacted) A=1]"},
-		{"vars %#v", func() string { return fmt.Sprintf("%#v", vars) }, credential, "env.Vars[ANTHROPIC_API_KEY=secret.Token(redacted) A=1]"},
-		{"vars %q", func() string { return fmt.Sprintf("%q", vars) }, credential, "env.Vars[ANTHROPIC_API_KEY=secret.Token(redacted) A=1]"},
-		{"vars in a struct %+v", func() string { return fmt.Sprintf("%+v", struct{ E Vars }{vars}) }, credential, "{E:env.Vars[ANTHROPIC_API_KEY=secret.Token(redacted) A=1]}"},
-		{"vars JSON", func() string { b, _ := json.Marshal(struct{ E Vars }{vars}); return string(b) }, credential, `{"E":"env.Vars[ANTHROPIC_API_KEY=secret.Token(redacted) A=1]"}`},
+		{"vars %v", func() string { return fmt.Sprintf("%v", vars) }, credential, "envs.Vars[ANTHROPIC_API_KEY=secret.Token(redacted) A=1]"},
+		{"vars %#v", func() string { return fmt.Sprintf("%#v", vars) }, credential, "envs.Vars[ANTHROPIC_API_KEY=secret.Token(redacted) A=1]"},
+		{"vars %q", func() string { return fmt.Sprintf("%q", vars) }, credential, "envs.Vars[ANTHROPIC_API_KEY=secret.Token(redacted) A=1]"},
+		{"vars in a struct %+v", func() string { return fmt.Sprintf("%+v", struct{ E Vars }{vars}) }, credential, "{E:envs.Vars[ANTHROPIC_API_KEY=secret.Token(redacted) A=1]}"},
+		{"vars JSON", func() string { b, _ := json.Marshal(struct{ E Vars }{vars}); return string(b) }, credential, `{"E":"envs.Vars[ANTHROPIC_API_KEY=secret.Token(redacted) A=1]"}`},
 		{"items %v", func() string { return fmt.Sprintf("%v", slices.Collect(vars.Items())) }, credential, "[ANTHROPIC_API_KEY=secret.Token(redacted) A=1]"},
 		{"items %#v", func() string { return fmt.Sprintf("%#v", slices.Collect(vars.Items())) }, credential, `[]envs.Var{"ANTHROPIC_API_KEY=secret.Token(redacted)", "A=1"}`},
 		{"items JSON", func() string { b, _ := json.Marshal(slices.Collect(vars.Items())); return string(b) }, credential, `["ANTHROPIC_API_KEY=secret.Token(redacted)","A=1"]`},
@@ -197,7 +197,7 @@ func TestSecretsPrintMasked(t *testing.T) {
 		{"secret JSON", func() string { b, _ := json.Marshal(value); return string(b) }, credential, `"secret.Token(redacted)"`},
 		{"plain %q", func() string { return fmt.Sprintf("%q", plain) }, "", `"1"`},
 		{"plain %5s", func() string { return fmt.Sprintf("%5s", plain) }, "", "    1"},
-		{"environ masks every value", func() string { return Parse([]string{"HOME=/home/u"}).String() }, "/home/u", "env.Vars[HOME=secret.Token(redacted)]"},
+		{"environ masks every value", func() string { return Parse([]string{"HOME=/home/u"}).String() }, "/home/u", "envs.Vars[HOME=secret.Token(redacted)]"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

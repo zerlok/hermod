@@ -1,4 +1,4 @@
-// Package env holds variables as key and value pairs, and is the one place
+// Package envs holds variables as key and value pairs, and is the one place
 // that splits and joins KEY=VALUE. A value may be a secret.Token, which prints
 // as a mask wherever the variables are formatted, so a dry-run plan, a log
 // line or an error that shows them never shows a credential.
@@ -273,7 +273,7 @@ func (vs Vars) ToMap(render func(Value) string) map[string]string {
 // String renders the variables as KEY=VALUE entries with every secret masked.
 func (vs Vars) String() string {
 	var buf bytes.Buffer
-	buf.WriteString("env.Vars[")
+	buf.WriteString("envs.Vars[")
 	buf.WriteString(strings.Join(vs.ToSlice(Value.String), " "))
 	buf.WriteString("]")
 	return buf.String()
