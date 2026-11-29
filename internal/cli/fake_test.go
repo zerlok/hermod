@@ -206,6 +206,7 @@ func newApp(t *testing.T, s setup) (app, *recorder) {
 			for in := range req.Client.In {
 				r.received = append(r.received, in.Message.Kind())
 			}
+			close(req.Client.Out) // as Serve does once it returns
 			return nil
 		},
 		configure: func(req air.Request) (air.Result, error) {

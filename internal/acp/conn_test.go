@@ -446,9 +446,9 @@ func (foreignParams) Result() proxy.Result                               { retur
 // unregisteredParams is a proxy.Message no registry registers.
 type unregisteredParams struct{ foreignParams }
 
-// TestConnSends writes any proxy.Message whose Go type is the params of one
+// TestConnSends encodes any proxy.Message whose Go type is the params of one
 // of its registry's methods and passes the check a message read does, and
-// writes nothing for any other.
+// refuses any other.
 func TestConnSends(t *testing.T) {
 	const foreignMethod = "_test/foreign"
 	cases := []struct {
@@ -471,13 +471,12 @@ func TestConnSends(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := Standard()
 			Notification[foreignParams](reg, foreignMethod, Client)
-			var out safeBuffer
-			c := NewConn(context.Background(), strings.NewReader(""), &out, reg, Agent, testLogger())
-			err := c.notify(tc.msg(t))
+			c := NewConn(context.Background(), strings.NewReader(""), discardWriter{}, reg, Agent, testLogger())
+			data, err := c.notification(tc.msg(t))
 			if (err != nil) != (tc.wantLine == "") {
-				t.Fatalf("notify: %v, want an error: %v", err, tc.wantLine == "")
+				t.Fatalf("notification: %v, want an error: %v", err, tc.wantLine == "")
 			}
-			if got := strings.TrimSpace(out.String()); tc.wantLine == "" && got != "" || tc.wantLine != "" && !sameJSON(t, got, tc.wantLine) {
+			if got := strings.TrimSpace(string(data)); tc.wantLine == "" && got != "" || tc.wantLine != "" && !sameJSON(t, got, tc.wantLine) {
 				t.Errorf("wrote %q, want %q", got, tc.wantLine)
 			}
 		})

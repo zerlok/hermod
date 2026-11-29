@@ -7,7 +7,6 @@ import (
 	"io"
 	"log"
 	"path"
-	"sync"
 
 	"github.com/zerlok/hermod/internal/acp"
 	"github.com/zerlok/hermod/internal/agent"
@@ -124,27 +123,31 @@ func (s Server) Connect(ctx context.Context) (proxy.Connection, error) {
 		cancel()
 		return nil, fmt.Errorf("claude: start the adapter: %w", err)
 	}
-	home := acp.NewConn(cctx, out, in, s.cfg.ACP, acp.Agent, s.log).Channel()
 	c := &connection{
-		server:   s,
-		ctx:      cctx,
-		cancel:   cancel,
-		in:       make(chan proxy.Inbound),
-		out:      make(chan proxy.Outbound, proxy.OutBuffer),
-		home:     home,
-		hellos:   map[proxy.Token]bool{},
-		lists:    map[proxy.Token]pathmap.Map{},
-		projects: map[proxy.Path]*project{},
+		server:       s,
+		ctx:          cctx,
+		cancel:       cancel,
+		in:           make(chan proxy.Inbound),
+		out:          make(chan proxy.Outbound, proxy.OutBuffer),
+		home:         acp.NewConn(cctx, out, in, s.cfg.ACP, acp.Agent, s.log).Channel(),
+		finds:        make(chan find),
+		joins:        make(chan join),
+		fromProjects: make(chan proxy.Inbound),
+		forgets:      make(chan forget),
+		mapped:       make(chan mapped),
+		done:         make(chan struct{}),
+		hellos:       map[proxy.Token]bool{},
+		lists:        map[proxy.Token]pathmap.Map{},
+		projects:     map[proxy.Path]*project{},
 	}
-	c.senders.Add(1)
-	go c.fromHome(in, wait)
-	go c.fromProxy()
-	go c.closeIn()
+	go c.run(in, wait)
 	return c, nil
 }
 
 // connection is one client's connection to Claude: the home adapter, and the
-// projects whose chats the client opened.
+// projects whose chats the client opened. One loop owns what it keeps: the
+// proxy, the home adapter, the projects and the lookups of Chat reach it on
+// channels.
 type connection struct {
 	server Server
 	ctx    context.Context // ends with the connection, and every project with it
@@ -153,88 +156,209 @@ type connection struct {
 	out    chan proxy.Outbound // from the proxy
 	home   proxy.Channel
 
-	// senders are what sends on in: the home adapter's reader and every
-	// project's; in closes once they all have ended.
-	senders sync.WaitGroup
+	finds        chan find          // Chat's lookups of a directory's project
+	joins        chan join          // projects attached, to be held
+	fromProjects chan proxy.Inbound // what a project's adapter sent of no chat it holds
+	forgets      chan forget        // projects given up, or whose loop returned
+	mapped       chan mapped        // lists whose directory is mapped to the remote
+	done         chan struct{}      // closed once the loop has returned
 
-	mu       sync.Mutex
+	// The loop's own.
 	hello    proxy.Message // the client's, as every adapter is greeted with it
 	offered  proxy.Handshake
 	hellos   map[proxy.Token]bool        // the hellos passed on to the home adapter
 	lists    map[proxy.Token]pathmap.Map // the lists passed on, by the map their answers go back by
-	projects map[proxy.Path]*project
-	ending   bool // no project joins the senders any more
+	projects map[proxy.Path]*project     // by directory, until given up
+	live     int                         // projects joined whose loop has not returned
+	mapping  int                         // lists whose directory is being mapped
+	toProxy  []proxy.Inbound             // what In has not taken yet, in order
+}
+
+// find is a lookup of dir's project.
+type find struct {
+	dir   proxy.Path
+	reply chan held
+}
+
+// held is what a lookup finds: the project, nil when none is held, and what
+// a new one's adapter is greeted with and must cover.
+type held struct {
+	project *project
+	hello   proxy.Message
+	offered proxy.Handshake
+}
+
+// join is a project attached, to be held; false comes back once the
+// connection is ending.
+type join struct {
+	project *project
+	reply   chan bool
+}
+
+// forget is a project no longer found by its directory: last once its loop
+// has returned, and it sends nothing more.
+type forget struct {
+	project *project
+	last    bool
+}
+
+// mapped is a list whose directory was mapped to the remote, or why it was
+// not.
+type mapped struct {
+	list  proxy.Outbound
+	paths pathmap.Map
+	err   error
 }
 
 func (c *connection) Channel() proxy.Channel {
 	return proxy.Channel{In: c.in, Out: c.out, Err: func() error { return nil }}
 }
 
-// fromProxy passes on what the proxy sends of no chat to the home adapter: the
-// client's hello without its own workstation's capabilities, and a list with
-// its directory mapped to the remote.
-func (c *connection) fromProxy() {
-	defer close(c.home.Out)
-	for o := range c.out {
-		if o.Request == 0 || o.Message == nil {
-			c.home.Out <- o
-			continue
+// run is the loop: it waits for whatever comes first of what the proxy or the
+// home adapter sends, a list mapped, a project's message, join or end, a
+// lookup, and the connection's end. It reads the home adapter only once In
+// has taken what came before. The home adapter's Out closes once the proxy's
+// does and no list is being mapped; In closes once the connection has ended,
+// the home adapter with it, and no project sends any more.
+func (c *connection) run(stdin io.Closer, wait func() error) {
+	defer close(c.done)
+	out := (<-chan proxy.Outbound)(c.out)
+	homeIn := c.home.In
+	ending := c.ctx.Done()
+	homeOutClosed, inClosed := false, false
+	for {
+		if out == nil && c.mapping == 0 && !homeOutClosed {
+			close(c.home.Out)
+			homeOutClosed = true
 		}
-		switch o.Message.Kind() {
-		case proxy.Connect:
-			hello := acp.WithoutClientCapabilities(o.Message) // the claude should provide capabilities; for now acp knows which capabilities should be dropped (terminal & fs)
-			c.mu.Lock()
-			c.hello = hello
-			c.hellos[o.Request] = true
-			c.mu.Unlock()
-			o.Message = hello
-		case proxy.List:
-			if o.Message.Dir() == "" {
-				c.send(proxy.Inbound{Answers: o.Request, Err: errors.New("claude: a list names no directory")})
+		if !inClosed && ending == nil && homeIn == nil && c.live == 0 && c.mapping == 0 && len(c.toProxy) == 0 {
+			close(c.in)
+			inClosed = true
+		}
+		if inClosed && homeOutClosed {
+			return
+		}
+		var (
+			fromHome <-chan proxy.Inbound
+			toProxy  chan<- proxy.Inbound
+			next     proxy.Inbound
+		)
+		if len(c.toProxy) > 0 {
+			toProxy, next = c.in, c.toProxy[0]
+		} else {
+			fromHome = homeIn
+		}
+		select {
+		case <-ending:
+			ending = nil
+		case o, ok := <-out:
+			if !ok {
+				out = nil
 				continue
 			}
-			paths, err := c.server.deps.paths(c.ctx, string(o.Message.Dir()))
-			if err != nil {
-				c.send(proxy.Inbound{Answers: o.Request, Err: err})
+			c.fromProxy(o)
+		case m := <-c.mapped:
+			c.mapping--
+			c.listMapped(m)
+		case in, ok := <-fromHome:
+			if !ok {
+				homeIn = nil
+				go c.homeEnded(stdin, wait)
 				continue
 			}
-			c.mu.Lock()
-			c.lists[o.Request] = paths
-			c.mu.Unlock()
-			o.Message = o.Message.Mapped(toRemote(paths))
+			c.fromHome(in)
+		case toProxy <- next:
+			c.toProxy = c.toProxy[1:]
+		case f := <-c.finds:
+			f.reply <- held{project: c.projects[f.dir], hello: c.hello, offered: c.offered}
+		case j := <-c.joins:
+			ok := c.ctx.Err() == nil
+			if ok {
+				c.projects[j.project.dir] = j.project
+				c.live++
+			}
+			j.reply <- ok
+		case in := <-c.fromProjects:
+			c.toProxy = append(c.toProxy, in)
+		case f := <-c.forgets:
+			if c.projects[f.project.dir] == f.project {
+				delete(c.projects, f.project.dir)
+			}
+			if f.last {
+				c.live--
+			}
 		}
-		c.home.Out <- o
 	}
+}
+
+// fromProxy passes on what the proxy sends of no chat to the home adapter: the
+// client's hello without its own workstation's capabilities, and a list once
+// its directory is mapped to the remote.
+func (c *connection) fromProxy(o proxy.Outbound) {
+	if o.Request == 0 || o.Message == nil {
+		c.home.Out <- o
+		return
+	}
+	switch o.Message.Kind() {
+	case proxy.Connect:
+		hello := acp.WithoutClientCapabilities(o.Message) // the claude should provide capabilities; for now acp knows which capabilities should be dropped (terminal & fs)
+		c.hello = hello
+		c.hellos[o.Request] = true
+		o.Message = hello
+	case proxy.List:
+		if o.Message.Dir() == "" {
+			c.toProxy = append(c.toProxy, proxy.Inbound{Answers: o.Request, Err: errors.New("claude: a list names no directory")})
+			return
+		}
+		// NOTE: mapped off the loop, since it may ask the remote.
+		c.mapping++
+		go func() {
+			paths, err := c.server.deps.paths(c.ctx, string(o.Message.Dir()))
+			c.mapped <- mapped{list: o, paths: paths, err: err}
+		}()
+		return
+	}
+	c.home.Out <- o
+}
+
+// listMapped passes a list on to the home adapter with its directory mapped,
+// or answers it with why it could not be.
+func (c *connection) listMapped(m mapped) {
+	if m.err != nil {
+		c.toProxy = append(c.toProxy, proxy.Inbound{Answers: m.list.Request, Err: m.err})
+		return
+	}
+	c.lists[m.list.Request] = m.paths
+	m.list.Message = m.list.Message.Mapped(toRemote(m.paths))
+	c.home.Out <- m.list
 }
 
 // fromHome passes on what the home adapter sends: the answer to the hello,
 // whose handshake every project's adapter must cover, and a list's answer
-// mapped back. Its end is the connection's.
-func (c *connection) fromHome(stdin io.Closer, wait func() error) {
-	defer c.senders.Done()
-	for in := range c.home.In {
-		if in.Answers != 0 {
-			c.mu.Lock()
-			hello := c.hellos[in.Answers]
-			paths, listed := c.lists[in.Answers]
-			delete(c.hellos, in.Answers)
-			delete(c.lists, in.Answers)
-			c.mu.Unlock()
-			switch {
-			case hello && in.Err == nil:
-				if got, ok := in.Message.Result().(proxy.HandshakeResult); ok {
-					c.mu.Lock()
-					c.offered = got.Handshake
-					c.mu.Unlock()
-				}
-			case listed && in.Err == nil:
-				in.Message = in.Message.Mapped(toLocal(paths))
-			case listed:
-				in.Err = mapError(in.Err, toLocal(paths))
+// mapped back.
+func (c *connection) fromHome(in proxy.Inbound) {
+	if in.Answers != 0 {
+		hello := c.hellos[in.Answers]
+		paths, listed := c.lists[in.Answers]
+		delete(c.hellos, in.Answers)
+		delete(c.lists, in.Answers)
+		switch {
+		case hello && in.Err == nil:
+			if got, ok := in.Message.Result().(proxy.HandshakeResult); ok {
+				c.offered = got.Handshake
 			}
+		case listed && in.Err == nil:
+			in.Message = in.Message.Mapped(toLocal(paths))
+		case listed:
+			in.Err = mapError(in.Err, toLocal(paths))
 		}
-		c.send(in)
 	}
+	c.toProxy = append(c.toProxy, in)
+}
+
+// homeEnded waits for the home adapter once its connection has ended: its end
+// is the connection's.
+func (c *connection) homeEnded(stdin io.Closer, wait func() error) {
 	_ = stdin.Close()
 	if err := wait(); err != nil {
 		c.server.log.Printf("the adapter in the remote's home: %v", err)
@@ -242,22 +366,13 @@ func (c *connection) fromHome(stdin io.Closer, wait func() error) {
 	c.cancel()
 }
 
-// closeIn closes in once the connection has ended and nothing sends on it.
-func (c *connection) closeIn() {
-	<-c.ctx.Done()
-	c.mu.Lock()
-	c.ending = true
-	c.mu.Unlock()
-	c.senders.Wait()
-	close(c.in)
-}
-
-// send hands the proxy in.
-func (c *connection) send(in proxy.Inbound) { c.in <- in }
+// errClosed is a lookup or a join once the connection has ended.
+var errClosed = errors.New("claude: the connection is closed")
 
 // Chat is the Channel of the chat msg is for, in the project of its
 // directory: the one an open names, else the one the program says the chat
-// runs in. The project's adapter is attached when no chat of it is held.
+// runs in. The project's adapter is attached when no chat of it is held; a
+// project given up while the chat joins it is attached anew.
 func (c *connection) Chat(ctx context.Context, msg proxy.Message) (proxy.Channel, error) {
 	dir := msg.Dir()
 	if dir == "" || msg.Kind() != proxy.Open {
@@ -267,11 +382,47 @@ func (c *connection) Chat(ctx context.Context, msg proxy.Message) (proxy.Channel
 		}
 		dir = located
 	}
-	p, err := c.project(ctx, dir)
-	if err != nil {
-		return proxy.Channel{}, err
+	for {
+		h, err := c.held(ctx, dir)
+		if err != nil {
+			return proxy.Channel{}, err
+		}
+		p := h.project
+		if p == nil {
+			if p, err = c.attach(ctx, dir, h.hello, h.offered); err != nil {
+				return proxy.Channel{}, err
+			}
+		}
+		ch, err := p.chat(ctx, msg.Chat())
+		if !errors.Is(err, errGivenUp) {
+			return ch, err
+		}
 	}
-	return p.chat(ctx, msg.Chat())
+}
+
+// held is what the loop holds for dir.
+func (c *connection) held(ctx context.Context, dir proxy.Path) (held, error) {
+	f := find{dir: dir, reply: make(chan held, 1)}
+	select {
+	case c.finds <- f:
+		return <-f.reply, nil
+	case <-c.done:
+		return held{}, errClosed
+	case <-ctx.Done():
+		return held{}, ctx.Err()
+	}
+}
+
+// join holds p as the project of its directory, and among what sends to the
+// loop; false once the connection is ending.
+func (c *connection) join(p *project) bool {
+	j := join{project: p, reply: make(chan bool, 1)}
+	select {
+	case c.joins <- j:
+		return <-j.reply
+	case <-c.done:
+		return false
+	}
 }
 
 // locate is the local directory a chat runs in, as the program says.
@@ -291,47 +442,6 @@ func (c *connection) locate(ctx context.Context, id proxy.ChatID) (proxy.Path, e
 		return "", err
 	}
 	return proxy.Path(paths.ToLocal(conv.Dir)), nil
-}
-
-// project is the project of dir, attached when none is held.
-func (c *connection) project(ctx context.Context, dir proxy.Path) (*project, error) {
-	c.mu.Lock()
-	if p, ok := c.projects[dir]; ok && !p.ending() {
-		c.mu.Unlock()
-		return p, nil
-	}
-	c.mu.Unlock()
-	return c.attach(ctx, dir)
-}
-
-// join holds p as the project of its directory, and among what sends on in;
-// false once the connection is ending.
-func (c *connection) join(p *project) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.ending {
-		return false
-	}
-	c.senders.Add(1)
-	c.projects[p.dir] = p
-	return true
-}
-
-// forget drops p once it has ended.
-func (c *connection) forget(p *project) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.projects[p.dir] == p {
-		delete(c.projects, p.dir)
-	}
-}
-
-// handshake is what the home adapter offered the client, and the hello every
-// adapter is greeted with.
-func (c *connection) handshake() (proxy.Message, proxy.Handshake) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.hello, c.offered
 }
 
 // mappedError is an error the other side answered with that names paths.

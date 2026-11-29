@@ -8,6 +8,7 @@ import (
 	"log"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zerlok/hermod/internal/acp"
 	"github.com/zerlok/hermod/internal/proxy"
@@ -63,18 +64,23 @@ func TestRegister(t *testing.T) {
 					Register(reg)
 					wantCode = tc.airCode
 				}
-				var out bytes.Buffer
-				c := acp.NewConn(context.Background(), strings.NewReader(tc.line+"\n"), &out, reg, acp.Client, log.New(io.Discard, "", 0))
+				out := make(lineWriter, 1)
+				c := acp.NewConn(context.Background(), strings.NewReader(tc.line+"\n"), out, reg, acp.Client, log.New(io.Discard, "", 0))
 				var got []proxy.Message
 				for in := range c.Channel().In {
 					got = append(got, in.Message)
 				}
 				if wantCode != 0 {
+					var line []byte
+					select {
+					case line = <-out:
+					case <-time.After(5 * time.Second):
+					}
 					var answer struct {
 						Error *acp.Error `json:"error"`
 					}
-					if err := json.Unmarshal(out.Bytes(), &answer); err != nil || answer.Error == nil || answer.Error.Code != wantCode || len(got) != 0 {
-						t.Errorf("delivered %v and wrote %s, want only an error answer %d", got, out.String(), wantCode)
+					if err := json.Unmarshal(line, &answer); err != nil || answer.Error == nil || answer.Error.Code != wantCode || len(got) != 0 {
+						t.Errorf("delivered %v and wrote %s, want only an error answer %d", got, line, wantCode)
 					}
 					return
 				}
@@ -84,4 +90,13 @@ func TestRegister(t *testing.T) {
 			})
 		}
 	}
+}
+
+// lineWriter hands a test each line the connection writes, as it writes it:
+// the connection writes after it has read, so a test waits for the line.
+type lineWriter chan []byte
+
+func (w lineWriter) Write(p []byte) (int, error) {
+	w <- bytes.Clone(p)
+	return len(p), nil
 }

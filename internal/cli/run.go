@@ -138,11 +138,14 @@ func (a app) runChat(ctx context.Context, host string, teardown time.Duration) e
 		Errors: a.adapterLog(l.home),
 		Log:    logger,
 	})
-	return a.chat(ctx,
-		proxy.WithClient(acp.NewConn(ctx, a.stdin, a.stdout, registry, acp.Client, logger).Channel()),
+	client := acp.NewConn(ctx, a.stdin, a.stdout, registry, acp.Client, logger)
+	err = a.chat(ctx,
+		proxy.WithClient(client.Channel()),
 		proxy.WithAgent(server),
 		proxy.WithLog(logger),
 	)
+	<-client.Done()
+	return err
 }
 
 // adapterLog opens the log of an adapter's stderr, by the adapter's key, as

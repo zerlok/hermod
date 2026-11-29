@@ -95,14 +95,28 @@ func newRouter(req Request) *router {
 	}
 }
 
-// The cases of the loop's select that come before the chats', in order.
-const (
-	caseDone = iota
-	caseClient
-	caseFound
-	caseConn
-	caseChats
-)
+// arm is one case of the loop's select and what handles it. A handler that
+// returns stop, or an error, ends the loop with that error.
+type arm struct {
+	c      reflect.SelectCase
+	handle func(v reflect.Value, ok bool) (stop bool, err error)
+}
+
+// recv is the arm that receives from ch, handled by handle with what it
+// received, or with ok false once ch is closed.
+func recv[T any](ch <-chan T, handle func(v T, ok bool) (stop bool, err error)) arm {
+	return arm{
+		c: reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ch)},
+		handle: func(v reflect.Value, ok bool) (bool, error) {
+			var t T
+			if ok {
+				// NOTE: v came from ch, so it is a T.
+				t = v.Interface().(T)
+			}
+			return handle(t, ok)
+		},
+	}
+}
 
 // run waits for whatever arrives first and handles it, until the client, the
 // agent's connection or ctx ends.
@@ -110,48 +124,50 @@ func (r *router) run(ctx context.Context) error {
 	r.connCtx, r.connCancel = context.WithCancel(ctx)
 	defer close(r.stopped)
 	for {
-		cases := []reflect.SelectCase{
-			{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ctx.Done())},
-			{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(r.client.ch.In)},
-			{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(r.found)},
-			{Dir: reflect.SelectRecv}, // the connection's, once there is one
-		}
-		if r.connSide != nil {
-			cases[caseConn].Chan = reflect.ValueOf(r.connSide.ch.In)
-		}
-		for _, s := range r.sides {
-			cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(s.ch.In)})
+		arms := r.arms(ctx)
+		cases := make([]reflect.SelectCase, len(arms))
+		for i, a := range arms {
+			cases[i] = a.c
 		}
 		chosen, v, ok := reflect.Select(cases)
-		var err error
-		switch chosen {
-		case caseDone:
-			return nil
-		case caseClient:
-			if !ok {
-				return r.client.ch.Ended()
-			}
-			err = r.fromClient(v.Interface().(Inbound))
-		case caseFound:
-			err = r.chatFound(v.Interface().(found))
-		case caseConn:
-			if !ok {
-				r.connSide.ended = true
-				return connectionEnded(r.connSide.ch.Ended())
-			}
-			err = r.fromConnection(v.Interface().(Inbound))
-		default:
-			s := r.sides[chosen-caseChats]
-			if !ok {
-				r.chatEnded(s)
-				continue
-			}
-			err = r.fromChat(s, v.Interface().(Inbound))
-		}
-		if err != nil {
+		if stop, err := arms[chosen].handle(v, ok); stop || err != nil {
 			return err
 		}
 	}
+}
+
+// arms are what the loop waits on now: ctx's end, the client, the chats
+// looked up, the agent's connection once there is one, and every chat.
+func (r *router) arms(ctx context.Context) []arm {
+	arms := []arm{
+		recv(ctx.Done(), func(struct{}, bool) (bool, error) { return true, nil }),
+		recv(r.client.ch.In, func(in Inbound, ok bool) (bool, error) {
+			if !ok {
+				return true, r.client.ch.Ended()
+			}
+			return false, r.fromClient(in)
+		}),
+		recv(r.found, func(f found, _ bool) (bool, error) { return false, r.chatFound(f) }),
+	}
+	if r.connSide != nil {
+		arms = append(arms, recv(r.connSide.ch.In, func(in Inbound, ok bool) (bool, error) {
+			if !ok {
+				r.connSide.ended = true
+				return true, connectionEnded(r.connSide.ch.Ended())
+			}
+			return false, r.fromConnection(in)
+		}))
+	}
+	for _, s := range r.sides {
+		arms = append(arms, recv(s.ch.In, func(in Inbound, ok bool) (bool, error) {
+			if !ok {
+				r.chatEnded(s)
+				return false, nil
+			}
+			return false, r.fromChat(s, in)
+		}))
+	}
+	return arms
 }
 
 // stop ends the agent's connection and every chat, and waits until each side

@@ -64,10 +64,14 @@ func NewRequest(opts ...Option) Request {
 // opens the agent's connection, a message of a chat goes to that chat's
 // Channel, found when it is not held yet, and every answer goes back to the
 // side whose request it answers. It returns when the client, the agent's
-// connection or ctx ends, once every side it opened has ended.
+// connection or ctx ends, once every side it opened has ended. The client's
+// Out is closed once it returns, whether it served or not.
 func Serve(ctx context.Context, opts ...Option) error {
 	req := NewRequest(opts...)
 	if req.Client.In == nil || req.Client.Out == nil || req.Agent == nil {
+		if req.Client.Out != nil {
+			close(req.Client.Out)
+		}
 		return errors.New("proxy: a client and an agent are required")
 	}
 	r := newRouter(req)

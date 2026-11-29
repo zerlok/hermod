@@ -723,8 +723,12 @@ A `Result` is a plain value of the core; the channel writes it in the protocol's
 `acp.Conn` is a JSON-RPC 2.0 connection that knows no method, and the types of the messages it carries come from
 the `Registry` it is built with. It uses the standard library only.
 
-- **A connection is a `proxy.Channel`.** One goroutine reads the wire and delivers each message on `In` in the order
-  it was read, answers among them; another writes what is put on `Out`, in order.
+- **A connection is a `proxy.Channel`.** What the peer writes is delivered on `In` in the order it was read,
+  answers among them, and what is put on `Out` is written in order. One loop owns the connection's counter and the
+  requests waiting either way: a reader hands it each line, and a writer writes each line it hands over, so the
+  loop never waits on a stream. It always takes from `Out` while the writer keeps up, and reads the next line only
+  once `In` has taken what came before. `Done` closes once `Out` is closed and what was taken from it is written,
+  so `cli` exits only after its last answer is on stdout.
 - **Each hop owns its IDs.** A request put on `Out` is written under the next ID of this connection's own counter,
   and its answer is delivered under the request's token; an answer under an ID it is not waiting on is logged and
   dropped. A request that arrives is delivered under a token of its own, and the answer put on `Out` under that
@@ -1007,7 +1011,10 @@ it serves no project, so it is given none of the caller's variables. The client'
 connection's `Channel` less the capabilities of the client's own workstation, `fs` and `terminal`, and its answer
 is the handshake the client gets. The same adapter answers every list, the directory mapped to the remote by the
 remote's path map (`workspace.Map`: an existing relay, else the root a new workspace would join, nothing leased)
-and the chats' directories mapped back. When it ends, the connection ends with it.
+and the chats' directories mapped back. When it ends, the connection ends with it. One loop owns what the
+connection keeps: the client's hello and the handshake it got, the lists waiting for their answers, and the
+projects by directory. The proxy, the home adapter, the projects and `Chat`'s lookups reach it on channels, and
+mapping a list's directory, which may ask the remote, runs off it.
 
 A chat runs in its project's adapter: one per local directory, the exact directory an `Open` names, or, for a
 chat that a message names and no project holds, the directory the agent's `Lookup` reports, mapped to the local
@@ -1027,12 +1034,14 @@ running there ends its adapter too: it cancels its attach with `session.ErrServe
 worker as it detaches ([Close](#close)). The adapter's connection ending ends the project and every chat of it.
 
 Every message to an adapter is `Mapped` to the remote's paths, and every one to the client to the local ones, by
-the project's path map; the client's answer to an adapter's question is mapped back. One goroutine per project
-reads the adapter's connection and sends each message on the `Channel` of its chat, an answer on the `Channel` of
-the chat whose request it answers, and what names no chat held on the connection's; it is the only one that sends
-on a chat's `In`, and closes it when the chat ends. Each chat's `Out` is drained by a goroutine of its own, which
-puts what the proxy sends on the adapter's connection. A `Suspend` never reaches the adapter, which would end the
-chat: it is answered with an `EmptyResult` there.
+the project's path map; the client's answer to an adapter's question is mapped back. Each project is one loop that
+waits, with `reflect.Select`, on the adapter's connection, every chat's `Out` and context, and new chats. It sends
+each message the adapter sends on the `Channel` of its chat, an answer on the `Channel` of the chat whose request it
+answers, and what names no chat held on the connection's; it holds what is not taken yet in order and reads the
+adapter only once it is, so it always takes what the proxy sends a chat, and puts it on the adapter's connection. It
+is the only sender on a chat's `In`, and closes it when the chat ends. A chat that joins a project given up
+meanwhile joins a new attach. A `Suspend` never reaches the adapter, which would end the chat: it is answered with
+an `EmptyResult` there.
 
 An adapter ends its chats when its connection ends. A worker's stdin is a FIFO that stays open with no client
 ([Line streams](#line-streams)), so to an adapter its connection never ends: a chat that nobody shows runs on, and a

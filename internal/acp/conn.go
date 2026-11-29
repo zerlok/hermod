@@ -16,7 +16,6 @@ import (
 	"log"
 	"math/rand/v2"
 	"reflect"
-	"sync"
 
 	"github.com/zerlok/hermod/internal/proxy"
 	"github.com/zerlok/hermod/internal/serder"
@@ -33,6 +32,11 @@ const cancelMethod = "$/cancel_request"
 // IDs: a request is written under this connection's next ID and its answer
 // arrives under the request's token; a request the peer writes arrives under
 // a token of its own, and its answer is written under the peer's ID.
+//
+// One loop owns what the connection keeps. A reader hands it each line read,
+// and a writer writes each line it is handed, so the loop never waits on
+// either stream: it always takes from Out, and holds what In and the writer
+// have not taken yet in order.
 type Conn struct {
 	reg  *Registry
 	peer Peer // the side that writes what the connection reads
@@ -43,15 +47,17 @@ type Conn struct {
 
 	in  chan proxy.Inbound
 	out chan proxy.Outbound
-	err error // why reading ended; set before In is closed
+	err error // why reading ended; set by the loop before In is closed
 
-	dmu    sync.Mutex // one delivery at a time, and none once In is closed
-	closed bool
+	read    chan []byte   // each line the reader read, closed once it has ended
+	readErr error         // why reading ended; set before read is closed
+	write   chan line     // each line for the writer
+	failed  chan failure  // requests the writer could not write
+	cancels chan ID       // requests whose context ended before their answer
+	stopped chan struct{} // closed once the loop has returned
+	written chan struct{} // closed once the writer has written its last line
 
-	wmu sync.Mutex // one message per line, however many writers
-	w   io.Writer
-
-	mu     sync.Mutex
+	// The loop's own.
 	next   int64
 	calls  map[ID]*call             // this side's requests, until answered
 	served map[proxy.Token]*request // the peer's requests, until answered
@@ -74,6 +80,20 @@ type request struct {
 	cancelCtx context.CancelFunc
 }
 
+// line is one message for the writer: a request's carries its ID, so a line
+// that cannot be written fails it.
+type line struct {
+	data    []byte
+	request *ID
+	what    string
+}
+
+// failure is a request the writer could not write, and why.
+type failure struct {
+	id  ID
+	err error
+}
+
 // NewConn is the connection to peer over in and out, carrying the methods of
 // reg. It ends when in ends or ctx does. It writes every message as it is
 // given: what a message says is its sender's to decide. Whoever puts on its
@@ -82,14 +102,19 @@ type request struct {
 func NewConn(ctx context.Context, in io.Reader, out io.Writer, reg *Registry, peer Peer, logger *log.Logger) *Conn {
 	ctx, end := context.WithCancel(ctx)
 	c := &Conn{
-		reg:  reg,
-		peer: peer,
-		log:  logger,
-		ctx:  ctx,
-		end:  end,
-		in:   make(chan proxy.Inbound),
-		out:  make(chan proxy.Outbound, proxy.OutBuffer),
-		w:    out,
+		reg:     reg,
+		peer:    peer,
+		log:     logger,
+		ctx:     ctx,
+		end:     end,
+		in:      make(chan proxy.Inbound),
+		out:     make(chan proxy.Outbound, proxy.OutBuffer),
+		read:    make(chan []byte),
+		write:   make(chan line),
+		failed:  make(chan failure),
+		cancels: make(chan ID),
+		stopped: make(chan struct{}),
+		written: make(chan struct{}),
 		// An adapter's line stream outlives each connection to it, so an
 		// answer to an earlier connection's request may arrive on this one:
 		// numbering from a random start keeps it from matching one of ours.
@@ -98,8 +123,9 @@ func NewConn(ctx context.Context, in io.Reader, out io.Writer, reg *Registry, pe
 		served: map[proxy.Token]*request{},
 		byID:   map[ID]proxy.Token{},
 	}
-	go c.read(in)
-	go c.writeAll()
+	go c.readAll(in)
+	go c.writeAll(out)
+	go c.run()
 	return c
 }
 
@@ -112,87 +138,168 @@ func (c *Conn) Channel() proxy.Channel {
 // ended between messages, or when its context ended.
 func (c *Conn) Err() error { return c.err }
 
-// deliver hands in to whoever reads In, unless the connection has ended.
-func (c *Conn) deliver(in proxy.Inbound) {
-	c.dmu.Lock()
-	defer c.dmu.Unlock()
-	if c.closed {
-		return
-	}
-	select {
-	case c.in <- in:
-	case <-c.ctx.Done():
+// Done is closed once Out is closed and what was taken from it is written,
+// or dropped since the connection ended: a process whose stdout is the
+// connection exits after it.
+func (c *Conn) Done() <-chan struct{} { return c.written }
+
+// queues are what the loop holds until it is taken: what goes on In, and the
+// lines for the writer, each in order.
+type queues struct {
+	in    []proxy.Inbound
+	lines []line
+}
+
+// run is the loop: it waits for whatever comes first of a line read, a
+// message on Out, In or the writer taking what is held for it, a request
+// the writer could not write or whose context ended, and the connection's
+// end. It reads the next line only once In has taken what came before, and
+// takes from Out while the writer keeps up. Once the connection has ended it
+// drops what it takes, and writes only what it held already. The writer ends
+// once Out is closed and it has taken what was held, and In closes once
+// reading has ended and In has taken what was read; the loop returns once
+// both have.
+func (c *Conn) run() {
+	defer close(c.stopped)
+	var q queues
+	reading, taking, writing, inClosed := true, true, true, false
+	done := c.ctx.Done()
+	for {
+		if !reading && len(q.in) == 0 && !inClosed {
+			close(c.in)
+			inClosed = true
+		}
+		if !taking && len(q.lines) == 0 && writing {
+			close(c.write)
+			writing = false
+		}
+		if inClosed && !writing {
+			return
+		}
+		var (
+			read   <-chan []byte
+			out    <-chan proxy.Outbound
+			in     chan<- proxy.Inbound
+			write  chan<- line
+			nextIn proxy.Inbound
+			next   line
+		)
+		if reading && len(q.in) == 0 {
+			read = c.read
+		}
+		if taking && len(q.lines) < proxy.OutBuffer {
+			out = c.out
+		}
+		if len(q.in) > 0 {
+			in, nextIn = c.in, q.in[0]
+		}
+		if writing && len(q.lines) > 0 {
+			write, next = c.write, q.lines[0]
+		}
+		select {
+		case l, ok := <-read:
+			if !ok {
+				reading = false
+				if c.ctx.Err() == nil {
+					c.err = c.readErr
+				}
+				// What was held before reading ended is still sent.
+				done = nil
+				c.end()
+				continue
+			}
+			if c.ctx.Err() == nil {
+				c.serve(&q, l)
+			}
+		case o, ok := <-out:
+			if !ok {
+				taking = false
+				continue
+			}
+			if c.ctx.Err() == nil {
+				c.take(&q, o)
+			}
+		case in <- nextIn:
+			q.in = q.in[1:]
+		case write <- next:
+			q.lines = q.lines[1:]
+		case f := <-c.failed:
+			if cl := c.answeredCall(f.id); cl != nil {
+				q.in = append(q.in, proxy.Inbound{Answers: cl.token, Err: f.err})
+			}
+		case id := <-c.cancels:
+			if cl, ok := c.calls[id]; ok {
+				l, err := c.encode(frame{Method: cancelMethod}, cancelParams{RequestID: &id})
+				if err != nil {
+					c.log.Printf("acp: cancel %s %s: %v", cl.name, id.String(), err)
+					continue
+				}
+				q.lines = append(q.lines, line{data: l, what: "a cancel of " + cl.name})
+			}
+		case <-done:
+			done = nil
+			q = queues{}
+		}
 	}
 }
 
-// writeAll writes what is put on Out, in order, until Out is closed; once the
-// connection has ended it drops it.
-func (c *Conn) writeAll() {
-	for o := range c.out {
-		if c.ctx.Err() != nil {
-			continue
-		}
-		var err error
-		switch {
-		case o.Answers != 0:
-			err = c.answer(o)
-		case o.Request != 0:
-			c.request(o)
-		default:
-			err = c.notify(o.Message)
-		}
+// take handles what was put on Out.
+func (c *Conn) take(q *queues, o proxy.Outbound) {
+	switch {
+	case o.Answers != 0:
+		l, err := c.answer(o)
 		if err != nil {
 			c.log.Printf("acp: %v", err)
+			return
 		}
+		q.lines = append(q.lines, l)
+	case o.Request != 0:
+		l, err := c.request(o)
+		if err != nil {
+			q.in = append(q.in, proxy.Inbound{Answers: o.Request, Err: err})
+			return
+		}
+		q.lines = append(q.lines, l)
+	default:
+		data, err := c.notification(o.Message)
+		if err != nil {
+			c.log.Printf("acp: %v", err)
+			return
+		}
+		q.lines = append(q.lines, line{data: data, what: "a notification"})
 	}
 }
 
-// request writes o as a request under the connection's next ID. A request
-// that cannot be written is answered with why, and one whose context ends
-// before its answer is cancelled on the wire, its answer still awaited.
-func (c *Conn) request(o proxy.Outbound) {
+// request is o as a request under the connection's next ID, waiting for its
+// answer from now on. One whose context ends before its answer is cancelled
+// on the wire, its answer still awaited.
+func (c *Conn) request(o proxy.Outbound) (line, error) {
 	name, m, params, err := c.buildOutgoing(o.Message, true)
 	if err != nil {
-		c.deliver(proxy.Inbound{Answers: o.Request, Err: err})
-		return
+		return line{}, err
 	}
-	c.mu.Lock()
 	c.next++
 	id := numberID(c.next)
+	data, err := c.encode(frame{ID: &id, Method: name}, params)
+	if err != nil {
+		return line{}, err
+	}
 	cl := &call{token: o.Request, name: name, m: m}
-	c.calls[id] = cl
-	c.mu.Unlock()
-	if err := c.write(frame{ID: &id, Method: name}, params); err != nil {
-		if c.take(id) != nil {
-			c.deliver(proxy.Inbound{Answers: o.Request, Err: err})
-		}
-		return
-	}
-	if o.Context == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.calls[id] == cl {
+	if o.Context != nil {
 		cl.stop = context.AfterFunc(o.Context, func() {
-			c.mu.Lock()
-			waiting := c.calls[id] == cl
-			c.mu.Unlock()
-			if !waiting {
-				return // its answer won
-			}
-			if err := c.write(frame{Method: cancelMethod}, cancelParams{RequestID: &id}); err != nil {
-				c.log.Printf("acp: cancel %s %s: %v", name, id.String(), err)
+			select {
+			case c.cancels <- id:
+			case <-c.stopped:
 			}
 		})
 	}
+	c.calls[id] = cl
+	return line{data: data, request: &id, what: name}, nil
 }
 
-// take removes the request id from those waiting, for its answer; nil when
-// none waits under it.
-func (c *Conn) take(id ID) *call {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+// answeredCall removes the request id from those waiting, for its answer; nil
+// when none waits under it.
+func (c *Conn) answeredCall(id ID) *call {
 	cl, ok := c.calls[id]
 	if !ok {
 		return nil
@@ -204,35 +311,34 @@ func (c *Conn) take(id ID) *call {
 	return cl
 }
 
-// notify writes msg as a notification.
-func (c *Conn) notify(msg proxy.Message) error {
+// notification is msg as a notification's line.
+func (c *Conn) notification(msg proxy.Message) ([]byte, error) {
 	name, _, params, err := c.buildOutgoing(msg, false)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.write(frame{Method: name}, params)
+	return c.encode(frame{Method: name}, params)
 }
 
-// answer writes o as the answer to the peer's request of its token: a
-// message, which must be the result of the request's method and pass the
-// check an answer read does, a Result the proxy answers itself, or an error.
-func (c *Conn) answer(o proxy.Outbound) error {
-	c.mu.Lock()
+// answer is o as the answer to the peer's request of its token: a message,
+// which must be the result of the request's method and pass the check an
+// answer read does, a Result the proxy answers itself, or an error.
+func (c *Conn) answer(o proxy.Outbound) (line, error) {
 	r, ok := c.served[o.Answers]
-	if ok {
-		delete(c.served, o.Answers)
-		delete(c.byID, r.id)
-	}
-	c.mu.Unlock()
 	if !ok {
-		return errors.New("an answer to a request the peer did not make, or that is answered already")
+		return line{}, errors.New("an answer to a request the peer did not make, or that is answered already")
 	}
+	delete(c.served, o.Answers)
+	delete(c.byID, r.id)
 	r.cancelCtx()
+	what := "the answer to " + r.name
 	result, err := c.result(r, o)
 	if err != nil {
-		return c.write(frame{ID: &r.id, Error: errorOf(err)}, nil)
+		data, err := c.encode(frame{ID: &r.id, Error: errorOf(err)}, nil)
+		return line{data: data, what: what}, err
 	}
-	return c.write(frame{ID: &r.id}, result)
+	data, err := c.encode(frame{ID: &r.id}, result)
+	return line{data: data, what: what}, err
 }
 
 // result is what o answers r with, or the error it answers with.
@@ -292,13 +398,13 @@ type cancelParams struct {
 	Extensible
 }
 
-// write writes f as one line, with v as its params or result.
-func (c *Conn) write(f frame, v any) error {
+// encode is f as one line, with v as its params or result.
+func (c *Conn) encode(f frame, v any) ([]byte, error) {
 	f.JSONRPC = jsonrpcVersion
 	if v != nil {
 		b, err := serder.MarshalJSON(v)
 		if err != nil {
-			return fmt.Errorf("acp: encode %T: %w", v, err)
+			return nil, fmt.Errorf("acp: encode %T: %w", v, err)
 		}
 		if f.Method != "" {
 			f.Params = b
@@ -306,86 +412,87 @@ func (c *Conn) write(f frame, v any) error {
 			f.Result = b
 		}
 	}
-	line, err := serder.MarshalJSON(f)
+	data, err := serder.MarshalJSON(f)
 	if err != nil {
-		return fmt.Errorf("acp: encode a message: %w", err)
+		return nil, fmt.Errorf("acp: encode a message: %w", err)
 	}
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	if _, err := c.w.Write(append(line, '\n')); err != nil {
-		return fmt.Errorf("acp: send: %w", err)
-	}
-	return nil
+	return append(data, '\n'), nil
 }
 
-// read serves each line of in until in ends. A final line without its newline
-// is served when it is a whole message, and is the error the connection ends
-// with when it is cut inside one.
-func (c *Conn) read(in io.Reader) {
+// writeAll writes each line it is handed, until the loop returns. A request
+// that cannot be written goes back to the loop, to be answered with why.
+func (c *Conn) writeAll(w io.Writer) {
+	defer close(c.written)
+	for l := range c.write {
+		_, err := w.Write(l.data)
+		if err == nil {
+			continue
+		}
+		err = fmt.Errorf("acp: send %s: %w", l.what, err)
+		if l.request == nil {
+			c.log.Print(err)
+			continue
+		}
+		select {
+		case c.failed <- failure{id: *l.request, err: err}:
+		case <-c.stopped:
+		}
+	}
+}
+
+// readAll hands the loop each line of in until in ends. A final line without
+// its newline is handed over when it is a whole message, and is the error the
+// connection ends with when it is cut inside one.
+func (c *Conn) readAll(in io.Reader) {
+	defer close(c.read)
 	r := bufio.NewReader(in)
 	for {
-		line, readErr := r.ReadBytes('\n')
-		if line = bytes.TrimSpace(line); len(line) > 0 {
-			if readErr != nil && !json.Valid(line) {
-				c.close(fmt.Errorf("acp: the connection ended inside a message: %.200s", line))
+		l, err := r.ReadBytes('\n')
+		if l = bytes.TrimSpace(l); len(l) > 0 {
+			if err != nil && !json.Valid(l) {
+				c.readErr = fmt.Errorf("acp: the connection ended inside a message: %.200s", l)
 				return
 			}
-			c.serve(line)
+			c.read <- l
 		}
-		if readErr != nil {
-			if errors.Is(readErr, io.EOF) {
-				readErr = nil
-			} else {
-				readErr = fmt.Errorf("acp: read: %w", readErr)
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				c.readErr = fmt.Errorf("acp: read: %w", err)
 			}
-			c.close(readErr)
 			return
 		}
 	}
 }
 
-// close ends the connection's context, and every served request's context
-// with it, and closes In: whoever reads it fails what it still waits for.
-func (c *Conn) close(err error) {
-	if c.ctx.Err() == nil {
-		c.err = err
-	}
-	c.end()
-	c.dmu.Lock()
-	c.closed = true
-	close(c.in)
-	c.dmu.Unlock()
-}
-
 // serve handles one line: an answer to one of this side's requests, a
 // cancel, or a message to deliver. A request has an ID; JSON-RPC's null ID
 // names none.
-func (c *Conn) serve(line []byte) {
+func (c *Conn) serve(q *queues, l []byte) {
 	var f frame
-	err := json.Unmarshal(line, &f)
+	err := json.Unmarshal(l, &f)
 	if err == nil && f.JSONRPC != jsonrpcVersion {
 		err = fmt.Errorf("version %q", f.JSONRPC)
 	}
 	if err != nil {
-		c.log.Printf("acp: dropped a line from the %s that is no JSON-RPC %s message: %v: %.200s", c.peer, jsonrpcVersion, err, line)
+		c.log.Printf("acp: dropped a line from the %s that is no JSON-RPC %s message: %v: %.200s", c.peer, jsonrpcVersion, err, l)
 		return
 	}
 	switch {
 	case f.Method == "":
-		c.buildAnswer(f)
+		c.buildAnswer(q, f)
 	case f.Method == cancelMethod && f.ID == nil:
 		c.cancel(f.Params)
 	default:
-		c.dispatch(f)
+		c.dispatch(q, f)
 	}
 }
 
 // buildAnswer delivers an answer under the token of the request it answers,
 // in its place among the messages read around it.
-func (c *Conn) buildAnswer(f frame) {
+func (c *Conn) buildAnswer(q *queues, f frame) {
 	var cl *call
 	if f.ID != nil {
-		cl = c.take(*f.ID)
+		cl = c.answeredCall(*f.ID)
 	}
 	var err error
 	switch {
@@ -407,7 +514,7 @@ func (c *Conn) buildAnswer(f frame) {
 		}
 	}
 	in.Err = err
-	c.deliver(in)
+	q.in = append(q.in, in)
 }
 
 // cancel ends the context of the peer's request that params name. The
@@ -418,43 +525,35 @@ func (c *Conn) cancel(params json.RawMessage) {
 		c.log.Printf("acp: dropped a cancel from the %s of no request: %v: %s", c.peer, err, params)
 		return
 	}
-	c.mu.Lock()
-	var r *request
 	if t, ok := c.byID[*p.RequestID]; ok {
-		r = c.served[t]
-	}
-	c.mu.Unlock()
-	if r != nil {
-		r.cancelCtx()
+		c.served[t].cancelCtx()
 	}
 }
 
 // dispatch reads a request or a notification by its method and delivers it.
 // A request whose method has no handler is answered -32601, and one whose
 // params do not read -32602; a notification either way is dropped.
-func (c *Conn) dispatch(f frame) {
+func (c *Conn) dispatch(q *queues, f frame) {
 	isRequest := f.ID != nil
 	m, ok := c.reg.methods[f.Method]
 	if !ok || m.from != c.peer || m.request != isRequest {
-		c.reject(f, codeMethodNotFound, fmt.Errorf("method not found: no %s %q from the %s", kindOf(isRequest), f.Method, c.peer))
+		c.reject(q, f, codeMethodNotFound, fmt.Errorf("method not found: no %s %q from the %s", kindOf(isRequest), f.Method, c.peer))
 		return
 	}
 	msg, err := m.params(f.Params)
 	if err != nil {
-		c.reject(f, codeInvalidParams, fmt.Errorf("invalid params of %q: %w", f.Method, err))
+		c.reject(q, f, codeInvalidParams, fmt.Errorf("invalid params of %q: %w", f.Method, err))
 		return
 	}
 	in := proxy.Inbound{Message: msg}
 	if isRequest {
 		ctx, cancel := context.WithCancel(c.ctx)
 		token := proxy.NewToken()
-		c.mu.Lock()
 		c.served[token] = &request{id: *f.ID, name: f.Method, m: m, cancelCtx: cancel}
 		c.byID[*f.ID] = token
-		c.mu.Unlock()
 		in.Context, in.Request = ctx, token
 	}
-	c.deliver(in)
+	q.in = append(q.in, in)
 }
 
 func kindOf(isRequest bool) string {
@@ -466,11 +565,15 @@ func kindOf(isRequest bool) string {
 
 // reject logs a message that is not delivered, and answers it when it is a
 // request: nothing undecoded reaches the other side.
-func (c *Conn) reject(f frame, code int, err error) {
+func (c *Conn) reject(q *queues, f frame, code int, err error) {
 	c.log.Printf("acp: dropped a message from the %s: %v", c.peer, err)
-	if f.ID != nil {
-		if err := c.write(frame{ID: f.ID, Error: &Error{Code: code, Message: err.Error()}}, nil); err != nil {
-			c.log.Printf("acp: could not answer the rejected request %s: %v", f.ID.String(), err)
-		}
+	if f.ID == nil {
+		return
 	}
+	data, err := c.encode(frame{ID: f.ID, Error: &Error{Code: code, Message: err.Error()}}, nil)
+	if err != nil {
+		c.log.Printf("acp: could not answer the rejected request %s: %v", f.ID.String(), err)
+		return
+	}
+	q.lines = append(q.lines, line{data: data, what: "a rejection of " + f.Method})
 }
