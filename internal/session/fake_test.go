@@ -482,8 +482,6 @@ func dead(s workspace.WorkerState) string {
 // Place.
 type fakeAgent struct {
 	f          *fake
-	invocation agent.Invocation
-	id         string
 	stateRoot  string       // where it keeps every directory's conversations
 	hooks      []agent.Hook // its settings' hooks
 	files      []file       // the files a start places
@@ -491,8 +489,6 @@ type fakeAgent struct {
 	startFails error
 	hooksFail  error // why its settings' hooks cannot be read
 }
-
-func (a fakeAgent) Classify([]string) (agent.Invocation, string) { return a.invocation, a.id }
 
 // conversations are the conversations the program has that keep accepts.
 func (a fakeAgent) conversations(keep func(agent.Conversation) bool) ([]agent.Conversation, error) {
@@ -531,8 +527,9 @@ func (a fakeAgent) Lookup(_ context.Context, id string) (agent.Conversation, err
 	return found[0], nil
 }
 
-func (a fakeAgent) StateDir(_ context.Context, dir string) (string, error) {
-	return path.Join(a.stateRoot, strings.ReplaceAll(dir, "/", "-")), nil
+// stateDir is where the program keeps dir's conversations.
+func (a fakeAgent) stateDir(dir string) string {
+	return path.Join(a.stateRoot, strings.ReplaceAll(dir, "/", "-"))
 }
 
 func (a fakeAgent) Start(ctx context.Context, ex shell.Executor, l agent.Launch) error {

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/zerlok/hermod/internal/acp"
-	"github.com/zerlok/hermod/internal/agent"
 	"github.com/zerlok/hermod/internal/air"
 	"github.com/zerlok/hermod/internal/claude"
 	"github.com/zerlok/hermod/internal/env"
@@ -63,8 +62,9 @@ type attachOutput struct {
 }
 
 // runAttach builds the session's request and runs it, writing Hermod's own
-// output to out.
-func (a app) runAttach(ctx context.Context, in attachIntent, out attachOutput) error {
+// output to out. The request is that of a long-running process, with more
+// after it, such as those of the command line of an agent the stand-in runs.
+func (a app) runAttach(ctx context.Context, in attachIntent, out attachOutput, more ...session.AttachOption) error {
 	l, err := a.readLocal()
 	if err != nil {
 		return err
@@ -87,23 +87,20 @@ func (a app) runAttach(ctx context.Context, in attachIntent, out attachOutput) e
 	if main, root, ok := git.MainWorktree(ctx, a.local, dir); ok {
 		tree = workspace.Worktree{Main: main, Root: root}
 	}
-	return a.attach(ctx, session.Request{
-		Remote:     remote,
-		Local:      a.workspaceLocal(l.home, setup),
-		Dir:        dir,
-		Tree:       tree,
-		Agent:      a.remoteAgent(in.remote),
-		LocalAgent: a.localAgent(),
-		IsHook:     air.IsHook,
-		Args:       in.args,
-		Name:       name,
-		Forwards:   in.forwards,
-		Environ:    env.Parse(a.environ()),
-		Identity:   session.Identity{Name: identity.Name, Email: identity.Email},
-		Streams:    workspace.Streams{In: a.stdin, Out: a.stdout, Err: a.stderr},
-		Teardown:   a.teardown(in.teardown),
-		Log:        log.New(out.logs, "", 0),
-	})
+	return a.attach(ctx, append([]session.AttachOption{
+		session.WithRemote(remote),
+		session.WithLocal(a.workspaceLocal(l.home, setup)),
+		session.WithDir(dir, tree),
+		session.WithHookClient(air.IsHook),
+		session.WithArgs(in.args...),
+		session.WithName(name),
+		session.WithForwards(in.forwards...),
+		session.WithEnviron(env.Parse(a.environ())),
+		session.WithIdentity(session.Identity{Name: identity.Name, Email: identity.Email}),
+		session.WithStreams(workspace.Streams{In: a.stdin, Out: a.stdout, Err: a.stderr}),
+		session.WithTeardown(a.teardown(in.teardown)),
+		session.WithLog(log.New(out.logs, "", 0)),
+	}, more...)...)
 }
 
 // runChat serves Air's one ACP connection on stdin and stdout. stdout is the
@@ -118,18 +115,14 @@ func (a app) runChat(ctx context.Context, host string, teardown time.Duration) e
 	if err != nil {
 		return err
 	}
-	ag := a.remoteAgent(host)
-	chats, ok := ag.(agent.ACP)
-	if !ok {
-		return fmt.Errorf("agent %s serves no chat client", agentClaude)
-	}
+	ag := a.remoteClaude(host)
 	logger := log.New(a.stderr, "", 0)
 	registry := acp.Standard()
 	air.Register(registry)
 	adapters := session.Adapters{
 		Remote:  remote,
 		Local:   a.workspaceLocal(l.home, nil),
-		Agent:   chats,
+		Agent:   ag,
 		Environ: env.Parse(a.environ()),
 		Identity: func(ctx context.Context, dir string) session.Identity {
 			id := git.Read(ctx, a.local, dir)
@@ -144,16 +137,14 @@ func (a app) runChat(ctx context.Context, host string, teardown time.Duration) e
 		Errors: a.adapterLog(l.home),
 		Log:    logger,
 	}
-	return a.chat(ctx, session.ChatRequest{
-		Client:   acp.NewConn(ctx, a.stdin, a.stdout, registry, acp.Client, logger),
-		Agent:    ag,
-		ACP:      chats,
-		Remote:   remote,
-		Local:    adapters.Local,
-		Attach:   adapters.Attach,
-		Teardown: a.teardown(teardown),
-		Log:      logger,
-	})
+	return a.chat(ctx,
+		session.WithClient(acp.NewConn(ctx, a.stdin, a.stdout, registry, acp.Client, logger)),
+		session.WithChatAgent(ag, ag),
+		session.WithChatRemote(remote, adapters.Local),
+		session.WithChatAttach(adapters.Attach),
+		session.WithChatTeardown(a.teardown(teardown)),
+		session.WithChatLog(logger),
+	)
 }
 
 // adapterLog opens the log of an adapter's stderr, by the adapter's key, as
@@ -240,18 +231,18 @@ func (a app) remoteReader(host string) shell.Executor {
 
 // claudeAgent builds Claude answering through an executor, reading this
 // workstation's files with readFile.
-func claudeAgent(readFile func(name string) ([]byte, error)) func(exec shell.Executor) agent.Agent {
-	return func(exec shell.Executor) agent.Agent {
+func claudeAgent(readFile func(name string) ([]byte, error)) func(exec shell.Executor) claude.Agent {
+	return func(exec shell.Executor) claude.Agent {
 		return claude.New(claude.Config{Exec: exec, ReadFile: readFile})
 	}
 }
 
-// remoteAgent is the agent answering for the remote host, asked through the
+// remoteClaude is Claude answering for the remote host, asked through the
 // remote's reader.
-func (a app) remoteAgent(host string) agent.Agent { return a.newAgent(a.remoteReader(host)) }
+func (a app) remoteClaude(host string) claude.Agent { return a.newClaude(a.remoteReader(host)) }
 
-// localAgent is the agent answering for this workstation.
-func (a app) localAgent() agent.Agent { return a.newAgent(a.local) }
+// localClaude is Claude answering for this workstation.
+func (a app) localClaude() claude.Agent { return a.newClaude(a.local) }
 
 // workspaceLocal is this workstation as a workspace needs it, its FS relays
 // writing Mutagen's output to setup as well when it is not nil.

@@ -85,7 +85,7 @@ line.
 - The stand-in has no `REMOTE` argument, so its remote is `HERMOD_REMOTE`.
 - Its command is given, so `HERMOD_REMOTE_CMD` does not apply.
 - It runs a conversation on a terminal only. Without one it runs
-  [one-shot calls](../../../docs/ARCHITECTURE.md#one-shot-call) and refuses a conversation, naming
+  [calls that run once](../../../docs/ARCHITECTURE.md#run-once) and refuses a conversation, naming
   `hermod air acp` as the way a program holds one.
 - Its stdout belongs to Claude's caller ([The command-line seam](../../../docs/ARCHITECTURE.md#the-command-line-seam)).
 - `make install` creates the link, and where is the installer's choice: outside `PATH`, beside a local `claude`,
@@ -154,7 +154,7 @@ change answers.
 | "Mark done" sends `session/close` if the chat is open, then `_session/archive`, which only the adapter acts on ([Session lifecycle](../../../docs/air-integration.md#session-lifecycle)). | [Air's messages](../../../docs/ARCHITECTURE.md#airs-messages) |
 | Air polls `session/list` every 60 s for each open project directory ([Session lifecycle](../../../docs/air-integration.md#session-lifecycle)). | [Each remote's chats are listed by its own agent](#each-remotes-chats-are-listed-by-its-own-agent) |
 | Air declares itself with `_meta.jetbrains.air` at `initialize`, which turns on the adapter's Air extensions ([Chat mode](../../../docs/air-integration.md#chat-mode-acp)). | [Hermod answers what names no chat](#hermod-answers-what-names-no-chat) |
-| Air runs the configured `claude -p …` outside any chat to read Claude's settings ([Chat mode](../../../docs/air-integration.md#chat-mode-acp)). | [One-shot call](../../../docs/ARCHITECTURE.md#one-shot-call), which then reports the remote's settings |
+| Air runs the configured `claude -p …` outside any chat to read Claude's settings ([Chat mode](../../../docs/air-integration.md#chat-mode-acp)). | [Run once](../../../docs/ARCHITECTURE.md#run-once), which then reports the remote's settings |
 | Air's hook settings call `localhost:<port>` with a Bearer token, both new with every IDE run, and time out after 1 s ([Terminal mode](../../../docs/air-integration.md#terminal-mode)). | [The remote never holds Air's secrets](#the-remote-never-holds-airs-secrets) |
 | Air hands the agent an MCP server whose command is the local IDE binary ([MCP servers](../../../docs/air-integration.md#9-mcp-servers-that-run-local-programs--decided-not-bridged)). | Not bridged (Non-Goals) |
 
@@ -169,7 +169,7 @@ follows is in one section there:
 | What state is stored where | [Storage](../../../docs/ARCHITECTURE.md#storage) |
 | Leases, and how one is suspended or released | [Leases](../../../docs/ARCHITECTURE.md#leases), [Detach](../../../docs/ARCHITECTURE.md#detach) |
 | The steps of every session, and what each caller hands it | [Session flow](../../../docs/ARCHITECTURE.md#session-hermod-attach-and-claude-on-a-terminal) |
-| Arguments that name no conversation | [One-shot call](../../../docs/ARCHITECTURE.md#one-shot-call) |
+| Arguments that name no conversation | [Run once](../../../docs/ARCHITECTURE.md#run-once) |
 | Routing Air's connection to each workspace's adapter | [Chat](../../../docs/ARCHITECTURE.md#chat-hermod-air-acp) |
 | Ending a worker | [Close](../../../docs/ARCHITECTURE.md#close) |
 | Which workspace a directory belongs to | [Which workspace a directory belongs to](../../../docs/ARCHITECTURE.md#which-workspace-a-directory-belongs-to) |

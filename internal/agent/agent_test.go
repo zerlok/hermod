@@ -4,25 +4,6 @@ import (
 	"testing"
 )
 
-func TestInvocationString(t *testing.T) {
-	cases := []struct {
-		invocation Invocation
-		want       string
-	}{
-		{InvokesCommand, "command"},
-		{InvokesOneShot, "one-shot"},
-		{InvokesConversation, "conversation"},
-		{Invocation(9), "Invocation(9)"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.want, func(t *testing.T) {
-			if got := tc.invocation.String(); got != tc.want {
-				t.Errorf("String() = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestStateString(t *testing.T) {
 	cases := []struct {
 		state State

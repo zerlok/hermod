@@ -31,7 +31,7 @@ type Attachment struct {
 // attach leased. The adapter's connection ends when the workspace is detached.
 type AttachFunc func(ctx context.Context, dir Path, teardown workspace.Teardown) (Attachment, error)
 
-// ChatRequest is one chat client's connection, as the command line built it.
+// ChatRequest is one chat client's connection, built from ChatOptions.
 type ChatRequest struct {
 	Client Channel
 	// Agent answers for the remote where a chat belongs and which chats a
@@ -54,7 +54,8 @@ type ChatRequest struct {
 // when a message needs one no session holds, and answers itself what names no
 // chat. It returns when the client's connection or ctx ends, after detaching
 // every session; the adapters keep running.
-func Chat(ctx context.Context, req ChatRequest) (err error) {
+func Chat(ctx context.Context, opts ...ChatOption) (err error) {
+	req := NewChatRequest(opts...)
 	running, stop := context.WithCancel(ctx)
 	r := newRouter(running, req)
 	defer func() { err = errors.Join(err, r.close(stop)) }()

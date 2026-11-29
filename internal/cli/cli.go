@@ -21,7 +21,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/zerlok/hermod/internal/agent"
 	"github.com/zerlok/hermod/internal/air"
 	"github.com/zerlok/hermod/internal/claude"
 	"github.com/zerlok/hermod/internal/session"
@@ -76,8 +75,8 @@ var chatArgs = []string{airCmd, acpCmd, agentClaude}
 // app holds what the commands read of the process and the use cases they
 // call, injected so a test runs no command and reads no real environment.
 type app struct {
-	attach    func(context.Context, session.Request) error
-	chat      func(context.Context, session.ChatRequest) error
+	attach    func(context.Context, ...session.AttachOption) error
+	chat      func(context.Context, ...session.ChatOption) error
 	configure func(air.Request) (air.Result, error)
 	// teardown starts the contexts in which a command gives up what its run
 	// holds, each bounded by timeout.
@@ -94,8 +93,8 @@ type app struct {
 	lookupEnv  func(key string) (string, bool)
 	environ    func() []string
 	executable func() (string, error)
-	// newAgent builds the agent that answers through exec.
-	newAgent func(exec shell.Executor) agent.Agent
+	// newClaude builds the Claude that answers through exec.
+	newClaude func(exec shell.Executor) claude.Agent
 	// terminal reports whether the caller is on a terminal.
 	terminal func() bool
 	// openLog opens a log for appending, creating it private.
@@ -133,10 +132,10 @@ func Run() int {
 		local:    shell.NewLocal(), dryRun: shell.NewDryRun,
 		cwd: os.Getwd, home: os.UserHomeDir, hostname: os.Hostname,
 		lookupEnv: os.LookupEnv, environ: os.Environ, executable: os.Executable,
-		newAgent: claudeAgent(readOnce(os.ReadFile)),
-		terminal: func() bool { return isTerminal(os.Stdin) && isTerminal(os.Stdout) },
-		openLog:  openLog,
-		stdin:    os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
+		newClaude: claudeAgent(readOnce(os.ReadFile)),
+		terminal:  func() bool { return isTerminal(os.Stdin) && isTerminal(os.Stdout) },
+		openLog:   openLog,
+		stdin:     os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
 	}
 	return exitCode(execute(contexts.run, a, os.Args), os.Stderr)
 }

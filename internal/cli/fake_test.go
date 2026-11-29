@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zerlok/hermod/internal/agent"
 	"github.com/zerlok/hermod/internal/air"
 	"github.com/zerlok/hermod/internal/session"
 	"github.com/zerlok/hermod/internal/shell"
@@ -113,7 +112,7 @@ func (m *memLog) Close() error { m.closed = true; return nil }
 // recorder records what the commands handed into the core, and what the
 // process wrote.
 type recorder struct {
-	attached []session.Request
+	attached []session.AttachRequest
 	chats    []session.ChatRequest
 	// received are the kinds of the messages the chat's client connection
 	// delivered while the core served it.
@@ -164,8 +163,6 @@ type setup struct {
 	// stdin is what the process reads; a chat's core reads every message of
 	// it from the client's connection before it returns.
 	stdin string
-	// agent, when set, builds every agent in Claude's place.
-	agent func(exec shell.Executor) agent.Agent
 }
 
 func newApp(t *testing.T, s setup) (app, *recorder) {
@@ -176,7 +173,8 @@ func newApp(t *testing.T, s setup) (app, *recorder) {
 		stdin: strings.NewReader(s.stdin),
 	}
 	a := app{
-		attach: func(ctx context.Context, req session.Request) error {
+		attach: func(ctx context.Context, opts ...session.AttachOption) error {
+			req := session.NewAttachRequest(opts...)
 			r.attached = append(r.attached, req)
 			if s.say != "" {
 				req.Log.Print(s.say)
@@ -186,7 +184,8 @@ func newApp(t *testing.T, s setup) (app, *recorder) {
 			}
 			return nil
 		},
-		chat: func(_ context.Context, req session.ChatRequest) error {
+		chat: func(_ context.Context, opts ...session.ChatOption) error {
+			req := session.NewChatRequest(opts...)
 			r.chats = append(r.chats, req)
 			for in := range req.Client.Receive() {
 				r.received = append(r.received, in.Message.Kind())
@@ -212,7 +211,7 @@ func newApp(t *testing.T, s setup) (app, *recorder) {
 		lookupEnv:  s.env.lookup,
 		environ:    s.env.environ,
 		executable: func() (string, error) { return testHermod, nil },
-		newAgent:   claudeAgent(func(string) ([]byte, error) { return nil, errors.New("no file") }),
+		newClaude:  claudeAgent(func(string) ([]byte, error) { return nil, errors.New("no file") }),
 		terminal:   func() bool { return s.terminal },
 		openLog: func(name string) (io.WriteCloser, error) {
 			if s.logFails {
@@ -223,28 +222,12 @@ func newApp(t *testing.T, s setup) (app, *recorder) {
 			return l, nil
 		},
 	}
-	if s.agent != nil {
-		a.newAgent = s.agent
-	}
 	a.stdin, a.stdout, a.stderr = r.stdin, &r.stdout, &r.stderr
 	if s.stderrGone {
 		a.stderr = goneWriter{}
 	}
 	return a, r
 }
-
-// plainAgent is an agent that serves no chat client: it implements no
-// agent.ACP. It answers nothing it is asked.
-type plainAgent struct{}
-
-func (plainAgent) Classify([]string) (agent.Invocation, string)               { return agent.InvokesCommand, "" }
-func (plainAgent) List(context.Context, string) ([]agent.Conversation, error) { return nil, nil }
-func (plainAgent) Lookup(context.Context, string) (agent.Conversation, error) {
-	return agent.Conversation{}, agent.ErrUnknown
-}
-func (plainAgent) Start(context.Context, shell.Executor, agent.Launch) error { return nil }
-func (plainAgent) StateDir(context.Context, string) (string, error)          { return "", nil }
-func (plainAgent) Hooks(agent.Launch) ([]agent.Hook, error)                  { return nil, nil }
 
 // called is how many requests the commands handed into the core.
 func (r *recorder) called() int { return len(r.attached) + len(r.chats) + len(r.configured) }

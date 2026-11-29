@@ -1,13 +1,16 @@
 ## ADDED Requirements
 
-### Requirement: Classify a claude command
-Hermod SHALL classify the command `attach` was given before doing anything else:
+### Requirement: Claude's command line decides the attach
+Started as `claude`, Hermod SHALL read Claude's command line before doing anything else, and attach as it asks:
 
-| Claude's arguments | Kind |
+| Claude's arguments | Attach |
 |---|---|
-| a subcommand (`auth`, `mcp`, …), `--version`, `--help`, or `-p` with no session | one-shot call |
+| a subcommand (`auth`, `mcp`, …), `--version`, `--help`, or `-p` with no session | run once |
 | `--session-id <uuid>` or `--resume <uuid>` | conversation |
-| anything else, or a command that is not `claude` | no agent: a worker that runs the command as given |
+| anything else | no agent: a worker that runs the command as given |
+
+`hermod attach` SHALL run its command as a long-running process in a worker, whatever the command is, `claude`
+included: only the `claude` stand-in reads Claude's command line.
 
 A conversation is keyed by the UUID Claude stores it under: `--session-id`, else the `--resume <uuid>`. With
 `--fork-session` Claude stores the resumed conversation under a new UUID, so only `--session-id` keys it, and a fork
@@ -16,21 +19,25 @@ without one is no conversation in the table above.
 A conversation SHALL run only with a terminal on the caller's side. Without one Hermod SHALL refuse it before doing
 anything on the remote, and name `hermod air acp` as the way a program holds a conversation.
 
-#### Scenario: Subcommand is a one-shot call
-- **WHEN** the command is `claude auth status`
-- **THEN** it is classified as a one-shot call
+#### Scenario: Subcommand runs once
+- **WHEN** the stand-in is started as `claude auth status`
+- **THEN** it runs once
 
-#### Scenario: Settings read is a one-shot call
-- **WHEN** the command is `claude -p --input-format stream-json --output-format stream-json --verbose`
-- **THEN** it is classified as a one-shot call
+#### Scenario: Settings read runs once
+- **WHEN** the stand-in is started as `claude -p --input-format stream-json --output-format stream-json --verbose`
+- **THEN** it runs once
+
+#### Scenario: Attach runs Claude as any command
+- **WHEN** the command is `hermod attach prod-box -- claude --version`
+- **THEN** it runs in a worker, as any other command does
 
 #### Scenario: Terminal conversation
 - **WHEN** the command is `claude --resume <uuid> --settings <file>` on a terminal
-- **THEN** it is classified as a conversation keyed by `<uuid>`
+- **THEN** it attaches the conversation keyed by `<uuid>`
 
 #### Scenario: Fork keyed by its new session
 - **WHEN** the command is `claude --resume <uuid> --fork-session --session-id <new uuid>`
-- **THEN** it is classified as a conversation keyed by `<new uuid>`
+- **THEN** it attaches the conversation keyed by `<new uuid>`
 
 #### Scenario: Conversation without a terminal
 - **WHEN** the command is `claude --output-format stream-json --input-format stream-json --session-id=<uuid>` and
@@ -41,10 +48,10 @@ anything on the remote, and name `hermod air acp` as the way a program holds a c
 - **WHEN** the command is `claude --model opus`
 - **THEN** it runs as a worker with no agent, as `hermod attach` runs any other command
 
-### Requirement: One-shot calls run straight on the remote
-A one-shot call SHALL run `claude ARGS…` on the remote with the caller's stdin, stdout and stderr, and Hermod SHALL
+### Requirement: A call that runs once runs straight on the remote
+A call that runs once SHALL run `claude ARGS…` on the remote with the caller's stdin, stdout and stderr, and Hermod SHALL
 exit with its exit code. It SHALL run in the project's remote directory when that exists on the remote, and in the
-remote user's home otherwise. A one-shot call SHALL start no worker and SHALL make, connect or remove no relay;
+remote user's home otherwise. A call that runs once SHALL start no worker and SHALL make, connect or remove no relay;
 finding the project's remote directory only reads the relays already there, and a read that fails SHALL NOT fail
 the call.
 
@@ -57,7 +64,7 @@ the call.
 - **THEN** it runs in the project's remote directory
 
 #### Scenario: Nothing else started
-- **WHEN** a one-shot call runs
+- **WHEN** a call runs once
 - **THEN** no worker is started and no relay changes state
 
 ### Requirement: Setup leaves stdin for the agent
@@ -65,7 +72,7 @@ Every command Hermod runs to set up a call or a worker SHALL take its stdin from
 that carries the agent program's own stdio SHALL receive the caller's stdin.
 
 #### Scenario: Settings read reaches Claude
-- **WHEN** the caller of a one-shot call writes its first message to stdin as soon as Hermod starts
+- **WHEN** the caller of a call that runs once writes its first message to stdin as soon as Hermod starts
 - **THEN** no setup command consumes it, and it reaches Claude
 
 ### Requirement: Decide from the conversation's and the worker's states

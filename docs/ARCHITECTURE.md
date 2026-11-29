@@ -268,8 +268,8 @@ Two of these stores are files Hermod writes itself:
 | `workspace` | [Workspace](#workspace) | The only package that imports both `relay` and `worker`, and the one that names and tags them. Its state is computed on every call. | `Workspace`, `State`, `Members` |
 | `relay`     | [Relay](#relay), [Leases](#leases) | The only package that takes a lock. FS runs the `mutagen` command; Net runs `ssh -R` and a listener in this process; IO copies between local streams and a remote stdio it is handed. | `Relay`, `State`, `Lease`, `Filter`, `Roots`; a constructor for each kind |
 | `worker`    | [Worker](#worker)                                    | Lifecycle only: key, tags, state, start, close and remove, through `shell`'s tmux on the remote; builds no tmux command. Does not know what its process is. Holds the [scripts](#remote-scripts) a worker starts with. | `Worker`, `State`, `Spec`, `Form`, `Stdio`, `List`                           |
-| `agent`     | [Agent](#agent), the contract                        | Interfaces of behaviour, performed through a `shell.Executor` an agent is handed; ACP is a separate, optional one. No dependency but the foundation. | `Agent`, `ACP`, `State`, `Conversation`, `Invocation`, `Launch`, `Handshake`, `Hook`, `ErrUnknown` |
-| `claude`    | [Agent](#agent), for Claude Code | The only package that knows Claude Code's arguments, files, settings format and ACP adapter program. Runs its commands through the `shell.Executor` it is built with, and knows nothing of which workstation that reaches, of Air, ports or tokens. | `Agent` (implements `agent.Agent` and `agent.ACP`) |
+| `agent`     | [Agent](#agent), the contract                        | Interfaces of behaviour, performed through a `shell.Executor` an agent is handed; ACP is a separate, optional one. No dependency but the foundation. | `Agent`, `ACP`, `State`, `Conversation`, `Launch`, `Handshake`, `Hook`, `ErrUnknown` |
+| `claude`    | [Agent](#agent), for Claude Code | The only package that knows Claude Code's arguments, files, settings format and ACP adapter program. Two parts: Claude as an agent, and the [attach](#session) a `claude` command line asks for, as `session` options. Runs its commands through the `shell.Executor` it is built with, and knows nothing of which workstation that reaches, of Air, ports or tokens. | `Agent` (implements `agent.Agent` and `agent.ACP`; `AttachOptions`) |
 | `acp`       | the ACP wire format | A JSON-RPC 2.0 connection, one message per line, that knows no method and numbers its own requests. A registry of typed handlers, one Go type for each of ACP's messages, decodes and validates a message fully or rejects it. Standard library only. Routes nothing itself. | `Conn` (implements `session.Channel`), `Registry`, `Standard` |
 | `air`       | JetBrains Air's own facts | The only package that knows the `acp.json` document, the stand-in link, Air's hook endpoint and Air's own `_session/*` methods, whose typed handlers it adds to `acp`'s registry. Writing `acp.json` keeps every entry and key it does not own. | `Configure`, `Config`, `Entry`, `Register`, `IsHook` |
 | `git`       | the developer's git facts | Read-only `git` commands on the local workstation. Called by `cli`, which passes the results on as values. | `Identity`, `Read`, `MainWorktree` |
@@ -336,6 +336,7 @@ flowchart TD
     session --> env
     session --> secret
     claude --> agent
+    claude --> session
     claude --> shell
     claude --> pathmap
     claude --> env
@@ -436,11 +437,9 @@ classDiagram
     namespace agent {
         class Agent {
             <<interface>>
-            +Classify(args) Invocation, id
             +List(ctx, directory) Conversations
             +Lookup(ctx, id) Conversation
             +Start(ctx, Executor, Launch) error
-            +StateDir(ctx, directory) directory
             +Hooks(Launch) []Hook, error
         }
         class ACP {
@@ -635,11 +634,9 @@ local executor answers for the local workstation, and with a remote one for the 
 
 | Method     | What it does                                                                                                                           |
 |------------|----------------------------------------------------------------------------------------------------------------------------------------|
-| `Classify` | Says what arguments ask for, as an `Invocation`: a conversation, with its ID; a one-shot call; or a command the agent does not run     |
 | `List`     | The `Conversation`s of a directory and of the directories under it: each one's ID, directory, `State`, title and last update           |
 | `Lookup`   | One `Conversation`: its directory and `State`; `ErrUnknown` when the program does not have it                                          |
 | `Start`    | Starts or resumes the conversation of a `Launch` through the executor it is handed                                                    |
-| `StateDir` | The directory where the program keeps the state of a directory's conversations, such as their transcripts                              |
 | `Hooks`    | The `Hook`s of a `Launch`'s settings, read without starting anything, or why they cannot be read                                       |
 
 A `Launch` is what a start is given: the caller's arguments, the path map, the caller's variables, from which the
@@ -759,7 +756,20 @@ Each flow shows which package does each step, and states the rules each step fol
 
 ### Session: `hermod attach`, and `claude` on a terminal
 
-Every session, whoever starts it, runs these steps.
+`session.Attach` runs the `AttachRequest` its options build, the way `shell` builds a `Command`. `cli` gives
+`hermod attach` the options of a long-running process: a worker named after the directory, the project's FS relay
+and the IO relay of the caller's terminal. Started as `claude`, it adds the options `claude.AttachOptions` builds
+from Claude's command line, so the request already says everything a session does; nothing below `cli` reads the
+command line again:
+
+| Claude's command line | Options added | The session |
+|-----------------------|---------------|-------------|
+| a subcommand (`auth`, `mcp`, …), `--version`, `--help`, or `-p` with no session | run once | [runs it once](#run-once) |
+| `--session-id <uuid>`, `--resume <uuid>` | the conversation, and the FS relay of Claude's transcripts | a conversation's worker |
+| anything else | none | a worker, as `hermod attach` runs one |
+
+Without a terminal the caller is a program, and Claude's command line is refused unless it runs once: a program
+holds a conversation through `hermod air acp`. Every session that keeps a worker runs these steps.
 
 1. **Open the workspace.** Find [the workspace the directory belongs to](#which-workspace-a-directory-belongs-to),
    or make it. Connect the FS relay that covers the directory, and flush it. The path map is now fixed for the run.
@@ -777,12 +787,12 @@ Every session, whoever starts it, runs these steps.
    A worker that does not run one agent has only the worker column: Absent starts it, Running attaches, and an
    Exited one is removed first. Whether a Stopped conversation can be resumed is not a state Hermod reads: the
    caller's arguments say whether to resume, and the agent program refuses when there is nothing to resume.
-4. **Start**, when the table says so. `session` is handed two agents: one built with the remote's executor, which
-   answers `Classify`, `Lookup` and `Start`, and one built with the local's, used only for its `StateDir`. For an
-   agent, the workspace first adds, connects and flushes the FS relay
-   between the local and the remote agent's `StateDir`, so its transcripts are on the remote before it reads them,
-   and the agent then starts the conversation through the workspace's `Host` for the worker. Any other command is
-   executed on the `Host` by the session. The worker starts in the directory's remote path.
+4. **Start**, when the table says so. The workspace first adds, connects and flushes the FS relay of each of the
+   request's places, which `session` resolves from the path map now fixed: for a conversation, `claude` names the
+   directories where the local and the remote Claude keep the directory's transcripts, asking each through its
+   own executor, so they are on the remote before Claude reads them. The conversation's agent, built with the
+   remote's executor, then starts it through the workspace's `Host` for the worker. Any other command is executed
+   on the `Host` by the session. The worker starts in the directory's remote path.
 5. **Attach the workspace.** The workspace adds the session's remaining relays, the IO relay to the worker among
    them, and connects them. The client is now connected to the worker.
 6. **Detach the workspace.** Stdin EOF, a signal, a dropped connection, or a relay that stops serving on its own (its
@@ -803,11 +813,11 @@ sequenceDiagram
     participant workspace
     participant relay
     participant worker
-    cli ->> session: Attach(request)
-    opt the command is an agent's
-        session ->> agent: Classify(args)
-        agent -->> session: a conversation and its ID
+    opt started as claude
+        cli ->> agent: AttachOptions(args)
+        agent -->> cli: the conversation and its places, or run once
     end
+    cli ->> session: Attach(options)
     session ->> workspace: Open(remote, directory)
     workspace ->> relay: List the FS relays, then Connect and Flush the one that covers the directory
     workspace -->> session: Workspace, PathMap
@@ -819,8 +829,8 @@ sequenceDiagram
     end
     Note over session: decides from the two states
     opt start
-        session ->> agent: StateDir, of the local and of the remote agent
-        session ->> workspace: AddFS for the two
+        session ->> agent: resolve each place from the path map
+        session ->> workspace: AddFS for each
         session ->> workspace: Host(key, form, the hook record)
         session ->> agent: Start(Host, Launch)
         agent ->> workspace: executes its command on the Host
@@ -851,27 +861,31 @@ Relays left Disconnected stay so when their last worker then exits on its own, s
 a relay ([Leases](#leases)). The next session that attaches the workspace and detaches it finds no worker, and
 releases them.
 
-### One-shot call
+### Run once
 
-Arguments that name no conversation (a subcommand such as `auth`, `--version`, `--help`, `-p` without a session)
-are not a session. `session` runs the command, as given, on the remote with the caller's stdio and exits with its
-code. It runs in the project's remote directory when that exists, else in the remote user's home.
+A request to run once, such as one `claude.AttachOptions` builds for a call that ends by itself, keeps no worker.
+`session` opens the workspace without relays and has it run the command, as given, on the remote under the login
+shell with the caller's stdio, then exits with its code. Opened without relays, the workspace is found as any
+other, from the relays Mutagen lists, and nothing is made, connected or leased; a listing that fails does not fail
+the run, which goes where a new workspace would put the directory. It runs in the directory's remote path when
+that exists, else in the remote user's home.
 
 ```mermaid
 sequenceDiagram
     participant cli
     participant session
-    participant agent as agent (claude)
+    participant workspace
     participant shell
-    cli ->> session: Attach(request)
-    session ->> agent: Classify(args)
-    agent -->> session: a one-shot call
-    session ->> shell: Run the command on the remote with the caller's streams
+    cli ->> session: Attach(options, run once)
+    session ->> workspace: Open(remote, directory, without relays)
+    workspace -->> session: Workspace, PathMap
+    session ->> workspace: Run(directory, args, streams)
+    workspace ->> shell: run on the remote with the caller's streams
     shell -->> session: Result
     session -->> cli: ExitStatus
 ```
 
-No workspace, no worker and no relay take part.
+No worker and no relay take part.
 
 ### Chat: `hermod air acp`
 
@@ -1225,7 +1239,7 @@ one already joined leases that relay instead of making a second.
 | Relay | Added for | Shared by the workspace's sessions |
 |-------|-----------|------------------------------------|
 | FS, the project | the workspace itself | yes |
-| FS, another directory | a session whose directory lies outside the project relay, or an agent's `StateDir` (its transcripts) | yes, by every session that needs the same two ends |
+| FS, another directory | a session whose directory lies outside the project relay, or a place a start needs, such as Claude's transcripts | yes, by every session that needs the same two ends |
 | Net | an agent's hooks aimed at the client, or the user's `-R` | no: its local end is a listener inside one session's process |
 | IO | each worker | no: one per worker |
 

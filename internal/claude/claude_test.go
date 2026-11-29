@@ -1,10 +1,13 @@
 package claude
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/zerlok/hermod/internal/agent"
+	"github.com/zerlok/hermod/internal/session"
 )
 
 const (
@@ -13,57 +16,92 @@ const (
 	fork  = "5d6e1e2a-3b4c-4c8e-9d6f-0b7e5f3c2a41"
 )
 
-func TestClassify(t *testing.T) {
+// The attaches a `claude` command line asks for.
+const (
+	command      = "command"      // a long-running process, as `hermod attach` runs one
+	runsOnce     = "once"         // a call that ends by itself: no worker, no relay
+	conversation = "conversation" // a conversation's worker, with the transcripts' relay
+)
+
+func TestAttachOptions(t *testing.T) {
 	cases := []struct {
-		name   string
-		argv   string // split on spaces; "" is an empty argv
-		want   agent.Invocation
-		wantID string // "" when the call is no conversation
+		name       string
+		argv       string // split on spaces; "" is an empty argv
+		want       string
+		wantID     string // "" when the call is no conversation
+		noTerminal bool   // the caller is not on a terminal
+		wantErr    error
 	}{
-		{"subcommand", "claude auth status", agent.InvokesOneShot, ""},
-		{"mcp subcommand", "claude mcp list", agent.InvokesOneShot, ""},
-		{"subcommand with a session flag", "claude agents --json --session-id " + uuid, agent.InvokesOneShot, ""},
-		{"version", "claude --version", agent.InvokesOneShot, ""},
-		{"short version", "claude -v", agent.InvokesOneShot, ""},
-		{"help", "claude --help", agent.InvokesOneShot, ""},
-		{"help with a session", "claude --session-id " + uuid + " -h", agent.InvokesOneShot, ""},
-		{"settings read", "claude -p --input-format stream-json --output-format stream-json --verbose", agent.InvokesOneShot, ""},
-		{"print long form", "claude --print hello", agent.InvokesOneShot, ""},
-		{"print with a resume picker", "claude -p --resume", agent.InvokesOneShot, ""},
-		{"print fork with no new session", "claude -p --resume " + uuid + " --fork-session", agent.InvokesOneShot, ""},
-		{"by path", "/usr/local/bin/claude --version", agent.InvokesOneShot, ""},
+		{"subcommand", "claude auth status", runsOnce, "", false, nil},
+		{"mcp subcommand", "claude mcp list", runsOnce, "", false, nil},
+		{"subcommand with a session flag", "claude agents --json --session-id " + uuid, runsOnce, "", false, nil},
+		{"version", "claude --version", runsOnce, "", false, nil},
+		{"short version", "claude -v", runsOnce, "", false, nil},
+		{"help", "claude --help", runsOnce, "", false, nil},
+		{"help with a session", "claude --session-id " + uuid + " -h", runsOnce, "", false, nil},
+		{"settings read", "claude -p --input-format stream-json --output-format stream-json --verbose", runsOnce, "", false, nil},
+		{"print long form", "claude --print hello", runsOnce, "", false, nil},
+		{"print with a resume picker", "claude -p --resume", runsOnce, "", false, nil},
+		{"print fork with no new session", "claude -p --resume " + uuid + " --fork-session", runsOnce, "", false, nil},
+		{"by path", "/usr/local/bin/claude --version", runsOnce, "", false, nil},
 
-		{"stream-json session", "claude --output-format stream-json --input-format stream-json --session-id=" + uuid, agent.InvokesConversation, uuid},
-		{"stream-json resume", "claude --input-format=stream-json --resume=" + uuid, agent.InvokesConversation, uuid},
-		{"print with a session", "claude -p --input-format stream-json --session-id " + uuid, agent.InvokesConversation, uuid},
-		{"terminal resume", "claude --resume " + uuid + " --settings /tmp/s.json", agent.InvokesConversation, uuid},
-		{"terminal new", "claude --session-id " + uuid + " --settings /tmp/s.json", agent.InvokesConversation, uuid},
-		{"short resume", "claude -r " + uuid, agent.InvokesConversation, uuid},
-		{"upper-case UUID", "claude --session-id " + upper, agent.InvokesConversation, upper},
-		{"fork keyed by its new session", "claude --resume " + uuid + " --fork-session --session-id " + fork, agent.InvokesConversation, fork},
-		{"fork with the new session first", "claude --session-id=" + fork + " --fork-session --resume=" + uuid, agent.InvokesConversation, fork},
+		{"stream-json session", "claude --output-format stream-json --input-format stream-json --session-id=" + uuid, conversation, uuid, false, nil},
+		{"stream-json resume", "claude --input-format=stream-json --resume=" + uuid, conversation, uuid, false, nil},
+		{"print with a session", "claude -p --input-format stream-json --session-id " + uuid, conversation, uuid, false, nil},
+		{"terminal resume", "claude --resume " + uuid + " --settings /tmp/s.json", conversation, uuid, false, nil},
+		{"terminal new", "claude --session-id " + uuid + " --settings /tmp/s.json", conversation, uuid, false, nil},
+		{"short resume", "claude -r " + uuid, conversation, uuid, false, nil},
+		{"upper-case UUID", "claude --session-id " + upper, conversation, upper, false, nil},
+		{"fork keyed by its new session", "claude --resume " + uuid + " --fork-session --session-id " + fork, conversation, fork, false, nil},
+		{"fork with the new session first", "claude --session-id=" + fork + " --fork-session --resume=" + uuid, conversation, fork, false, nil},
 
-		{"plain claude", "claude --model opus", agent.InvokesCommand, ""},
-		{"bare claude", "claude", agent.InvokesCommand, ""},
-		{"resume picker", "claude --resume", agent.InvokesCommand, ""},
-		{"resume search term", "claude --resume fix-login", agent.InvokesCommand, ""},
-		{"continue", "claude -c", agent.InvokesCommand, ""},
-		{"fork with no new session", "claude --resume " + uuid + " --fork-session", agent.InvokesCommand, ""},
-		{"malformed session id", "claude --session-id not-a-uuid", agent.InvokesCommand, ""},
-		{"session id missing value", "claude --session-id", agent.InvokesCommand, ""},
-		{"path traversal as an ID", "claude --session-id ../../../../../../../../../etc/passw", agent.InvokesCommand, ""},
-		{"subcommand word later is a prompt", "claude --model opus auth", agent.InvokesCommand, ""},
-		{"flags after -- are prompt text", "claude -- --version --session-id " + uuid, agent.InvokesCommand, ""},
-		{"session id consumes its value", "claude --session-id --version", agent.InvokesCommand, ""},
-		{"not claude", "htop -d 5", agent.InvokesCommand, ""},
-		{"claude-like name", "claude-code --version", agent.InvokesCommand, ""},
-		{"empty argv", "", agent.InvokesCommand, ""},
+		{"plain claude", "claude --model opus", command, "", false, nil},
+		{"bare claude", "claude", command, "", false, nil},
+		{"resume picker", "claude --resume", command, "", false, nil},
+		{"resume search term", "claude --resume fix-login", command, "", false, nil},
+		{"continue", "claude -c", command, "", false, nil},
+		{"fork with no new session", "claude --resume " + uuid + " --fork-session", command, "", false, nil},
+		{"malformed session id", "claude --session-id not-a-uuid", command, "", false, nil},
+		{"session id missing value", "claude --session-id", command, "", false, nil},
+		{"path traversal as an ID", "claude --session-id ../../../../../../../../../etc/passw", command, "", false, nil},
+		{"subcommand word later is a prompt", "claude --model opus auth", command, "", false, nil},
+		{"flags after -- are prompt text", "claude -- --version --session-id " + uuid, command, "", false, nil},
+		{"session id consumes its value", "claude --session-id --version", command, "", false, nil},
+		{"not claude", "htop -d 5", command, "", false, nil},
+		{"claude-like name", "claude-code --version", command, "", false, nil},
+		{"empty argv", "", command, "", false, nil},
+
+		{"version without a terminal", "claude --version", runsOnce, "", true, nil},
+		{"print without a terminal", "claude -p hello", runsOnce, "", true, nil},
+		{"conversation without a terminal", "claude --session-id " + uuid, "", "", true, ErrNoTerminal},
+		{"plain claude without a terminal", "claude --model opus", "", "", true, ErrNoTerminal},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, id := Agent{}.Classify(strings.Fields(tc.argv))
+			argv := strings.Fields(tc.argv)
+			opts, err := Agent{}.AttachOptions(argv, Agent{}, !tc.noTerminal)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("AttachOptions() error = %v, want %v", err, tc.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			req := session.NewAttachRequest(opts...)
+			got, id := command, ""
+			switch {
+			case req.Once:
+				got = runsOnce
+			case req.Conversation != nil:
+				got, id = conversation, req.Conversation.ID
+			}
 			if got != tc.want || id != tc.wantID {
-				t.Errorf("Classify() = %v, %q, want %v, %q", got, id, tc.want, tc.wantID)
+				t.Errorf("attach = %v, %q, want %v, %q", got, id, tc.want, tc.wantID)
+			}
+			if !slices.Equal(req.Args, argv) {
+				t.Errorf("args = %q, want %q", req.Args, argv)
+			}
+			if wantPlaces := tc.want == conversation; (len(req.Places) == 1) != wantPlaces {
+				t.Errorf("places = %d, want the transcripts' relay: %v", len(req.Places), wantPlaces)
 			}
 		})
 	}

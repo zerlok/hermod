@@ -20,8 +20,6 @@ import (
 
 // Agent is one agent program's contract.
 type Agent interface {
-	// Classify says what the arguments ask for, and for a conversation its ID.
-	Classify(args []string) (Invocation, string)
 	// List is the conversations of a directory and of the directories under
 	// it, as the program reports them.
 	List(ctx context.Context, dir string) ([]Conversation, error)
@@ -31,9 +29,6 @@ type Agent interface {
 	// Start starts or resumes the conversation the Launch's arguments name,
 	// through ex, and returns once ex has started it.
 	Start(ctx context.Context, ex shell.Executor, launch Launch) error
-	// StateDir is the directory where the program keeps the state of dir's
-	// conversations, such as their transcripts.
-	StateDir(ctx context.Context, dir string) (string, error)
 	// Hooks are the hooks of the Launch's settings, read without starting
 	// anything, in the order a start hands them to the Launch's Hook.
 	Hooks(launch Launch) ([]Hook, error)
@@ -50,34 +45,6 @@ type ACP interface {
 
 // ErrUnknown is a conversation the agent program does not have.
 var ErrUnknown = errors.New("agent: the program has no such conversation")
-
-// Invocation is what a command's arguments ask of an agent.
-type Invocation int
-
-const (
-	// InvokesCommand is a command the agent does not run: it runs as given.
-	// It is the zero value, so arguments nobody classified are never taken
-	// for a conversation.
-	InvokesCommand Invocation = iota
-	// InvokesOneShot runs to completion without a conversation, such as a
-	// subcommand or a version query.
-	InvokesOneShot
-	// InvokesConversation runs the conversation the program stores under an
-	// ID.
-	InvokesConversation
-)
-
-func (i Invocation) String() string {
-	switch i {
-	case InvokesCommand:
-		return "command"
-	case InvokesOneShot:
-		return "one-shot"
-	case InvokesConversation:
-		return "conversation"
-	}
-	return fmt.Sprintf("Invocation(%d)", int(i))
-}
 
 // Launch is what a start is given.
 type Launch struct {

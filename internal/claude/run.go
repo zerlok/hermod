@@ -118,9 +118,9 @@ func (a Agent) Hooks(l agent.Launch) ([]agent.Hook, error) {
 // read carries the arguments of the conversation a Launch names to where it
 // runs, reading the documents they name.
 func (a Agent) read(l agent.Launch) (rewriter, error) {
-	if invocation, _ := a.Classify(l.Args); invocation != agent.InvokesConversation {
+	if len(l.Args) == 0 || path.Base(l.Args[0]) != Program || !isConversation(l.Args[1:]) {
 		// The arguments are not named: an inline document may hold a credential.
-		return rewriter{}, fmt.Errorf("claude: the arguments are a %s, not a conversation Claude runs", invocation)
+		return rewriter{}, errors.New("claude: the arguments are not a conversation Claude runs")
 	}
 	if !path.IsAbs(l.Dir) {
 		return rewriter{}, fmt.Errorf("claude: directory %q is not absolute", l.Dir)

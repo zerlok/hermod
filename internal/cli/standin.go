@@ -12,29 +12,31 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zerlok/hermod/internal/agent"
 	"github.com/zerlok/hermod/internal/claude"
+	"github.com/zerlok/hermod/internal/session"
 )
 
-// standIn runs what `attach -- claude ARGS…` runs. Every argument is Claude's,
-// so the remote comes from the environment alone, and HERMOD_REMOTE_CMD does
-// not apply: the command is given. stdout belongs to Claude's caller, so all
-// of Hermod's own output, the dry-run plan included, goes to stderr and the
-// session's log.
+// standIn runs `attach -- claude ARGS…` with the options Claude's command
+// line asks for on top. Every argument is Claude's, so the remote comes from
+// the environment alone, and HERMOD_REMOTE_CMD does not apply: the command is
+// given. stdout belongs to Claude's caller, so all of Hermod's own output, the
+// dry-run plan included, goes to stderr and the session's log.
 //
-// A conversation runs on a terminal only: without one, the caller is a
-// program, which holds a conversation through `hermod air acp`. Only a
-// one-shot call runs without one, since a call that names no conversation,
-// such as a bare `claude`, still starts one that Claude names itself.
+// A caller that is not on a terminal is a program, which holds a
+// conversation through `hermod air acp`: Claude runs for it only a call that
+// ends by itself.
 func (a app) standIn(ctx context.Context, claudeArgs []string) (err error) {
 	remote, err := resolveRemote("", a.lookupEnv)
 	if err != nil {
 		return err
 	}
 	args := append([]string{claude.Program}, claudeArgs...)
-	invocation, id := a.localAgent().Classify(args)
-	if invocation != agent.InvokesOneShot && !a.terminal() {
-		return errors.New("a conversation runs on a terminal only; a program holds one through `hermod " + strings.Join(chatArgs, " ") + "`")
+	opts, err := a.remoteClaude(remote).AttachOptions(args, a.localClaude(), a.terminal())
+	if errors.Is(err, claude.ErrNoTerminal) {
+		return fmt.Errorf("%w; a program holds one through `hermod %s`", err, strings.Join(chatArgs, " "))
+	}
+	if err != nil {
+		return err
 	}
 	l, err := a.readLocal()
 	if err != nil {
@@ -45,12 +47,12 @@ func (a app) standIn(ctx context.Context, claudeArgs []string) (err error) {
 		return err
 	}
 	key := workerName(l.cwd, l.home)
-	if invocation == agent.InvokesConversation {
-		key = id
+	if conv := session.NewAttachRequest(opts...).Conversation; conv != nil {
+		key = conv.ID
 	}
 	own, finish := a.sessionLog(filepath.Join(logDir(l.home, a.lookupEnv), key+".log"))
 	defer func() { finish(err) }()
-	return a.runAttach(ctx, attachIntent{remote: remote, args: args, teardown: timeout}, attachOutput{plan: own, logs: own, setup: own})
+	return a.runAttach(ctx, attachIntent{remote: remote, args: args, teardown: timeout}, attachOutput{plan: own, logs: own, setup: own}, opts...)
 }
 
 // sessionLog is where the stand-in writes its own output: the log at name and

@@ -104,9 +104,11 @@ digits, dots and dashes):
 tmux ls -F '#{session_name} #{@hermod-workspace} #{@hermod-origin}'   # on the remote
 ```
 
-A Claude conversation started with `--session-id <uuid>` or `--resume <uuid>` runs in the worker
-`hermod-<uuid>`, so reopening it from anywhere joins the same one; Hermod reads from Claude
-whether the conversation still runs and starts, joins or refuses from that
+`hermod attach` runs its command, whatever it is, as a long-running process in a worker. Only
+`claude` started through the stand-in link below reads Claude's own command line: a conversation
+started with `--session-id <uuid>` or `--resume <uuid>` runs in the worker `hermod-<uuid>`, so
+reopening it from anywhere joins the same one, and Hermod reads from Claude whether the
+conversation still runs and starts, joins or refuses from that
 ([Session](docs/ARCHITECTURE.md#session)). Arguments that name no conversation, such as
 `claude auth status`, run once on the remote with your terminal and start no worker.
 
@@ -126,13 +128,13 @@ hermod air configure claude prod-box       # -n prints the entry and changes not
   again after moving `hermod`. Each remote's agent lists only the chats of that remote.
 - **Terminal mode.** `make install` links a stand-in: `hermod` under the name `claude`, by default
   at `~/.local/share/hermod/bin/claude` (`make install STANDIN=…` puts it elsewhere). Started as
-  `claude ARGS…` it runs `hermod attach -- claude ARGS…`. Enter the path `configure` prints as
+  `claude ARGS…` it runs `hermod attach -- claude ARGS…` as Claude's command line asks. Enter the path `configure` prints as
   Air's Claude executable, and give Air `HERMOD_REMOTE=prod-box` in the environment it starts
   with (for example in `~/.config/environment.d/`): Air does not read your shell's. Air lists
   terminal-mode chats from `~/.claude`, so with one project on several remotes their chats share
   one list. Avoid several remotes for one project here and when resuming by hand: a conversation
-  reopened while another remote is configured, or `hermod attach B -- claude --resume <uuid>` for
-  a chat that lives on A, forks it onto that remote
+  reopened while another remote is configured, or `HERMOD_REMOTE=B claude --resume <uuid>` for a
+  chat that lives on A, forks it onto that remote
   ([design](openspec/changes/add-air-bridge/design.md#each-remotes-chats-are-listed-by-its-own-agent)).
 
 The commands Air runs, which you can also run yourself:
@@ -141,7 +143,7 @@ The commands Air runs, which you can also run yourself:
 |-------------------------------------------|------------------------------------------------------------------------------------|
 | `hermod air configure claude [REMOTE]`    | write the remote's entry into `~/.jetbrains/acp.json`, and print the stand-in link and the variable terminal mode needs |
 | `hermod air acp claude [REMOTE]`          | what the chat-mode entry runs: Air's one ACP connection, routed to each project's adapter on the remote |
-| `claude ARGS…` (the stand-in link)        | `hermod attach -- claude ARGS…`, the remote from `HERMOD_REMOTE`                    |
+| `claude ARGS…` (the stand-in link)        | `hermod attach -- claude ARGS…` as Claude's command line asks, the remote from `HERMOD_REMOTE` |
 
 Closing a chat's tab or quitting Air only hides the chat: it keeps running on the remote, and
 reopening it returns to it. When a project has no chat shown, its workspace detaches. **Mark

@@ -62,7 +62,7 @@ type endpoint struct {
 // hook is kept as it is. After a failed pick no hook is aimed, so the worker's
 // port and token are asked for at most once.
 type aimer struct {
-	req    Request
+	req    AttachRequest
 	client *endpoint // nil aims no hook
 	// worker is the worker's port and token, asked for on the first hook to
 	// aim, so a start whose settings aim none picks no port.
@@ -74,7 +74,7 @@ type aimer struct {
 	err     error // why a hook to the client could not be aimed
 }
 
-func newAimer(req Request, client *endpoint, worker func() (workerHook, error)) *aimer {
+func newAimer(req AttachRequest, client *endpoint, worker func() (workerHook, error)) *aimer {
 	return &aimer{req: req, client: client, worker: worker}
 }
 
@@ -170,11 +170,11 @@ func endpointOf(u *url.URL, h agent.Hook) (e endpoint, carried bool) {
 // clientOf is the client's hook endpoint the caller's settings name now: the
 // first carried hook IsHook accepts; nil for none. It is found before any hook
 // is aimed, so every hook to it is aimed wherever it sits in the settings.
-func clientOf(req Request, ws *workspace.Workspace) (*endpoint, error) {
-	if req.IsHook == nil {
+func clientOf(req AttachRequest, ws *workspace.Workspace) (*endpoint, error) {
+	if req.IsHook == nil || req.Conversation == nil {
 		return nil, nil
 	}
-	hooks, err := req.Agent.Hooks(launch(req, ws, nil, nil))
+	hooks, err := req.Conversation.Agent.Hooks(launch(req, ws, nil, nil))
 	if err != nil {
 		return nil, err
 	}

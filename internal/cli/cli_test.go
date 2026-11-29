@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/zerlok/hermod/internal/agent"
+	"github.com/zerlok/hermod/internal/pathmap"
 	"github.com/zerlok/hermod/internal/session"
-	"github.com/zerlok/hermod/internal/shell"
 	"github.com/zerlok/hermod/internal/workspace"
 )
 
@@ -31,17 +31,22 @@ type attachView struct {
 	origin, locks      string
 	in, out, err       string
 	plan               string
+	once               bool   // runs once, with no worker and no relay
+	conversation       string // the conversation's ID, "" for none
 }
 
-func viewAttach(req session.Request, r *recorder) attachView {
+func viewAttach(req session.AttachRequest, r *recorder) attachView {
 	v := attachView{
 		remote: req.Remote.Host, remoteHome: req.Remote.Home,
-		dir: req.Dir, name: req.Name, args: req.Args, forwards: req.Forwards,
+		dir: req.Dir, name: req.Name, args: req.Args, forwards: req.Forwards, once: req.Once,
 		origin: req.Local.Origin, locks: req.Local.Locks,
 		in: r.streamName(req.Streams.In), out: r.streamName(req.Streams.Out), err: r.streamName(req.Streams.Err),
 	}
 	if p, dry := req.Remote.Exec.(planner); dry {
 		v.plan = r.streamName(p.plan)
+	}
+	if req.Conversation != nil {
+		v.conversation = req.Conversation.ID
 	}
 	return v
 }
@@ -128,17 +133,18 @@ func TestAttachResolves(t *testing.T) {
 		{"started as claude", "claude --session-id 0b7e5f3c-2a41-4c8e-9d6f-1e2a3b4c5d6e", vars{envRemote: "prod-box"}, true,
 			attachWith(func(v *attachView) {
 				v.args = []string{"claude", "--session-id", "0b7e5f3c-2a41-4c8e-9d6f-1e2a3b4c5d6e"}
+				v.conversation = "0b7e5f3c-2a41-4c8e-9d6f-1e2a3b4c5d6e"
 			})},
 		{"started by the link's path", "/home/me/.local/share/hermod/bin/claude auth status", vars{envRemote: "prod-box"}, false,
-			attachWith(func(v *attachView) { v.args = []string{"claude", "auth", "status"} })},
+			attachWith(func(v *attachView) { v.args, v.once = []string{"claude", "auth", "status"}, true })},
 		{"Hermod's flags stay Claude's", "claude -n", vars{envRemote: "prod-box"}, true,
 			attachWith(func(v *attachView) { v.args = []string{"claude", "-n"} })},
 		{"Hermod's command stays Claude's", "claude attach other-box", vars{envRemote: "prod-box"}, false,
-			attachWith(func(v *attachView) { v.args = []string{"claude", "attach", "other-box"} })},
+			attachWith(func(v *attachView) { v.args, v.once = []string{"claude", "attach", "other-box"}, true })},
 		{"the stand-in ignores the command line", "claude --model opus", vars{envRemote: "prod-box", envRemoteCmd: "htop"}, true,
 			attachWith(func(v *attachView) { v.args = []string{"claude", "--model", "opus"} })},
-		{"a one-shot call without a terminal", "claude --version", vars{envRemote: "prod-box"}, false,
-			attachWith(func(v *attachView) { v.args = []string{"claude", "--version"} })},
+		{"a call that ends by itself, without a terminal", "claude --version", vars{envRemote: "prod-box"}, false,
+			attachWith(func(v *attachView) { v.args, v.once = []string{"claude", "--version"}, true })},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -153,8 +159,8 @@ func TestAttachResolves(t *testing.T) {
 			if got := viewAttach(req, r); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("request\n%+v\nwant\n%+v", got, tc.want)
 			}
-			if req.Agent == nil || req.LocalAgent == nil || req.IsHook == nil {
-				t.Errorf("agent, local agent, hook test = %v, %v, %v; want all given", req.Agent, req.LocalAgent, req.IsHook != nil)
+			if req.IsHook == nil {
+				t.Error("no hook test given")
 			}
 		})
 	}
@@ -737,55 +743,56 @@ func TestReadOnce(t *testing.T) {
 
 // TestAgentWiring checks which workstation each agent a command hands the
 // core asks: the agent that answers for the remote reaches it over ssh, and
-// the local one runs on this workstation.
+// the local one runs on this workstation. A conversation's transcripts are
+// asked of both, this workstation's first.
 func TestAgentWiring(t *testing.T) {
 	const remote, local = "prod-box", "local"
-	attachAgent := func(r *recorder) agent.Agent { return r.attached[0].Agent }
-	attachLocal := func(r *recorder) agent.Agent { return r.attached[0].LocalAgent }
-	chatAgent := func(r *recorder) agent.Agent { return r.chats[0].Agent }
-	chatACP := func(r *recorder) agent.Agent {
-		a, ok := r.chats[0].ACP.(agent.Agent)
-		if !ok {
-			return nil
+	const uuid = "0b7e5f3c-2a41-4c8e-9d6f-1e2a3b4c5d6e"
+	ctx := context.Background()
+	conversation := func(r *recorder) { _, _ = r.attached[0].Conversation.Agent.Lookup(ctx, uuid) }
+	// The transcripts are asked of the remote only once this workstation's
+	// Claude names its config directory, so the first ask primes its answer.
+	transcripts := func(r *recorder) {
+		place := r.attached[0].Places[0]
+		_, _ = place(ctx, testCwd, pathmap.Map{})
+		r.local.answers = map[string]string{r.local.ran[len(r.local.ran)-1]: "conversations:\n" + testHome + "/.claude\n"}
+		_, _ = place(ctx, testCwd, pathmap.Map{})
+	}
+	chatAgent := func(r *recorder) { _, _ = r.chats[0].Agent.Lookup(ctx, uuid) }
+	chatACP := func(r *recorder) {
+		if a, ok := r.chats[0].ACP.(agent.Agent); ok {
+			_, _ = a.Lookup(ctx, uuid)
 		}
-		return a
 	}
 	cases := []struct {
-		name  string
-		argv  string
-		agent func(r *recorder) agent.Agent
-		want  string
+		name string
+		argv string
+		ask  func(r *recorder)
+		want []string // the workstation of each command asked, in order
 	}{
-		{"attach's agent", "hermod attach prod-box", attachAgent, remote},
-		{"attach's local agent", "hermod attach prod-box", attachLocal, local},
-		{"a dry run's agent still reads", "hermod attach prod-box -n", attachAgent, remote},
-		{"the stand-in's agent", "claude --version", attachAgent, remote},
-		{"the stand-in's local agent", "claude --version", attachLocal, local},
-		{"the chat's agent", "hermod air acp claude prod-box", chatAgent, remote},
-		{"the chat's ACP", "hermod air acp claude prod-box", chatACP, remote},
+		{"the stand-in's conversation", "claude --session-id " + uuid, conversation, []string{remote}},
+		{"the stand-in's transcripts", "claude --session-id " + uuid, transcripts, []string{local, local, remote}},
+		{"the chat's agent", "hermod air acp claude prod-box", chatAgent, []string{remote}},
+		{"the chat's ACP", "hermod air acp claude prod-box", chatACP, []string{remote}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			a, r := newApp(t, setup{env: vars{envRemote: remote}, terminal: true})
-			if err := execute(context.Background(), a, strings.Fields(tc.argv)); err != nil {
+			if err := execute(ctx, a, strings.Fields(tc.argv)); err != nil {
 				t.Fatalf("execute: %v", err)
 			}
-			ag := tc.agent(r)
-			if ag == nil {
-				t.Fatal("no agent handed in")
-			}
 			before := len(r.local.ran)
-			_, _ = ag.StateDir(context.Background(), testCwd)
-			ran := r.local.ran[before:]
-			if len(ran) != 1 {
-				t.Fatalf("ran %q, want one command", ran)
+			tc.ask(r)
+			var got []string
+			for _, ran := range r.local.ran[before:] {
+				at := local
+				if words := strings.Fields(ran); len(words) > 1 && words[0] == "ssh" && slices.Contains(words, remote) {
+					at = remote
+				}
+				got = append(got, at)
 			}
-			got := local
-			if words := strings.Fields(ran[0]); len(words) > 1 && words[0] == "ssh" && slices.Contains(words, remote) {
-				got = remote
-			}
-			if got != tc.want {
-				t.Errorf("asked %s by %q, want %s", got, ran[0], tc.want)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("asked %q by %q, want %q", got, r.local.ran[before:], tc.want)
 			}
 		})
 	}
@@ -872,33 +879,6 @@ func TestChatRegistry(t *testing.T) {
 			}
 			if got := r.stderr.String(); got != tc.wantLog {
 				t.Errorf("stderr %q, want %q", got, tc.wantLog)
-			}
-		})
-	}
-}
-
-// TestChatNeedsACP checks that the chat is served only by an agent that
-// implements agent.ACP: another is refused before the core is handed a
-// request.
-func TestChatNeedsACP(t *testing.T) {
-	cases := []struct {
-		name       string
-		agent      func(exec shell.Executor) agent.Agent
-		wantErr    bool
-		wantCalled int
-	}{
-		{name: "Claude", agent: nil, wantErr: false, wantCalled: 1},
-		{name: "an agent without ACP", agent: func(shell.Executor) agent.Agent { return plainAgent{} }, wantErr: true, wantCalled: 0},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			a, r := newApp(t, setup{agent: tc.agent})
-			err := execute(context.Background(), a, strings.Fields("hermod air acp claude prod-box"))
-			if (err != nil) != tc.wantErr {
-				t.Errorf("execute: %v, want an error: %t", err, tc.wantErr)
-			}
-			if got := r.called(); got != tc.wantCalled {
-				t.Errorf("handed the core %d requests, want %d", got, tc.wantCalled)
 			}
 		})
 	}

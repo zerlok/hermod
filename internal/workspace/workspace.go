@@ -348,7 +348,14 @@ func covering(all []found, dir string, keep func(found) bool) (found, bool) {
 //
 // When that connect or flush fails, Open gives up what it leased so far
 // within a context teardown starts.
-func Open(ctx context.Context, remote Remote, local Local, dir string, tree Worktree, teardown Teardown) (*Workspace, error) {
+//
+// Opened WithoutRelays, it finds the workspace the same way and leases
+// nothing.
+func Open(ctx context.Context, remote Remote, local Local, dir string, tree Worktree, teardown Teardown, opts ...OpenOption) (*Workspace, error) {
+	o := openOptions{relays: true}
+	for _, opt := range opts {
+		opt(&o)
+	}
 	if err := absolute(dir, remote.Home, local.Home); err != nil {
 		return nil, err
 	}
@@ -364,8 +371,14 @@ func Open(ctx context.Context, remote Remote, local Local, dir string, tree Work
 		return nil, errors.New("workspace: the filesystem root cannot be a project root")
 	}
 	all, err := list(ctx, remote, local)
-	if err != nil {
+	switch {
+	case err != nil && o.relays:
 		return nil, err
+	case err != nil:
+		// Nothing is leased, so a workspace whose relays cannot be read is
+		// the one a new workspace would be, and its run goes on.
+		o.unread(err)
+		all = nil
 	}
 	project := func(f found) bool { return f.project() }
 	w := &Workspace{remote: remote, local: local}
@@ -377,7 +390,7 @@ func Open(ctx context.Context, remote Remote, local Local, dir string, tree Work
 		holder, ok = covering(all, dir, func(f found) bool { return f.workspace == p.name })
 		if !ok {
 			holder = joining(remote, local, tree.Root, w.name)
-			if err := refuseClash(all, holder); err != nil {
+			if err := o.refuseClash(all, holder); err != nil {
 				return nil, err
 			}
 		}
@@ -391,7 +404,7 @@ func Open(ctx context.Context, remote Remote, local Local, dir string, tree Work
 				w.root = p.place
 			}
 		} else {
-			if err := refuseClash(all, holder); err != nil {
+			if err := o.refuseClash(all, holder); err != nil {
 				return nil, err
 			}
 			w.name, w.root = holder.name, holder.place
@@ -402,8 +415,10 @@ func Open(ctx context.Context, remote Remote, local Local, dir string, tree Work
 			}
 		}
 	}
-	if err := w.addFS(ctx, holder.name, holder.workspace, holder.roots); err != nil {
-		return nil, errors.Join(err, teardown.Detach(w))
+	if o.relays {
+		if err := w.addFS(ctx, holder.name, holder.workspace, holder.roots); err != nil {
+			return nil, errors.Join(err, teardown.Detach(w))
+		}
 	}
 	places := []pathmap.Place{w.root, holder.place}
 	for _, f := range all {
@@ -413,6 +428,30 @@ func Open(ctx context.Context, remote Remote, local Local, dir string, tree Work
 	}
 	w.paths = buildMap(places)
 	return w, nil
+}
+
+// OpenOption configures how Open opens a workspace.
+type OpenOption func(*openOptions)
+
+type openOptions struct {
+	relays bool            // connect the relay that holds the directory
+	unread func(err error) // told why the relays could not be read, without relays
+}
+
+// WithoutRelays opens the workspace for a run that needs no relay: nothing is
+// made, connected or leased, and the path map is the one the relays already
+// listed give. A listing that fails does not fail the open: unread is told
+// why, and the directory is mapped as a new workspace would join it.
+func WithoutRelays(unread func(err error)) OpenOption {
+	return func(o *openOptions) { o.relays, o.unread = false, unread }
+}
+
+// refuseClash refuses a new relay's clash only where one would be made.
+func (o openOptions) refuseClash(all []found, f found) error {
+	if !o.relays {
+		return nil
+	}
+	return refuseClash(all, f)
 }
 
 // Map is the path map of every workspace on remote: the ends of every FS
@@ -586,6 +625,26 @@ type Record struct {
 type File struct {
 	Name    string
 	Content secret.Token
+}
+
+// inDir runs its arguments after the first in the directory the first names,
+// or in the remote user's home when that directory does not exist, so a run
+// sees the project's files wherever the project is.
+const inDir = `cd -- "$1" 2>/dev/null || cd; shift; exec "$@"`
+
+// Run runs args once on the remote under the remote user's login shell, with
+// streams as its stdio, in dir's remote path, or in the remote user's home
+// when that does not exist there. No worker takes part, so nothing of the run
+// outlives it; its error carries the program's exit code for shell.ExitCode.
+func (w *Workspace) Run(ctx context.Context, dir string, args []string, streams Streams) error {
+	_, err := shell.Run(ctx, shell.NewLogin(shell.NewSSH(w.remote.Exec, w.remote.Host)),
+		shell.WithArgs("sh", "-c", inDir, "sh", w.paths.ToRemote(dir)),
+		shell.WithArgs(args...),
+		shell.WithStdinReader(streams.In),
+		shell.WithStdoutWriter(streams.Out),
+		shell.WithStderrWriter(streams.Err),
+	)
+	return err
 }
 
 // Host is the workstation the worker under key runs on, as a shell.Executor:

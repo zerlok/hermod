@@ -36,10 +36,13 @@ var transcripts = pathmap.Place{Local: testLocalHome + "/.claude/projects/-home-
 // conversation is a request that runs the conversation convID through
 // agents for both workstations, with its settings' hooks; Air's hooks are
 // told by their path.
-func conversation(f *fake, req Request, hooks ...agent.Hook) Request {
-	remote := fakeAgent{f: f, invocation: agent.InvokesConversation, id: convID, stateRoot: testRemoteHome + "/.claude/projects", hooks: hooks}
-	req.Agent = remote
-	req.LocalAgent = fakeAgent{f: f, stateRoot: testLocalHome + "/.claude/projects"}
+func conversation(f *fake, req AttachRequest, hooks ...agent.Hook) AttachRequest {
+	remote := fakeAgent{f: f, stateRoot: testRemoteHome + "/.claude/projects", hooks: hooks}
+	local := fakeAgent{f: f, stateRoot: testLocalHome + "/.claude/projects"}
+	req.Conversation = &Conversation{Agent: remote, ID: convID}
+	req.Places = []Place{func(ctx context.Context, dir string, paths pathmap.Map) (pathmap.Place, error) {
+		return pathmap.Place{Local: local.stateDir(dir), Remote: remote.stateDir(paths.ToRemote(dir))}, nil
+	}}
 	req.Args = []string{"claude", "--resume", convID}
 	req.IsHook = func(u *url.URL) bool { return strings.HasPrefix(u.Path, "/air/") }
 	return req
@@ -150,12 +153,12 @@ func TestAttachDecides(t *testing.T) {
 			f := newFake()
 			f.attach = ends
 			withConversation(f, tc.probe)
-			req := Request{Remote: f.remote(), Local: testLocal(t), Dir: api, Args: []string{"vim"}, Name: "edit", Teardown: unbounded}
+			req := AttachRequest{Remote: f.remote(), Local: testLocal(t), Dir: api, Args: []string{"vim"}, Name: "edit", Teardown: unbounded}
 			key := "edit"
 			if tc.agent {
 				req, key = conversation(f, req), convW
 				if tc.hooksFail {
-					req.Agent = failingHooks(req.Agent)
+					req.Conversation.Agent = failingHooks(req.Conversation.Agent)
 				}
 			}
 			if tc.worker != workspace.WorkerAbsent {
@@ -324,16 +327,16 @@ func TestAttachWorkerDirectory(t *testing.T) {
 			f := newFake()
 			f.attach = ends
 			var logged bytes.Buffer
-			req := conversation(f, Request{
+			req := conversation(f, AttachRequest{
 				Remote: f.remote(), Local: testLocal(t), Dir: api, Teardown: unbounded,
 				Environ:  env.Parse([]string{"AGENT_X=1", "SECRET=s"}),
 				Identity: Identity{Name: "Me"},
 				Log:      log.New(&logged, "", 0),
 				Random:   bytes.NewReader(make([]byte, 1024)),
 			}, tc.hooks...)
-			placing := req.Agent.(fakeAgent)
+			placing := req.Conversation.Agent.(fakeAgent)
 			placing.files = tc.files
-			req.Agent = placing
+			req.Conversation.Agent = placing
 			if err := Attach(context.Background(), req); err != nil {
 				t.Fatalf("Attach: %v", err)
 			}
@@ -419,7 +422,7 @@ func TestAttachNets(t *testing.T) {
 			}
 			withConversation(f, state)
 			var logged bytes.Buffer
-			req := Request{
+			req := AttachRequest{
 				Remote: f.remote(), Local: testLocal(t), Dir: api, Args: []string{"vim"}, Name: "edit",
 				Forwards: tc.forwards, Log: log.New(&logged, "", 0), Random: bytes.NewReader(make([]byte, 1024)),
 				Teardown: unbounded,
@@ -428,7 +431,7 @@ func TestAttachNets(t *testing.T) {
 			if tc.agent {
 				req, key = conversation(f, req, tc.hooks...), convW
 				if tc.hooksFail {
-					req.Agent = failingHooks(req.Agent)
+					req.Conversation.Agent = failingHooks(req.Conversation.Agent)
 				}
 			}
 			if tc.worker != workspace.WorkerAbsent {
@@ -496,7 +499,7 @@ func TestRejoinHooks(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake()
 			ctx := context.Background()
-			req := conversation(f, Request{Remote: f.remote(), Local: testLocal(t), Dir: api, Teardown: unbounded}, tc.hooks...)
+			req := conversation(f, AttachRequest{Remote: f.remote(), Local: testLocal(t), Dir: api, Teardown: unbounded}, tc.hooks...)
 			f.sessions[convW] = &tmuxSession{state: workspace.WorkerRunning}
 			f.dirs[".hermod/s/"+convW] = tc.recorded
 			ws, err := workspace.Open(ctx, req.Remote, req.Local, req.Dir, workspace.Worktree{}, unbounded)
@@ -564,7 +567,7 @@ func TestAttachEnds(t *testing.T) {
 			if tc.eof {
 				in = strings.NewReader("")
 			}
-			err := Attach(ctx, Request{
+			err := Attach(ctx, AttachRequest{
 				Remote: f.remote(), Local: testLocal(t), Dir: api, Args: []string{"vim"}, Name: "edit",
 				Streams: workspace.Streams{In: in}, Teardown: unbounded,
 			})
@@ -586,7 +589,7 @@ func TestAttachEnds(t *testing.T) {
 // cut, for an attach and for the adapters alike.
 func TestOpenFails(t *testing.T) {
 	attach := func(ctx context.Context, f *fake, local workspace.Local, teardown workspace.Teardown) error {
-		return Attach(ctx, Request{
+		return Attach(ctx, AttachRequest{
 			Remote: f.remote(), Local: local, Dir: api, Args: []string{"vim"}, Name: "edit",
 			Streams: workspace.Streams{In: strings.NewReader("")}, Teardown: teardown,
 		})
@@ -643,10 +646,11 @@ func TestOpenFails(t *testing.T) {
 	}
 }
 
-// TestOneShot checks that a one-shot call runs on the remote as given, in the
-// project's remote directory, or the home when that cannot be read, passes its
-// exit code back, changes nothing else, and carries no variable.
-func TestOneShot(t *testing.T) {
+// TestRunOnce checks that a request to run once runs on the remote as given,
+// in the project's remote directory, or where a new workspace would put it
+// when the relays cannot be read, passes its exit code back, changes nothing
+// else, and carries no variable.
+func TestRunOnce(t *testing.T) {
 	const value = "sekrit"
 	status := []string{"claude", "auth", "status"}
 	cases := []struct {
@@ -663,7 +667,7 @@ func TestOneShot(t *testing.T) {
 	}{
 		{"a relayed project", true, api + "/sub", status, nil, false, 0, nil, []string{"run in /home/u/elsewhere/sub claude auth status"}, nil},
 		{"a project never relayed", false, api, status, nil, false, 0, nil, []string{"run in " + apiR + " claude auth status"}, nil},
-		{"relays that cannot be read", true, api, status, nil, true, 0, nil, []string{"run in " + testRemoteHome + " claude auth status"}, []string{"running in the remote home"}},
+		{"relays that cannot be read", true, api, status, nil, true, 0, nil, []string{"run in " + apiR + " claude auth status"}, []string{"running outside the project's remote directory"}},
 		{"an exit code passed back", false, api, status, nil, false, 1, ExitStatus(1), []string{"run in " + apiR + " claude auth status"}, nil},
 		{"arguments as given", false, api, []string{"claude", "-p", "--settings", api + "/x.json"}, nil, false, 0, nil,
 			[]string{"run in " + apiR + " claude -p --settings " + api + "/x.json"}, nil},
@@ -679,9 +683,9 @@ func TestOneShot(t *testing.T) {
 					labels: map[string]string{"hermod-remote": testHost, "hermod-workspace": "hermod-prod-x"}}
 			}
 			var logged bytes.Buffer
-			err := Attach(context.Background(), Request{
+			err := Attach(context.Background(), AttachRequest{
 				Remote: f.remote(), Local: testLocal(t), Dir: tc.dir, Args: tc.args,
-				Agent:   fakeAgent{f: f, invocation: agent.InvokesOneShot},
+				Once:    true,
 				Environ: env.Parse(tc.environ),
 				Log:     log.New(&logged, "", 0),
 			})

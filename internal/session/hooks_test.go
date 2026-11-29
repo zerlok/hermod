@@ -128,7 +128,7 @@ func TestAimerPicksOnce(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			picks := 0
-			a := newAimer(Request{}, &client, func() (workerHook, error) {
+			a := newAimer(AttachRequest{}, &client, func() (workerHook, error) {
 				picks++
 				if tc.pickErr != nil {
 					return workerHook{}, tc.pickErr

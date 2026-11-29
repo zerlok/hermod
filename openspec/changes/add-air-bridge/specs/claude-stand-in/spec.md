@@ -35,10 +35,10 @@ The stand-in SHALL take its remote from `HERMOD_REMOTE`, and SHALL fail before d
 
 ### Requirement: A conversation needs a terminal
 The stand-in SHALL run a conversation only when its caller is on a terminal. Without a terminal it SHALL still run
-arguments that name no conversation as a one-shot call on the remote, with the caller's streams and exit code, and
+arguments that name no conversation as a call that runs once on the remote, with the caller's streams and exit code, and
 SHALL refuse a conversation with an error that names `hermod air acp` as the way a program holds one.
 
-#### Scenario: One-shot call without a terminal
+#### Scenario: A call that runs once, without a terminal
 - **WHEN** the stand-in is started as `claude --version` with no terminal
 - **THEN** Claude's `--version` runs on the remote with the caller's streams
 - **AND** the stand-in exits with its exit code

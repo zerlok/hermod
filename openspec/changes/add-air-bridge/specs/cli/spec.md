@@ -80,8 +80,9 @@ files SHALL be relayed to the remote as the `file-sync` capability specifies.
 ### Requirement: Passthrough of the remote command
 Everything after a `--` separator SHALL be the command and arguments to run on the remote. When no `--` args are
 supplied, the remote SHALL run `HERMOD_REMOTE_CMD` as a command line for the remote's shell, and the user's default
-shell when that is unset. A command that is not an agent's SHALL be passed through verbatim; a `claude` command
-SHALL be classified and run as the `agent-session` capability specifies.
+shell when that is unset. The command SHALL be passed through verbatim and run as a long-running process in a
+worker, a `claude` command included; only the `claude` stand-in reads Claude's command line, as the
+`agent-session` capability specifies.
 
 #### Scenario: Passthrough args forwarded verbatim
 - **WHEN** the user runs `hermod attach prod-box -- htop -d 5`
@@ -99,9 +100,9 @@ SHALL be classified and run as the `agent-session` capability specifies.
 - **WHEN** the user runs `hermod attach prod-box` with no `--` and `HERMOD_REMOTE_CMD` unset
 - **THEN** the remote runs the user's default shell
 
-#### Scenario: A claude command is examined
+#### Scenario: A claude command is passed through
 - **WHEN** the user runs `hermod attach prod-box -- claude --resume <uuid>`
-- **THEN** the command is classified as the `agent-session` capability specifies rather than passed through unexamined
+- **THEN** the remote runs `claude --resume <uuid>` in a worker named after the directory, as any other command
 
 ### Requirement: Dry-run flag
 The CLI SHALL accept a `-n` (dry-run) flag. When set, Hermod SHALL print each command it would run, as a line that
