@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/zerlok/hermod/internal/agent"
+	"github.com/zerlok/hermod/internal/env"
 	"github.com/zerlok/hermod/internal/pathmap"
 	"github.com/zerlok/hermod/internal/session"
 	"github.com/zerlok/hermod/internal/workspace"
@@ -369,7 +370,7 @@ func TestConfigureResolves(t *testing.T) {
 			got := configureView{
 				remote: req.Remote, name: req.Name, hermod: req.Hermod, dataHome: req.DataHome,
 				chatArgs: req.ChatArgs, standIn: req.StandInName,
-				env: req.Env, searchPath: req.SearchPath, dryRun: req.DryRun,
+				env: varsMap(req.Env), searchPath: req.SearchPath, dryRun: req.DryRun,
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("request\n%+v\nwant\n%+v", got, tc.want)
@@ -911,4 +912,16 @@ func TestEntryServesChat(t *testing.T) {
 			}
 		})
 	}
+}
+
+// varsMap is vars by key, each value revealed; nil for none.
+func varsMap(vars env.Vars) map[string]string {
+	if vars.Len() == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, p := range vars.Pairs() {
+		out[p.Key] = p.Value.Reveal()
+	}
+	return out
 }

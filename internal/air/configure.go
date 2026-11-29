@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"github.com/zerlok/hermod/internal/env"
 )
 
 // StandInPath is where `make install` puts the stand-in link named name by
@@ -27,9 +29,9 @@ type Request struct {
 	// StandInName is the name of the stand-in link, under which hermod
 	// stands in for the agent program, named by the caller.
 	StandInName string
-	Env         map[string]string // the entry's environment; empty writes none
-	SearchPath  []string          // the directories of PATH, searched for the stand-in link
-	DryRun      bool              // build the entry and change nothing
+	Env         env.Vars // the entry's environment; none writes none
+	SearchPath  []string // the directories of PATH, searched for the stand-in link
+	DryRun      bool     // build the entry and change nothing
 	// RemoteVariable is the variable Air's own environment sets to the remote
 	// for terminal mode, named by the caller.
 	RemoteVariable string
@@ -77,7 +79,7 @@ func Configure(r Request) (Result, error) {
 	return Result{
 		Entry:      entry,
 		StandIn:    findStandIn(r.Hermod, standInCandidates(r)),
-		RemoteLine: r.RemoteVariable + "=" + r.Remote,
+		RemoteLine: env.New(env.NewPlain(r.RemoteVariable, r.Remote)).Reveal()[0],
 	}, nil
 }
 

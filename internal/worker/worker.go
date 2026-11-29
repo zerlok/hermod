@@ -272,11 +272,12 @@ func (s Spec) check() error {
 	return nil
 }
 
-// envDocument renders the variables as the lines the process sources.
+// envDocument renders the variables as the lines the process sources, each
+// value revealed and quoted for the shell that sources them.
 func envDocument(vars env.Vars) []byte {
 	var b bytes.Buffer
-	for _, p := range vars.Pairs() {
-		fmt.Fprintf(&b, "export %s=%s\n", p.Key, shell.QuoteWord(p.Value.Reveal()))
+	for _, entry := range vars.Entries(func(v env.Value) string { return shell.QuoteWord(v.Reveal()) }) {
+		b.WriteString("export " + entry + "\n")
 	}
 	return b.Bytes()
 }

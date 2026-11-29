@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/zerlok/hermod/internal/env"
 )
 
 // serversKey is the member of acp.json that holds the custom agents.
@@ -41,9 +43,9 @@ type entryBody struct {
 
 // NewEntry is the entry that runs hermod with args and then remote, which
 // serves Air's chat from that remote. hermod must be an absolute path, since
-// Air does not load the user's shell and could find nothing by name. env is
+// Air does not load the user's shell and could find nothing by name. vars are
 // the entry's environment; with none, the entry has no env member.
-func NewEntry(name, remote, hermod string, args []string, env map[string]string) (Entry, error) {
+func NewEntry(name, remote, hermod string, args []string, vars env.Vars) (Entry, error) {
 	if strings.TrimSpace(remote) == "" {
 		return Entry{}, errors.New("an Air entry needs a remote")
 	}
@@ -56,11 +58,24 @@ func NewEntry(name, remote, hermod string, args []string, env map[string]string)
 	if len(args) == 0 {
 		return Entry{}, errors.New("an Air entry needs hermod's arguments")
 	}
-	body, err := marshal(entryBody{Command: hermod, Args: append(slices.Clone(args), remote), Env: env})
+	body, err := marshal(entryBody{Command: hermod, Args: append(slices.Clone(args), remote), Env: entryEnv(vars)})
 	if err != nil {
 		return Entry{}, fmt.Errorf("encode the entry %q: %w", name, err)
 	}
 	return Entry{name: name, body: body}, nil
+}
+
+// entryEnv is vars as acp.json's env member holds them, an object of each
+// variable's value by its key; nil for none, which leaves the member out.
+func entryEnv(vars env.Vars) map[string]string {
+	if vars.Len() == 0 {
+		return nil
+	}
+	out := make(map[string]string, vars.Len())
+	for _, p := range vars.Pairs() {
+		out[p.Key] = p.Value.Reveal()
+	}
+	return out
 }
 
 // Name is the entry's name in acp.json.

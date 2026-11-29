@@ -179,9 +179,9 @@ func (a app) runConfigure(in configureIntent, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("resolve the hermod binary: %w", err)
 	}
-	var entryEnv map[string]string
+	var entryEnv env.Vars
 	if in.origin != nil {
-		entryEnv = map[string]string{envOrigin: *in.origin}
+		entryEnv = env.New(env.NewPlain(envOrigin, *in.origin))
 	}
 	var searchPath []string
 	if p, _ := a.lookupEnv(envPath); p != "" {

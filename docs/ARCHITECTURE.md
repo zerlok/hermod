@@ -275,6 +275,7 @@ Two of these stores are files Hermod writes itself:
 | `git`       | the developer's git facts | Read-only `git` commands on the local workstation. Called by `cli`, which passes the results on as values. | `Identity`, `Read`, `MainWorktree` |
 | `shell`     | [Workstation](#workstation)                          | The only package that starts a process. Each wrapper rewrites the command and hands it inward, and dry-run is chosen once at the innermost one.                                                                  | `Executor`, `Command`, `Execution`; a constructor for each implementation |
 | `pathmap`   | the map between local and remote paths               | Pure. Applies to a string or a JSON value, longest root first.                                                                                                                                                   | `Map`, `Place`, `Value`                                                      |
+| `serder`    | values as bytes and back                             | Pure. Encoders, decoders and codecs of values, a slice of them by a separator, and JSON; the shell's stream modes read and write values through them. | `Encoder`, `Decoder`, `Codec`, `Bytes`, `Strings` |
 | `env`       | variables as pairs                                   | The one place that splits and joins `KEY=VALUE`.                                                                                                                                                                 | `Vars`                                                                       |
 | `secret`    | a value that must not be printed                     | A token prints as a mask everywhere but where it is delivered.                                                                                                                                                   | `Token`                                                                      |
 
@@ -310,6 +311,7 @@ flowchart TD
             env
             secret
             pathmap
+            serder
         end
     end
     cli --> git
@@ -319,15 +321,17 @@ flowchart TD
     cli --> claude
     cli --> workspace
     cli --> worker
-    cli --> agent
+    cli --> serder
     cli --> shell
     cli --> env
     git --> shell
+    git --> serder
     acp --> session
     acp --> agent
     acp --> pathmap
     air --> acp
     air --> session
+    air --> env
     session --> workspace
     session --> agent
     session -->|Filter| relay
@@ -339,7 +343,7 @@ flowchart TD
     claude --> session
     claude --> shell
     claude --> pathmap
-    claude --> env
+    claude --> serder
     claude --> secret
     workspace --> relay
     workspace --> worker
@@ -356,6 +360,9 @@ flowchart TD
     agent --> secret
     shell --> env
     env --> secret
+    relay --> serder
+    shell --> serder
+    worker --> serder
 ```
 
 ### Remote scripts

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/zerlok/hermod/internal/env"
 )
 
 // acpFile is how acp.json is laid out before Configure runs.
@@ -130,20 +132,20 @@ func TestConfigure(t *testing.T) {
 		{
 			name: "name and origin set", layout: acpAbsent,
 			req: func(r *Request) {
-				r.Name, r.Env = "Remote", map[string]string{"HERMOD_ORIGIN": "work-laptop"}
+				r.Name, r.Env = "Remote", env.New(env.NewPlain("HERMOD_ORIGIN", "work-laptop"))
 			},
 			want:     `{"agent_servers":{"Remote":{"command":"{hermod}","args":["air","acp","claude","prod-box"],"env":{"HERMOD_ORIGIN":"work-laptop"}}}}`,
 			wantLine: remoteLine, wantMode: 0o600,
 		},
 		{
 			name: "origin empty: written empty", layout: acpAbsent,
-			req:      func(r *Request) { r.Env = map[string]string{"HERMOD_ORIGIN": ""} },
+			req:      func(r *Request) { r.Env = env.New(env.NewPlain("HERMOD_ORIGIN", "")) },
 			want:     `{"agent_servers":{"Claude (prod-box)":{"command":"{hermod}","args":["air","acp","claude","prod-box"],"env":{"HERMOD_ORIGIN":""}}}}`,
 			wantLine: remoteLine, wantMode: 0o600,
 		},
 		{
 			name: "origin absent: no env", layout: acpAbsent,
-			req:  func(r *Request) { r.Env = map[string]string{} },
+			req:  func(r *Request) { r.Env = env.Vars{} },
 			want: `{"agent_servers":{` + entry + `}}`, wantLine: remoteLine, wantMode: 0o600,
 		},
 		{
@@ -153,7 +155,7 @@ func TestConfigure(t *testing.T) {
 		},
 		{
 			name: "paths written as they are", layout: acpAbsent,
-			req:      func(r *Request) { r.Env = map[string]string{"HERMOD_ORIGIN": "a&b<c>"} },
+			req:      func(r *Request) { r.Env = env.New(env.NewPlain("HERMOD_ORIGIN", "a&b<c>")) },
 			want:     `{"agent_servers":{"Claude (prod-box)":{"command":"{hermod}","args":["air","acp","claude","prod-box"],"env":{"HERMOD_ORIGIN":"a&b<c>"}}}}`,
 			wantLine: remoteLine, wantMode: 0o600,
 		},
@@ -405,21 +407,21 @@ func TestEntry(t *testing.T) {
 		remote   string
 		hermod   string
 		args     []string
-		env      map[string]string
+		vars     env.Vars
 		wantName string
 		wantJSON string // "" is refused
 	}{
-		{"default name", "", "prod-box", "/home/me/go/bin/hermod", testChatArgs, nil, "Claude (prod-box)",
+		{"default name", "", "prod-box", "/home/me/go/bin/hermod", testChatArgs, env.Vars{}, "Claude (prod-box)",
 			`{"Claude (prod-box)":{"command":"/home/me/go/bin/hermod","args":["air","acp","claude","prod-box"]}}`},
-		{"given name with origin", "Remote", "box-b", "/usr/local/bin/hermod", testChatArgs, map[string]string{"HERMOD_ORIGIN": "laptop"}, "Remote",
+		{"given name with origin", "Remote", "box-b", "/usr/local/bin/hermod", testChatArgs, env.New(env.NewPlain("HERMOD_ORIGIN", "laptop")), "Remote",
 			`{"Remote":{"command":"/usr/local/bin/hermod","args":["air","acp","claude","box-b"],"env":{"HERMOD_ORIGIN":"laptop"}}}`},
-		{"the caller's own arguments", "", "prod-box", "/home/me/go/bin/hermod", []string{"serve"}, nil, "Claude (prod-box)",
+		{"the caller's own arguments", "", "prod-box", "/home/me/go/bin/hermod", []string{"serve"}, env.Vars{}, "Claude (prod-box)",
 			`{"Claude (prod-box)":{"command":"/home/me/go/bin/hermod","args":["serve","prod-box"]}}`},
-		{"no arguments", "", "prod-box", "/home/me/go/bin/hermod", nil, nil, "", ""},
+		{"no arguments", "", "prod-box", "/home/me/go/bin/hermod", nil, env.Vars{}, "", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			e, err := NewEntry(tc.entry, tc.remote, tc.hermod, tc.args, tc.env)
+			e, err := NewEntry(tc.entry, tc.remote, tc.hermod, tc.args, tc.vars)
 			if (err != nil) != (tc.wantJSON == "") {
 				t.Fatalf("NewEntry: %v, want refused %v", err, tc.wantJSON == "")
 			}
