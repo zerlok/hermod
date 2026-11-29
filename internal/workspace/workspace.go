@@ -16,7 +16,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/pathmap"
 	"github.com/zerlok/hermod/internal/relay"
 	"github.com/zerlok/hermod/internal/secret"
@@ -632,7 +632,7 @@ func (w *Workspace) AddNet(ctx context.Context, port int, local string, filter r
 // added to its command's.
 type Record struct {
 	Files []File
-	Vars  env.Vars
+	Vars  envs.Vars
 }
 
 // File is one file of a worker's directory. Its content stays masked until
@@ -706,7 +706,7 @@ func (h host) start(ctx context.Context, cmd shell.Command) error {
 		Dir:     cmd.Dir,
 		Command: cmd.Args,
 		Files:   files,
-		Vars:    cmd.Env.With(rec.Vars.Pairs()...),
+		Vars:    cmd.Env.Merge(rec.Vars),
 		Tags:    tags,
 		Form:    h.form,
 	})

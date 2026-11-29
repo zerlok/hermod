@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/zerlok/hermod/internal/envs"
 )
 
 // tmux wraps a command as a persistent tmux session, attaching to the named
@@ -98,7 +100,7 @@ func (t tmux) newSession(cmd Command) ([]CommandOption, error) {
 	if cmd.Dir != "" {
 		args = append(args, "-c", tmuxWord(formatLiteral(cmd.Dir)))
 	}
-	for _, e := range cmd.Env.Reveal() {
+	for _, e := range cmd.Env.ToSlice(envs.Value.Reveal) {
 		args = append(args, "-e", tmuxWord(e))
 	}
 	args = append(args, commandWords(cmd.Args)...)

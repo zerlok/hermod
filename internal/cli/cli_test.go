@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/zerlok/hermod/internal/agent"
-	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/pathmap"
 	"github.com/zerlok/hermod/internal/session"
 	"github.com/zerlok/hermod/internal/workspace"
@@ -491,16 +491,16 @@ func TestReadRemote(t *testing.T) {
 		name      string
 		out       string
 		err       error
-		remoteEnv []string // nil answers out
+		remoteEnv envs.Vars // none answers out
 		wantHome  string
 		wantErr   bool
 	}{
-		{"an answer", "/home/u\n", nil, nil, "/home/u", false},
-		{"after a profile's own lines", "Welcome!\n/home/u\n", nil, nil, "/home/u", false},
-		{"a relative home", "u\n", nil, nil, "", true},
-		{"no answer", "", nil, nil, "", true},
-		{"ssh fails", "", errors.New("exit status 255"), nil, "", true},
-		{"the command", "", nil, []string{"SHELL=/bin/sh", "HOME=/nonexistent/u"}, "/nonexistent/u", false},
+		{"an answer", "/home/u\n", nil, envs.Vars{}, "/home/u", false},
+		{"after a profile's own lines", "Welcome!\n/home/u\n", nil, envs.Vars{}, "/home/u", false},
+		{"a relative home", "u\n", nil, envs.Vars{}, "", true},
+		{"no answer", "", nil, envs.Vars{}, "", true},
+		{"ssh fails", "", errors.New("exit status 255"), envs.Vars{}, "", true},
+		{"the command", "", nil, envs.New(envs.VarPlain("SHELL", "/bin/sh"), envs.VarPlain("HOME", "/nonexistent/u")), "/nonexistent/u", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -915,13 +915,9 @@ func TestEntryServesChat(t *testing.T) {
 }
 
 // varsMap is vars by key, each value revealed; nil for none.
-func varsMap(vars env.Vars) map[string]string {
+func varsMap(vars envs.Vars) map[string]string {
 	if vars.Len() == 0 {
 		return nil
 	}
-	out := map[string]string{}
-	for _, p := range vars.Pairs() {
-		out[p.Key] = p.Value.Reveal()
-	}
-	return out
+	return vars.ToMap(envs.Value.Reveal)
 }

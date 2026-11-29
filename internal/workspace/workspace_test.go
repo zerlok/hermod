@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/pathmap"
 	"github.com/zerlok/hermod/internal/relay"
 	"github.com/zerlok/hermod/internal/secret"
@@ -1250,11 +1250,11 @@ func TestHost(t *testing.T) {
 			cmd: shell.Command{
 				Args: []string{"claude", "--resume", "c1"},
 				Dir:  apiR,
-				Env:  env.New(env.NewSecret("TOKEN", hidden)),
+				Env:  envs.New(envs.VarSecret("TOKEN", hidden)),
 			},
 			record: Record{
 				Files: []File{{Name: "hook-token", Content: secret.FromString(hidden)}},
-				Vars:  env.New(env.NewPlain("GIT_AUTHOR_NAME", "Me")),
+				Vars:  envs.New(envs.VarPlain("GIT_AUTHOR_NAME", "Me")),
 			},
 			want: &workertest.Start{Dir: apiR, Form: "terminal", Command: []string{"claude", "--resume", "c1"}},
 			wantFiles: map[string]string{

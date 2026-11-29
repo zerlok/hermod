@@ -15,7 +15,7 @@ import (
 	"testing"
 
 	"github.com/zerlok/hermod/internal/agent"
-	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/pathmap"
 	"github.com/zerlok/hermod/internal/relay"
 	"github.com/zerlok/hermod/internal/secret"
@@ -329,7 +329,7 @@ func TestAttachWorkerDirectory(t *testing.T) {
 			var logged bytes.Buffer
 			req := conversation(f, AttachRequest{
 				Remote: f.remote(), Local: testLocal(t), Dir: api, Teardown: unbounded,
-				Environ:  env.Parse([]string{"AGENT_X=1", "SECRET=s"}),
+				Env:      envs.New(envs.VarPlain("AGENT_X", "1"), envs.VarSecret("SECRET", "s")),
 				Identity: Identity{Name: "Me"},
 				Log:      log.New(&logged, "", 0),
 				Random:   bytes.NewReader(make([]byte, 1024)),
@@ -658,20 +658,20 @@ func TestRunOnce(t *testing.T) {
 		relayed     bool // the project has an FS relay to another remote root
 		dir         string
 		args        []string
-		environ     []string
+		env         envs.Vars
 		listFails   bool
 		exitCode    int
 		wantErr     error
 		wantChanges []string
 		wantLogged  []string
 	}{
-		{"a relayed project", true, api + "/sub", status, nil, false, 0, nil, []string{"run in /home/u/elsewhere/sub claude auth status"}, nil},
-		{"a project never relayed", false, api, status, nil, false, 0, nil, []string{"run in " + apiR + " claude auth status"}, nil},
-		{"relays that cannot be read", true, api, status, nil, true, 0, nil, []string{"run in " + apiR + " claude auth status"}, []string{"running outside the project's remote directory"}},
-		{"an exit code passed back", false, api, status, nil, false, 1, ExitStatus(1), []string{"run in " + apiR + " claude auth status"}, nil},
-		{"arguments as given", false, api, []string{"claude", "-p", "--settings", api + "/x.json"}, nil, false, 0, nil,
+		{"a relayed project", true, api + "/sub", status, envs.Vars{}, false, 0, nil, []string{"run in /home/u/elsewhere/sub claude auth status"}, nil},
+		{"a project never relayed", false, api, status, envs.Vars{}, false, 0, nil, []string{"run in " + apiR + " claude auth status"}, nil},
+		{"relays that cannot be read", true, api, status, envs.Vars{}, true, 0, nil, []string{"run in " + apiR + " claude auth status"}, []string{"running outside the project's remote directory"}},
+		{"an exit code passed back", false, api, status, envs.Vars{}, false, 1, ExitStatus(1), []string{"run in " + apiR + " claude auth status"}, nil},
+		{"arguments as given", false, api, []string{"claude", "-p", "--settings", api + "/x.json"}, envs.Vars{}, false, 0, nil,
 			[]string{"run in " + apiR + " claude -p --settings " + api + "/x.json"}, nil},
-		{"no variable carried", false, api, status, []string{"AGENT_KEY=" + value, "OTHER=1"}, false, 0, nil,
+		{"no variable carried", false, api, status, envs.New(envs.VarSecret("AGENT_KEY", value), envs.VarPlain("OTHER", "1")), false, 0, nil,
 			[]string{"run in " + apiR + " claude auth status"}, nil},
 	}
 	for _, tc := range cases {
@@ -685,9 +685,9 @@ func TestRunOnce(t *testing.T) {
 			var logged bytes.Buffer
 			err := Attach(context.Background(), AttachRequest{
 				Remote: f.remote(), Local: testLocal(t), Dir: tc.dir, Args: tc.args,
-				Once:    true,
-				Environ: env.Parse(tc.environ),
-				Log:     log.New(&logged, "", 0),
+				Once: true,
+				Env:  tc.env,
+				Log:  log.New(&logged, "", 0),
 			})
 			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil) != (err == nil) {
 				t.Errorf("Attach: %v, want %v", err, tc.wantErr)

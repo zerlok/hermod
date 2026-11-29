@@ -12,7 +12,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/pathmap"
 	"github.com/zerlok/hermod/internal/secret"
 	"github.com/zerlok/hermod/internal/shell"
@@ -55,9 +55,9 @@ type Launch struct {
 	Dir string
 	// Paths maps the caller's paths to where the start runs.
 	Paths pathmap.Map
-	// Environ is the caller's environment; the agent takes from it only the
+	// Env is the caller's environment; the agent takes from it only the
 	// variables it declares, so a local credential never travels by default.
-	Environ env.Vars
+	Env envs.Vars
 	// Hook rewrites one hook of the agent's settings, or leaves it out when
 	// ok is false. Nil keeps every hook as it is.
 	Hook func(h Hook) (rewritten Hook, ok bool)

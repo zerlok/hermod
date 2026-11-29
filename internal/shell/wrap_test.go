@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/shell"
 	"github.com/zerlok/hermod/internal/shell/shelltest"
 )
@@ -56,16 +56,15 @@ func TestSSHRewrite(t *testing.T) {
 			false,
 		},
 		{"remote dir folded into the remote line", "prod", nil, shell.Command{Args: []string{"ls"}, Dir: "/home/u/my api"}, []string{"ssh", "prod", "cd '/home/u/my api' && ls"}, false},
-		{"remote env folded into the remote line", "prod", nil, shell.Command{Args: []string{"ls"}, Env: env.New(env.NewPlain("A", "1"), env.NewPlain("B", "x y"))}, []string{"ssh", "prod", "A=1 B='x y' ls"}, false},
-		{"remote dir and env together", "prod", nil, shell.Command{Args: []string{"ls"}, Dir: "/srv", Env: env.New(env.NewPlain("A", "1"))}, []string{"ssh", "prod", "cd /srv && A=1 ls"}, false},
-		{"secret variable refused", "prod", nil, shell.Command{Args: []string{"claude"}, Env: env.New(env.NewSecret("ANTHROPIC_API_KEY", "sk-ant-secret"))}, nil, true},
+		{"remote env folded into the remote line", "prod", nil, shell.Command{Args: []string{"ls"}, Env: envs.New(envs.VarPlain("A", "1"), envs.VarPlain("B", "x y"))}, []string{"ssh", "prod", "A=1 B='x y' ls"}, false},
+		{"remote dir and env together", "prod", nil, shell.Command{Args: []string{"ls"}, Dir: "/srv", Env: envs.New(envs.VarPlain("A", "1"))}, []string{"ssh", "prod", "cd /srv && A=1 ls"}, false},
+		{"secret variable refused", "prod", nil, shell.Command{Args: []string{"claude"}, Env: envs.New(envs.VarSecret("ANTHROPIC_API_KEY", "sk-ant-secret"))}, nil, true},
 		{"remote dir without a command", "prod", nil, shell.Command{Dir: "/srv"}, []string{"ssh", "prod", "cd /srv"}, false},
-		{"remote env without a command", "prod", nil, shell.Command{Env: env.New(env.NewPlain("A", "1"))}, []string{"ssh", "prod", "A=1"}, false},
-		{"key with a ';' refused", "prod", nil, shell.Command{Args: []string{"ls"}, Env: env.New(env.NewPlain("A; rm -rf ~ #", "1"))}, nil, true},
-		{"key with a '.' refused", "prod", nil, shell.Command{Args: []string{"ls"}, Env: env.New(env.NewPlain("FOO.BAR", "1"))}, nil, true},
-		{"empty key refused", "prod", nil, shell.Command{Args: []string{"ls"}, Env: env.New(env.NewPlain("", "1"))}, nil, true},
-		{"key starting with a digit refused", "prod", nil, shell.Command{Args: []string{"ls"}, Env: env.New(env.NewPlain("1A", "1"))}, nil, true},
-		{"key of letters, digits and '_' kept", "prod", nil, shell.Command{Args: []string{"ls"}, Env: env.New(env.NewPlain("_a1_B", "1"))}, []string{"ssh", "prod", "_a1_B=1 ls"}, false},
+		{"remote env without a command", "prod", nil, shell.Command{Env: envs.New(envs.VarPlain("A", "1"))}, []string{"ssh", "prod", "A=1"}, false},
+		{"key with a ';' refused", "prod", nil, shell.Command{Args: []string{"ls"}, Env: envs.New(envs.VarPlain("A; rm -rf ~ #", "1"))}, nil, true},
+		{"key with a '.' refused", "prod", nil, shell.Command{Args: []string{"ls"}, Env: envs.New(envs.VarPlain("FOO.BAR", "1"))}, nil, true},
+		{"key starting with a digit refused", "prod", nil, shell.Command{Args: []string{"ls"}, Env: envs.New(envs.VarPlain("1A", "1"))}, nil, true},
+		{"key of letters, digits and '_' kept", "prod", nil, shell.Command{Args: []string{"ls"}, Env: envs.New(envs.VarPlain("_a1_B", "1"))}, []string{"ssh", "prod", "_a1_B=1 ls"}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -100,14 +99,14 @@ func TestTmuxRewrite(t *testing.T) {
 		{"with dir", "api", nil, shell.Command{Dir: "/home/u/api"}, []string{"tmux", "new-session", "-A", "-s", "api", "-c", "/home/u/api"}, false},
 		{"a dir ending in ';' stays in its word", "api", nil, shell.Command{Dir: "dev/a;"}, []string{"tmux", "new-session", "-A", "-s", "api", "-c", `dev/a\;`}, false},
 		{"a '#' in the dir is no format", "api", nil, shell.Command{Dir: "dev/p#(id>T)C#"}, []string{"tmux", "new-session", "-A", "-s", "api", "-c", "dev/p##(id>T)C##"}, false},
-		{"with env", "api", nil, shell.Command{Env: env.New(env.NewPlain("GIT_AUTHOR_NAME", "Jane Doe"), env.NewPlain("A", "1"))}, []string{"tmux", "new-session", "-A", "-s", "api", "-e", "GIT_AUTHOR_NAME=Jane Doe", "-e", "A=1"}, false},
-		{"a value ending in ';' stays in its word", "api", nil, shell.Command{Env: env.New(env.NewPlain("A", "x;"))}, []string{"tmux", "new-session", "-A", "-s", "api", "-e", `A=x\;`}, false},
+		{"with env", "api", nil, shell.Command{Env: envs.New(envs.VarPlain("GIT_AUTHOR_NAME", "Jane Doe"), envs.VarPlain("A", "1"))}, []string{"tmux", "new-session", "-A", "-s", "api", "-e", "GIT_AUTHOR_NAME=Jane Doe", "-e", "A=1"}, false},
+		{"a value ending in ';' stays in its word", "api", nil, shell.Command{Env: envs.New(envs.VarPlain("A", "x;"))}, []string{"tmux", "new-session", "-A", "-s", "api", "-e", `A=x\;`}, false},
 		{"command words after --", "api", nil, shell.Command{Dir: "/home/u/api", Args: []string{"claude", "--model", "opus"}}, []string{"tmux", "new-session", "-A", "-s", "api", "-c", "/home/u/api", "--", "claude", "--model", "opus"}, false},
 		{"words ending in ';' stay words", "api", nil, shell.Command{Args: []string{"sh", "-c", "a;", ";"}}, []string{"tmux", "new-session", "-A", "-s", "api", "--", "sh", "-c", `a\;`, `\;`}, false},
 		{"a lone word quoted for tmux's shell", "api", nil, shell.Command{Args: []string{"my prog;"}}, []string{"tmux", "new-session", "-A", "-s", "api", "--", "'my prog;'"}, false},
-		{"secret variable refused", "api", nil, shell.Command{Env: env.New(env.NewPlain("A", "1"), env.NewSecret("ANTHROPIC_API_KEY", "sk-ant-secret"))}, nil, true},
-		{"key with a space refused", "api", nil, shell.Command{Env: env.New(env.NewPlain("A B", "1"))}, nil, true},
-		{"key with a '=' refused", "api", nil, shell.Command{Env: env.New(env.NewPlain("A=B", "1"))}, nil, true},
+		{"secret variable refused", "api", nil, shell.Command{Env: envs.New(envs.VarPlain("A", "1"), envs.VarSecret("ANTHROPIC_API_KEY", "sk-ant-secret"))}, nil, true},
+		{"key with a space refused", "api", nil, shell.Command{Env: envs.New(envs.VarPlain("A B", "1"))}, nil, true},
+		{"key with a '=' refused", "api", nil, shell.Command{Env: envs.New(envs.VarPlain("A=B", "1"))}, nil, true},
 		{
 			"session options follow the command",
 			"api", []shell.TmuxOption{shell.WithSessionOptions(tags...)},
@@ -232,7 +231,7 @@ func TestNesting(t *testing.T) {
 			func(leaf shell.Executor) shell.Executor {
 				return shell.NewTmux(shell.NewSSH(leaf, "prod", shell.WithTty()), "api")
 			},
-			shell.Command{Dir: "/home/u/api", Env: env.New(env.NewPlain("GIT_AUTHOR_NAME", "Jane Doe")), Args: []string{"claude", "--model", "opus"}},
+			shell.Command{Dir: "/home/u/api", Env: envs.New(envs.VarPlain("GIT_AUTHOR_NAME", "Jane Doe")), Args: []string{"claude", "--model", "opus"}},
 			[]string{"ssh", "-t", "prod", "tmux new-session -A -s api -c /home/u/api -e 'GIT_AUTHOR_NAME=Jane Doe' -- claude --model opus"},
 			`ssh -t prod 'tmux new-session -A -s api -c /home/u/api -e '\''GIT_AUTHOR_NAME=Jane Doe'\'' -- claude --model opus'` + "\n",
 			false,
@@ -266,7 +265,7 @@ func TestNesting(t *testing.T) {
 		{
 			"login over ssh with dir and env",
 			func(leaf shell.Executor) shell.Executor { return shell.NewLogin(shell.NewSSH(leaf, "prod")) },
-			shell.Command{Dir: "/srv", Env: env.New(env.NewPlain("A", "1")), Args: []string{"true"}},
+			shell.Command{Dir: "/srv", Env: envs.New(envs.VarPlain("A", "1")), Args: []string{"true"}},
 			[]string{"ssh", "prod", `cd /srv && A=1 sh -c 'exec "$SHELL" -lc "$1"' sh true`},
 			`ssh prod 'cd /srv && A=1 sh -c '\''exec "$SHELL" -lc "$1"'\'' sh true'` + "\n",
 			false,
@@ -276,7 +275,7 @@ func TestNesting(t *testing.T) {
 			func(leaf shell.Executor) shell.Executor {
 				return shell.NewTmux(shell.NewSSH(leaf, "prod", shell.WithTty()), "api")
 			},
-			shell.Command{Env: env.New(env.NewSecret("ANTHROPIC_API_KEY", "sk-ant-secret")), Args: []string{"claude"}},
+			shell.Command{Env: envs.New(envs.VarSecret("ANTHROPIC_API_KEY", "sk-ant-secret")), Args: []string{"claude"}},
 			nil,
 			"",
 			true,
@@ -292,7 +291,7 @@ func TestNesting(t *testing.T) {
 		{
 			"login over ssh refuses a bad key",
 			func(leaf shell.Executor) shell.Executor { return shell.NewLogin(shell.NewSSH(leaf, "prod")) },
-			shell.Command{Env: env.New(env.NewPlain("A;B", "1")), Args: []string{"ls"}},
+			shell.Command{Env: envs.New(envs.VarPlain("A;B", "1")), Args: []string{"ls"}},
 			nil,
 			"",
 			true,
@@ -300,7 +299,7 @@ func TestNesting(t *testing.T) {
 		{
 			"tmux over ssh refuses a bad key",
 			func(leaf shell.Executor) shell.Executor { return shell.NewTmux(shell.NewSSH(leaf, "prod"), "api") },
-			shell.Command{Env: env.New(env.NewPlain("A B", "1"))},
+			shell.Command{Env: envs.New(envs.VarPlain("A B", "1"))},
 			nil,
 			"",
 			true,
@@ -308,7 +307,7 @@ func TestNesting(t *testing.T) {
 		{
 			"login over ssh refuses a secret",
 			func(leaf shell.Executor) shell.Executor { return shell.NewLogin(shell.NewSSH(leaf, "prod")) },
-			shell.Command{Env: env.New(env.NewSecret("ANTHROPIC_API_KEY", "sk-ant-secret")), Args: []string{"claude"}},
+			shell.Command{Env: envs.New(envs.VarSecret("ANTHROPIC_API_KEY", "sk-ant-secret")), Args: []string{"claude"}},
 			nil,
 			"",
 			true,

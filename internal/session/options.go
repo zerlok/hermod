@@ -6,7 +6,7 @@ import (
 	"net/url"
 
 	"github.com/zerlok/hermod/internal/agent"
-	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/workspace"
 )
 
@@ -84,10 +84,10 @@ func WithForwards(forwards ...Forward) AttachOption {
 	return attachOptionFunc(func(r *AttachRequest) { r.Forwards = append(r.Forwards, forwards...) })
 }
 
-// WithEnviron is the caller's environment, of which a worker gets only what
+// WithEnv is the caller's environment, of which a worker gets only what
 // its agent declares.
-func WithEnviron(environ env.Vars) AttachOption {
-	return attachOptionFunc(func(r *AttachRequest) { r.Environ = environ })
+func WithEnv(env envs.Vars) AttachOption {
+	return attachOptionFunc(func(r *AttachRequest) { r.Env = env })
 }
 
 // WithIdentity is the developer's git identity, which a worker commits as.

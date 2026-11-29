@@ -16,15 +16,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/serder"
 )
 
 // Command is one command to execute, built once.
 type Command struct {
-	Args []string // the program and its arguments, run with no intermediate shell
-	Dir  string   // working directory; "" is the current one
-	Env  env.Vars // variables added to the process environment
+	Args []string  // the program and its arguments, run with no intermediate shell
+	Dir  string    // working directory; "" is the current one
+	Env  envs.Vars // variables added to the process environment
 
 	// The streams, each nil for the null device. A wrapper hands them to the
 	// leaf as they are, and only the leaf opens them.
@@ -53,17 +53,17 @@ func (cmd Command) String() string { return cmd.plan() }
 // process list. The caller has refused a key that is not a shell name, since a
 // key is written unquoted.
 func (cmd Command) Inline() string {
-	return cmd.render(func(v env.Value) string { return QuoteWord(v.Reveal()) })
+	return cmd.render(func(v envs.Value) string { return QuoteWord(v.Reveal()) })
 }
 
 // plan is the Command's line as a dry run prints it: a secret prints as its
 // mask, so a plan shows that a credential is passed and never the credential.
 func (cmd Command) plan() string {
-	return cmd.render(func(v env.Value) string { return QuoteWord(v.String()) })
+	return cmd.render(func(v envs.Value) string { return QuoteWord(v.String()) })
 }
 
-func (cmd Command) render(render func(env.Value) string) string {
-	words := cmd.Env.Entries(render)
+func (cmd Command) render(render func(envs.Value) string) string {
+	words := cmd.Env.ToSlice(render)
 	if len(cmd.Args) > 0 {
 		words = append(words, JoinArgs(cmd.Args))
 	}
@@ -128,7 +128,7 @@ func WithRewrapped(orig Command) CommandOption {
 		orig.apply(cmd)
 		cmd.Args = nil
 		cmd.Dir = ""
-		cmd.Env = env.Vars{}
+		cmd.Env = envs.Vars{}
 	})
 }
 
@@ -174,16 +174,16 @@ func WithDir(dir string) CommandOption {
 	return commandOptionFunc(func(cmd *Command) { cmd.Dir = dir })
 }
 
-func WithEnv(env env.Vars) CommandOption {
-	return commandOptionFunc(func(cmd *Command) { cmd.Env = cmd.Env.With(env.Pairs()...) })
+func WithEnv(env envs.Vars) CommandOption {
+	return commandOptionFunc(func(cmd *Command) { cmd.Env = cmd.Env.Merge(env) })
 }
 
-func WithEnvReset(env env.Vars) CommandOption {
+func WithEnvReset(env envs.Vars) CommandOption {
 	return commandOptionFunc(func(cmd *Command) { cmd.Env = env })
 }
 
-func WithEnvPairs(pairs ...env.Pair) CommandOption {
-	return commandOptionFunc(func(cmd *Command) { cmd.Env = cmd.Env.With(pairs...) })
+func WithEnvVars(vars ...envs.Var) CommandOption {
+	return commandOptionFunc(func(cmd *Command) { cmd.Env = cmd.Env.Extend(vars...) })
 }
 
 func WithStdin(in Input) CommandOption {
@@ -291,9 +291,9 @@ func WithWaitTimeout(timeout time.Duration) CommandOption {
 // in the process list of both machines, so a credential must reach a remote
 // program through a file or its stdin instead.
 func refuseSecrets(wrapper string, cmd Command) error {
-	for _, p := range cmd.Env.Pairs() {
-		if p.Value.IsSecret() {
-			return fmt.Errorf("shell: %s cannot put the secret variable %s on a command line", wrapper, p.Key)
+	for v := range cmd.Env.Items() {
+		if v.IsSecret() {
+			return fmt.Errorf("shell: %s cannot put the secret variable %s on a command line", wrapper, v)
 		}
 	}
 	return nil
@@ -304,9 +304,9 @@ func refuseSecrets(wrapper string, cmd Command) error {
 // unquoted on a line a shell parses, so any other key runs as something else:
 // `A;B=1 ls` runs A, and `FOO.BAR=1 ls` runs a program of that name.
 func refuseBadKeys(wrapper string, cmd Command) error {
-	for _, key := range cmd.Env.Keys() {
-		if !IsName(key) {
-			return fmt.Errorf("shell: %s cannot put the variable %q on a command line: %w", wrapper, key, errNotAName)
+	for v := range cmd.Env.Items() {
+		if !IsName(v.Key) {
+			return fmt.Errorf("shell: %s cannot put the variable %q on a command line: %w", wrapper, v, errNotAName)
 		}
 	}
 	return nil

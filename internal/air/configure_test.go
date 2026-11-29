@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
-	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/envs"
 )
 
 // acpFile is how acp.json is laid out before Configure runs.
@@ -77,10 +78,15 @@ func mustWrite(t *testing.T, path, content string, mode os.FileMode) {
 	if err := os.WriteFile(path, []byte(content), mode); err != nil {
 		t.Fatal(err)
 	}
+	// NOTE: WriteFile's mode passes through the umask, and the file's mode is
+	// what Configure must keep, so it is set exactly.
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
 }
 
-// remoteLine is the terminal-mode line request() yields.
-const remoteLine = "HERMOD_REMOTE=prod-box"
+// defaultEnv is the terminal-mode environment request() yields.
+var defaultEnv = envs.New(envs.VarPlain("HERMOD_REMOTE", "prod-box"))
 
 // TestConfigure asserts the entry is merged into acp.json with every other
 // entry and member kept, that a file it cannot read as an object is left
@@ -97,74 +103,74 @@ func TestConfigure(t *testing.T) {
 		wantErr  bool
 		want     string // compact JSON with {hermod} for the binary's path; "" with no error: the file is as before
 		wantMode os.FileMode
-		wantLink bool   // acp.json is still a symlink
-		wantLine string // Result.RemoteLine
+		wantLink bool      // acp.json is still a symlink
+		wantEnv  envs.Vars // Result.Env
 	}{
 		{
 			name: "no file: created private", layout: acpAbsent,
-			want: `{"agent_servers":{` + entry + `}}`, wantLine: remoteLine, wantMode: 0o600,
+			want: `{"agent_servers":{` + entry + `}}`, wantEnv: defaultEnv, wantMode: 0o600,
 		},
 		{
 			name: "empty file", layout: acpPlain, before: "\n",
-			want: `{"agent_servers":{` + entry + `}}`, wantLine: remoteLine, wantMode: 0o644,
+			want: `{"agent_servers":{` + entry + `}}`, wantEnv: defaultEnv, wantMode: 0o644,
 		},
 		{
 			name: "full file: other entries and members kept", layout: acpPlain,
-			before:   `{"default_mcp_settings":{"a":[1,2]},"agent_servers":{` + other + `}}`,
-			want:     `{"agent_servers":{"Claude (prod-box)":{"command":"{hermod}","args":["air","acp","claude","prod-box"]},` + other + `},"default_mcp_settings":{"a":[1,2]}}`,
-			wantLine: remoteLine, wantMode: 0o644,
+			before:  `{"default_mcp_settings":{"a":[1,2]},"agent_servers":{` + other + `}}`,
+			want:    `{"agent_servers":{"Claude (prod-box)":{"command":"{hermod}","args":["air","acp","claude","prod-box"]},` + other + `},"default_mcp_settings":{"a":[1,2]}}`,
+			wantEnv: defaultEnv, wantMode: 0o644,
 		},
 		{
 			name: "linked file: the link kept, its file updated", layout: acpLinked, before: `{"k":1}`,
-			want: `{"agent_servers":{` + entry + `},"k":1}`, wantLine: remoteLine, wantMode: 0o644, wantLink: true,
+			want: `{"agent_servers":{` + entry + `},"k":1}`, wantEnv: defaultEnv, wantMode: 0o644, wantLink: true,
 		},
 		{
 			name: "same name replaced", layout: acpPlain,
-			before:   `{"agent_servers":{"Remote":{"command":"/old","args":[]},` + other + `}}`,
-			req:      func(r *Request) { r.Name = "Remote" },
-			want:     `{"agent_servers":{` + other + `,"Remote":{"command":"{hermod}","args":["air","acp","claude","prod-box"]}}}`,
-			wantLine: remoteLine, wantMode: 0o644,
+			before:  `{"agent_servers":{"Remote":{"command":"/old","args":[]},` + other + `}}`,
+			req:     func(r *Request) { r.Name = "Remote" },
+			want:    `{"agent_servers":{` + other + `,"Remote":{"command":"{hermod}","args":["air","acp","claude","prod-box"]}}}`,
+			wantEnv: defaultEnv, wantMode: 0o644,
 		},
 		{
 			name: "agent_servers null", layout: acpPlain, before: `{"agent_servers":null}`,
-			want: `{"agent_servers":{` + entry + `}}`, wantLine: remoteLine, wantMode: 0o644,
+			want: `{"agent_servers":{` + entry + `}}`, wantEnv: defaultEnv, wantMode: 0o644,
 		},
 		{
 			name: "name and origin set", layout: acpAbsent,
 			req: func(r *Request) {
-				r.Name, r.Env = "Remote", env.New(env.NewPlain("HERMOD_ORIGIN", "work-laptop"))
+				r.Name, r.Env = "Remote", envs.New(envs.VarPlain("HERMOD_ORIGIN", "work-laptop"))
 			},
-			want:     `{"agent_servers":{"Remote":{"command":"{hermod}","args":["air","acp","claude","prod-box"],"env":{"HERMOD_ORIGIN":"work-laptop"}}}}`,
-			wantLine: remoteLine, wantMode: 0o600,
+			want:    `{"agent_servers":{"Remote":{"command":"{hermod}","args":["air","acp","claude","prod-box"],"env":{"HERMOD_ORIGIN":"work-laptop"}}}}`,
+			wantEnv: defaultEnv, wantMode: 0o600,
 		},
 		{
 			name: "origin empty: written empty", layout: acpAbsent,
-			req:      func(r *Request) { r.Env = env.New(env.NewPlain("HERMOD_ORIGIN", "")) },
-			want:     `{"agent_servers":{"Claude (prod-box)":{"command":"{hermod}","args":["air","acp","claude","prod-box"],"env":{"HERMOD_ORIGIN":""}}}}`,
-			wantLine: remoteLine, wantMode: 0o600,
+			req:     func(r *Request) { r.Env = envs.New(envs.VarPlain("HERMOD_ORIGIN", "")) },
+			want:    `{"agent_servers":{"Claude (prod-box)":{"command":"{hermod}","args":["air","acp","claude","prod-box"],"env":{"HERMOD_ORIGIN":""}}}}`,
+			wantEnv: defaultEnv, wantMode: 0o600,
 		},
 		{
 			name: "origin absent: no env", layout: acpAbsent,
-			req:  func(r *Request) { r.Env = env.Vars{} },
-			want: `{"agent_servers":{` + entry + `}}`, wantLine: remoteLine, wantMode: 0o600,
+			req:  func(r *Request) { r.Env = envs.Vars{} },
+			want: `{"agent_servers":{` + entry + `}}`, wantEnv: defaultEnv, wantMode: 0o600,
 		},
 		{
 			name: "name empty: the default", layout: acpAbsent,
 			req:  func(r *Request) { r.Name = "" },
-			want: `{"agent_servers":{` + entry + `}}`, wantLine: remoteLine, wantMode: 0o600,
+			want: `{"agent_servers":{` + entry + `}}`, wantEnv: defaultEnv, wantMode: 0o600,
 		},
 		{
 			name: "paths written as they are", layout: acpAbsent,
-			req:      func(r *Request) { r.Env = env.New(env.NewPlain("HERMOD_ORIGIN", "a&b<c>")) },
-			want:     `{"agent_servers":{"Claude (prod-box)":{"command":"{hermod}","args":["air","acp","claude","prod-box"],"env":{"HERMOD_ORIGIN":"a&b<c>"}}}}`,
-			wantLine: remoteLine, wantMode: 0o600,
+			req:     func(r *Request) { r.Env = envs.New(envs.VarPlain("HERMOD_ORIGIN", "a&b<c>")) },
+			want:    `{"agent_servers":{"Claude (prod-box)":{"command":"{hermod}","args":["air","acp","claude","prod-box"],"env":{"HERMOD_ORIGIN":"a&b<c>"}}}}`,
+			wantEnv: defaultEnv, wantMode: 0o600,
 		},
-		{name: "dry run: nothing written", layout: acpPlain, before: `{"k":1}`, req: func(r *Request) { r.DryRun = true }, wantLine: remoteLine, wantMode: 0o644},
+		{name: "dry run: nothing written", layout: acpPlain, before: `{"k":1}`, req: func(r *Request) { r.DryRun = true }, wantEnv: defaultEnv, wantMode: 0o644},
 		{
 			name: "another remote variable", layout: acpAbsent,
 			req:      func(r *Request) { r.RemoteVariable = "AIR_REMOTE" },
 			want:     `{"agent_servers":{` + entry + `}}`,
-			wantMode: 0o600, wantLine: "AIR_REMOTE=prod-box",
+			wantMode: 0o600, wantEnv: envs.New(envs.VarPlain("AIR_REMOTE", "prod-box")),
 		},
 		{name: "no remote variable", layout: acpPlain, before: `{"k":1}`, req: func(r *Request) { r.RemoteVariable = "" }, wantErr: true, wantMode: 0o644},
 		{name: "no stand-in name", layout: acpPlain, before: `{"k":1}`, req: func(r *Request) { r.StandInName = "" }, wantErr: true, wantMode: 0o644},
@@ -186,8 +192,8 @@ func TestConfigure(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("Configure() error = %v, want one: %v", err, tc.wantErr)
 			}
-			if res.RemoteLine != tc.wantLine {
-				t.Errorf("RemoteLine = %q, want %q", res.RemoteLine, tc.wantLine)
+			if got, want := res.Env.ToSlice(envs.Value.Reveal), tc.wantEnv.ToSlice(envs.Value.Reveal); !slices.Equal(got, want) {
+				t.Errorf("Env = %q, want %q", got, want)
 			}
 			got, readErr := os.ReadFile(file)
 			switch {
@@ -313,16 +319,16 @@ func TestConfigureFindsTheStandIn(t *testing.T) {
 		emptyEntry bool // PATH carries an empty element
 		relative   relativePlace
 		want       standInPlace
-		wantLine   string
+		wantEnv    envs.Vars
 	}{
-		{"none anywhere", noClaude, noClaude, noClaude, false, allAbsolute, foundNone, remoteLine},
-		{"on PATH", linkToHermod, noClaude, linkToHermod, false, allAbsolute, foundFirstPath, remoteLine},
-		{"Claude Code first on PATH", plainClaude, linkToHermod, noClaude, false, allAbsolute, foundSecondPath, remoteLine},
-		{"a link elsewhere passed over", linkElsewhere, noClaude, linkToHermod, false, allAbsolute, foundDefault, remoteLine},
-		{"default place only", noClaude, noClaude, linkToHermod, true, allAbsolute, foundDefault, remoteLine},
-		{"a plain file at the default place", noClaude, noClaude, plainClaude, false, allAbsolute, foundNone, remoteLine},
-		{"a link only through . on PATH", linkToHermod, noClaude, noClaude, false, firstPathAsDot, foundNone, remoteLine},
-		{"a link only under a relative data directory", noClaude, noClaude, linkToHermod, false, dataHomeRelative, foundNone, remoteLine},
+		{"none anywhere", noClaude, noClaude, noClaude, false, allAbsolute, foundNone, defaultEnv},
+		{"on PATH", linkToHermod, noClaude, linkToHermod, false, allAbsolute, foundFirstPath, defaultEnv},
+		{"Claude Code first on PATH", plainClaude, linkToHermod, noClaude, false, allAbsolute, foundSecondPath, defaultEnv},
+		{"a link elsewhere passed over", linkElsewhere, noClaude, linkToHermod, false, allAbsolute, foundDefault, defaultEnv},
+		{"default place only", noClaude, noClaude, linkToHermod, true, allAbsolute, foundDefault, defaultEnv},
+		{"a plain file at the default place", noClaude, noClaude, plainClaude, false, allAbsolute, foundNone, defaultEnv},
+		{"a link only through . on PATH", linkToHermod, noClaude, noClaude, false, firstPathAsDot, foundNone, defaultEnv},
+		{"a link only under a relative data directory", noClaude, noClaude, linkToHermod, false, dataHomeRelative, foundNone, defaultEnv},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -366,8 +372,8 @@ func TestConfigureFindsTheStandIn(t *testing.T) {
 			if res.StandIn != places[tc.want] {
 				t.Errorf("StandIn = %q, want %q", res.StandIn, places[tc.want])
 			}
-			if res.RemoteLine != tc.wantLine {
-				t.Errorf("RemoteLine = %q, want %q", res.RemoteLine, tc.wantLine)
+			if got, want := res.Env.ToSlice(envs.Value.Reveal), tc.wantEnv.ToSlice(envs.Value.Reveal); !slices.Equal(got, want) {
+				t.Errorf("Env = %q, want %q", got, want)
 			}
 			for path, c := range put {
 				if _, err := os.Lstat(path); (err == nil) != (c != noClaude) {
@@ -407,17 +413,17 @@ func TestEntry(t *testing.T) {
 		remote   string
 		hermod   string
 		args     []string
-		vars     env.Vars
+		vars     envs.Vars
 		wantName string
 		wantJSON string // "" is refused
 	}{
-		{"default name", "", "prod-box", "/home/me/go/bin/hermod", testChatArgs, env.Vars{}, "Claude (prod-box)",
+		{"default name", "", "prod-box", "/home/me/go/bin/hermod", testChatArgs, envs.Vars{}, "Claude (prod-box)",
 			`{"Claude (prod-box)":{"command":"/home/me/go/bin/hermod","args":["air","acp","claude","prod-box"]}}`},
-		{"given name with origin", "Remote", "box-b", "/usr/local/bin/hermod", testChatArgs, env.New(env.NewPlain("HERMOD_ORIGIN", "laptop")), "Remote",
+		{"given name with origin", "Remote", "box-b", "/usr/local/bin/hermod", testChatArgs, envs.New(envs.VarPlain("HERMOD_ORIGIN", "laptop")), "Remote",
 			`{"Remote":{"command":"/usr/local/bin/hermod","args":["air","acp","claude","box-b"],"env":{"HERMOD_ORIGIN":"laptop"}}}`},
-		{"the caller's own arguments", "", "prod-box", "/home/me/go/bin/hermod", []string{"serve"}, env.Vars{}, "Claude (prod-box)",
+		{"the caller's own arguments", "", "prod-box", "/home/me/go/bin/hermod", []string{"serve"}, envs.Vars{}, "Claude (prod-box)",
 			`{"Claude (prod-box)":{"command":"/home/me/go/bin/hermod","args":["serve","prod-box"]}}`},
-		{"no arguments", "", "prod-box", "/home/me/go/bin/hermod", nil, env.Vars{}, "", ""},
+		{"no arguments", "", "prod-box", "/home/me/go/bin/hermod", nil, envs.Vars{}, "", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -15,7 +15,7 @@ import (
 	"github.com/zerlok/hermod/internal/acp"
 	"github.com/zerlok/hermod/internal/air"
 	"github.com/zerlok/hermod/internal/claude"
-	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/git"
 	"github.com/zerlok/hermod/internal/serder"
 	"github.com/zerlok/hermod/internal/session"
@@ -95,7 +95,7 @@ func (a app) runAttach(ctx context.Context, in attachIntent, out attachOutput, m
 		session.WithArgs(in.args...),
 		session.WithName(name),
 		session.WithForwards(in.forwards...),
-		session.WithEnviron(env.Parse(a.environ())),
+		session.WithEnv(envs.Parse(a.environ())),
 		session.WithIdentity(session.Identity{Name: identity.Name, Email: identity.Email}),
 		session.WithStreams(workspace.Streams{In: a.stdin, Out: a.stdout, Err: a.stderr}),
 		session.WithTeardown(a.teardown(in.teardown)),
@@ -120,10 +120,10 @@ func (a app) runChat(ctx context.Context, host string, teardown time.Duration) e
 	registry := acp.Standard()
 	air.Register(registry)
 	adapters := session.Adapters{
-		Remote:  remote,
-		Local:   a.workspaceLocal(l.home, nil),
-		Agent:   ag,
-		Environ: env.Parse(a.environ()),
+		Remote: remote,
+		Local:  a.workspaceLocal(l.home, nil),
+		Agent:  ag,
+		Env:    envs.Parse(a.environ()),
 		Identity: func(ctx context.Context, dir string) session.Identity {
 			id := git.Read(ctx, a.local, dir)
 			return session.Identity{Name: id.Name, Email: id.Email}
@@ -179,9 +179,9 @@ func (a app) runConfigure(in configureIntent, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("resolve the hermod binary: %w", err)
 	}
-	var entryEnv env.Vars
+	var entryEnv envs.Vars
 	if in.origin != nil {
-		entryEnv = env.New(env.NewPlain(envOrigin, *in.origin))
+		entryEnv = envs.New(envs.VarPlain(envOrigin, *in.origin))
 	}
 	var searchPath []string
 	if p, _ := a.lookupEnv(envPath); p != "" {
@@ -217,7 +217,10 @@ func (a app) runConfigure(in configureIntent, out io.Writer) error {
 		standIn = "(none found: `make install` creates it)"
 	}
 	fmt.Fprintf(out, "\nFor Air's terminal mode, enter this as Air's Claude executable:\n  %s\n"+
-		"and put this line in the environment Air starts with:\n  %s\n", standIn, res.RemoteLine)
+		"and put this line in the environment Air starts with:\n", standIn)
+	for v := range res.Env.Items() {
+		fmt.Fprintf(out, "  %s\n", v)
+	}
 	return nil
 }
 

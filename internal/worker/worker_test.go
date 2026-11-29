@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/shell"
 	"github.com/zerlok/hermod/internal/shell/shelltest"
 	"github.com/zerlok/hermod/internal/worker/workertest"
@@ -426,7 +426,7 @@ func TestStartCommands(t *testing.T) {
 					Key:     mustKey(t, "hermod-k"),
 					Dir:     "/srv/api",
 					Command: []string{"claude", "--resume", "id"},
-					Vars:    env.New(env.NewPlain("GIT_AUTHOR_NAME", "Jane O'Neil")),
+					Vars:    envs.New(envs.VarPlain("GIT_AUTHOR_NAME", "Jane O'Neil")),
 					Tags:    []Tag{mustTag(t, "hermod-workspace", "ws"), mustTag(t, "hermod-origin", "my box;")},
 					Form:    Terminal,
 				}
@@ -505,7 +505,7 @@ func TestNoSecretInArgs(t *testing.T) {
 			func(t *testing.T, value string) Spec {
 				return Spec{
 					Key:  mustKey(t, "hermod-k"),
-					Vars: env.New(env.NewSecret("ANTHROPIC_API_KEY", value)),
+					Vars: envs.New(envs.VarSecret("ANTHROPIC_API_KEY", value)),
 				}
 			},
 		},
@@ -816,11 +816,11 @@ func TestSpecRefused(t *testing.T) {
 			return Spec{Key: mustKey(t, "k"), Files: []File{{Name: "a.json"}, {Name: "a.json"}}}
 		}},
 		{"a variable no shell can set", func(t *testing.T) Spec {
-			return Spec{Key: mustKey(t, "k"), Vars: env.New(env.NewPlain("A.B", "1"))}
+			return Spec{Key: mustKey(t, "k"), Vars: envs.New(envs.VarPlain("A.B", "1"))}
 		}},
 		{"a zero tag", func(t *testing.T) Spec { return Spec{Key: mustKey(t, "k"), Tags: []Tag{{}}} }},
 		{"the variable the worker sets itself", func(t *testing.T) Spec {
-			return Spec{Key: mustKey(t, "k"), Vars: env.New(env.NewPlain(env.WorkerDir, "/elsewhere"))}
+			return Spec{Key: mustKey(t, "k"), Vars: envs.New(envs.VarPlain(envs.WorkerDir, "/elsewhere"))}
 		}},
 	}
 	for _, tc := range cases {
@@ -1049,7 +1049,7 @@ func TestPortScript(t *testing.T) {
 				}
 			}
 			cmd := exec.Command("sh", actArgs("port", append([]string{".hermod/s", "port", net}, tc.candidates...)...)[1:]...)
-			cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}
+			cmd.Env = envs.New(envs.VarPlain("HOME", home), envs.GetPlain("PATH")).ToSlice(envs.Value.Reveal)
 			out, err := cmd.Output()
 			status := 0
 			var exitErr *exec.ExitError
@@ -1070,7 +1070,7 @@ func TestPortScript(t *testing.T) {
 func runScript(t *testing.T, home string, args []string, stdin io.Reader) (string, int) {
 	t.Helper()
 	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "SHELL=/bin/sh"}
+	cmd.Env = envs.New(envs.VarPlain("HOME", home), envs.VarPlain("PATH", os.Getenv("PATH")), envs.VarPlain("SHELL", "/bin/sh")).ToSlice(envs.Value.Reveal)
 	cmd.Stdin = stdin
 	out, err := cmd.Output()
 	var exitErr *exec.ExitError

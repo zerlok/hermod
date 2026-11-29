@@ -5,18 +5,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
+
+	"github.com/zerlok/hermod/internal/envs"
 )
 
 // local runs a command on this machine.
-type local struct{}
+type local struct {
+	env envs.Vars
+}
 
 // NewLocal is the leaf Executor that runs each command on this machine.
-func NewLocal() Executor { return local{} }
+func NewLocal() Executor { return local{env: envs.Process()} }
 
 // Exec starts the command as a child process with no intermediate shell.
-func (local) Exec(ctx context.Context, cmd Command) Execution {
+func (l local) Exec(ctx context.Context, cmd Command) Execution {
 	stdio, err := OpenStdio(ctx, cmd)
 	if err != nil {
 		return finished(nil, err)
@@ -31,12 +34,7 @@ func (local) Exec(ctx context.Context, cmd Command) Execution {
 	if cmd.Interrupt != nil {
 		c.Cancel = func() error { return c.Process.Signal(cmd.Interrupt) }
 	}
-	// Without variables of its own the child inherits this process's
-	// environment, which local tools (git, ssh, mutagen, tmux) need for PATH
-	// and ssh-agent; its own are added to it.
-	if cmd.Env.Len() > 0 {
-		c.Env = append(os.Environ(), cmd.Env.Reveal()...)
-	}
+	c.Env = l.env.Merge(cmd.Env).ToSlice(envs.Value.Reveal)
 	if err := c.Start(); err != nil {
 		return finished(stdio, err)
 	}

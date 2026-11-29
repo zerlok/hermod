@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/envs"
 )
 
 // StandInPath is where `make install` puts the stand-in link named name by
@@ -29,9 +29,9 @@ type Request struct {
 	// StandInName is the name of the stand-in link, under which hermod
 	// stands in for the agent program, named by the caller.
 	StandInName string
-	Env         env.Vars // the entry's environment; none writes none
-	SearchPath  []string // the directories of PATH, searched for the stand-in link
-	DryRun      bool     // build the entry and change nothing
+	Env         envs.Vars // the entry's environment; none writes none
+	SearchPath  []string  // the directories of PATH, searched for the stand-in link
+	DryRun      bool      // build the entry and change nothing
 	// RemoteVariable is the variable Air's own environment sets to the remote
 	// for terminal mode, named by the caller.
 	RemoteVariable string
@@ -43,9 +43,9 @@ type Result struct {
 	// StandIn is the stand-in link to enter as Air's Claude executable, ""
 	// when none links to hermod.
 	StandIn string
-	// RemoteLine is the `<RemoteVariable>=<remote>` line for Air's own
+	// Env is the `<RemoteVariable>=<remote>` line for Air's own
 	// environment, which terminal mode reads the remote from.
-	RemoteLine string
+	Env envs.Vars
 }
 
 // Configure merges the remote's entry into acp.json, keeping every other entry
@@ -77,9 +77,9 @@ func Configure(r Request) (Result, error) {
 		}
 	}
 	return Result{
-		Entry:      entry,
-		StandIn:    findStandIn(r.Hermod, standInCandidates(r)),
-		RemoteLine: env.New(env.NewPlain(r.RemoteVariable, r.Remote)).Reveal()[0],
+		Entry:   entry,
+		StandIn: findStandIn(r.Hermod, standInCandidates(r)),
+		Env:     envs.New(envs.VarPlain(r.RemoteVariable, r.Remote)),
 	}, nil
 }
 

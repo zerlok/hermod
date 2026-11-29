@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/envs"
 )
 
 func TestCheckSessionOption(t *testing.T) {
@@ -249,18 +249,18 @@ func TestPlan(t *testing.T) {
 	}{
 		{"plain args", Command{Args: []string{"mutagen", "sync", "list"}}, "mutagen sync list"},
 		{"quotes arg with space", Command{Args: []string{"echo", "hello world"}}, "echo 'hello world'"},
-		{"env prefix quoted value", Command{Args: []string{"git", "commit"}, Env: env.New(env.NewPlain("GIT_AUTHOR_NAME", "Jane Doe"))}, "GIT_AUTHOR_NAME='Jane Doe' git commit"},
+		{"env prefix quoted value", Command{Args: []string{"git", "commit"}, Env: envs.New(envs.VarPlain("GIT_AUTHOR_NAME", "Jane Doe"))}, "GIT_AUTHOR_NAME='Jane Doe' git commit"},
 		{"safe path unquoted", Command{Args: []string{"ls"}, Dir: "/home/u/api"}, "cd /home/u/api && ls"},
-		{"dir env and args", Command{Args: []string{"git", "commit"}, Dir: "/home/u/api", Env: env.New(env.NewPlain("K", "v"))}, "cd /home/u/api && K=v git commit"},
+		{"dir env and args", Command{Args: []string{"git", "commit"}, Dir: "/home/u/api", Env: envs.New(envs.VarPlain("K", "v"))}, "cd /home/u/api && K=v git commit"},
 		{"single quote in value", Command{Args: []string{"echo", "it's"}}, `echo 'it'\''s'`},
 		{
 			"secret masked",
-			Command{Args: []string{"claude"}, Env: env.New(env.NewSecret("ANTHROPIC_API_KEY", "sk-ant-secret"))},
+			Command{Args: []string{"claude"}, Env: envs.New(envs.VarSecret("ANTHROPIC_API_KEY", "sk-ant-secret"))},
 			"ANTHROPIC_API_KEY='secret.Token(redacted)' claude",
 		},
 		{"dir without a command", Command{Dir: "/srv"}, "cd /srv"},
-		{"env without a command", Command{Env: env.New(env.NewPlain("A", "1"))}, "A=1"},
-		{"dir and env without a command", Command{Dir: "/srv", Env: env.New(env.NewPlain("A", "1"))}, "cd /srv && A=1"},
+		{"env without a command", Command{Env: envs.New(envs.VarPlain("A", "1"))}, "A=1"},
+		{"dir and env without a command", Command{Dir: "/srv", Env: envs.New(envs.VarPlain("A", "1"))}, "cd /srv && A=1"},
 		{"empty", Command{}, ""},
 	}
 	for _, tc := range cases {
@@ -289,7 +289,7 @@ func TestDryRunPrintsAndRunsNothing(t *testing.T) {
 		{"side effect printed", &bytes.Buffer{}, Command{Args: []string{"mutagen", "sync", "terminate", "api"}}, "mutagen sync terminate api\n", nil},
 		{"attach printed not run", &bytes.Buffer{}, Command{Args: []string{"ssh", "-t", "prod", "tmux", "attach"}}, "ssh -t prod tmux attach\n", nil},
 		{"plan that fails is the result", failingWriter{errPlan}, Command{Args: []string{"true"}}, "", errPlan},
-		{"key that is no shell name refused, nothing printed", &bytes.Buffer{}, Command{Args: []string{"ls"}, Env: env.New(env.NewPlain("A;B", "1"))}, "", errNotAName},
+		{"key that is no shell name refused, nothing printed", &bytes.Buffer{}, Command{Args: []string{"ls"}, Env: envs.New(envs.VarPlain("A;B", "1"))}, "", errNotAName},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -323,8 +323,8 @@ func TestRunCollects(t *testing.T) {
 		{"printf no newline", []CommandOption{WithArgs("printf", "hello")}, "hello", "", -1},
 		{"echo with newline", []CommandOption{WithArgs("echo", "sync-ok")}, "sync-ok\n", "", -1},
 		{"stderr collected separately", []CommandOption{WithArgs("sh", "-c", "echo out; echo err >&2")}, "out\n", "err\n", -1},
-		{"variables added", []CommandOption{WithArgs("sh", "-c", "echo $HERMOD_TEST"), WithEnvPairs(env.NewPlain("HERMOD_TEST", "carried"))}, "carried\n", "", -1},
-		{"secret variable revealed to the process", []CommandOption{WithArgs("sh", "-c", "echo $HERMOD_TEST"), WithEnvPairs(env.NewSecret("HERMOD_TEST", "hidden"))}, "hidden\n", "", -1},
+		{"variables added", []CommandOption{WithArgs("sh", "-c", "echo $HERMOD_TEST"), WithEnvVars(envs.VarPlain("HERMOD_TEST", "carried"))}, "carried\n", "", -1},
+		{"secret variable revealed to the process", []CommandOption{WithArgs("sh", "-c", "echo $HERMOD_TEST"), WithEnvVars(envs.VarSecret("HERMOD_TEST", "hidden"))}, "hidden\n", "", -1},
 		{"directory", []CommandOption{WithArgs("pwd"), WithDir("/")}, "/\n", "", -1},
 		{"no stdin reads empty", []CommandOption{WithArgs("cat")}, "", "", -1},
 		{"given stdin read", []CommandOption{WithArgs("cat"), WithStdinReader(strings.NewReader("given"))}, "given", "", -1},

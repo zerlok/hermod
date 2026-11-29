@@ -96,7 +96,7 @@ func (a Agent) Start(ctx context.Context, ex shell.Executor, l agent.Launch) err
 	return run(ctx, ex,
 		shell.WithArgs(args...),
 		shell.WithDir(l.Paths.ToRemote(path.Clean(l.Dir))),
-		shell.WithEnv(l.Environ.Select(declared)),
+		shell.WithEnv(l.Env.SelectKeys(declared)),
 	)
 }
 
@@ -147,7 +147,7 @@ func (a Agent) Adapter(ctx context.Context, ex shell.Executor, l agent.Launch) e
 	return run(ctx, ex,
 		shell.WithArgs("sh", "-c", adapterScript, "adapter"),
 		shell.WithDir(l.Paths.ToRemote(path.Clean(l.Dir))),
-		shell.WithEnv(l.Environ.Select(declared)),
+		shell.WithEnv(l.Env.SelectKeys(declared)),
 	)
 }
 

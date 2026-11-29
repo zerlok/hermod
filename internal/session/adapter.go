@@ -8,7 +8,7 @@ import (
 	"log"
 
 	"github.com/zerlok/hermod/internal/agent"
-	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/workspace"
 )
 
@@ -21,7 +21,7 @@ type Adapters struct {
 	// Agent starts the agent program's adapter, answering for the remote.
 	Agent agent.ACP
 
-	Environ env.Vars // the caller's environment, of which the adapter gets only what the agent declares
+	Env envs.Vars // the caller's environment, of which the adapter gets only what the agent declares
 	// Identity is the developer's git identity in a local directory, which
 	// an adapter started there commits as.
 	Identity func(ctx context.Context, dir string) Identity
@@ -81,7 +81,7 @@ func (a Adapters) attach(ctx context.Context, ws *workspace.Workspace, dir strin
 	logger.Printf("adapter %s: %s", key, act)
 	err = carryOut(ctx, ws, key, act, func() error {
 		host := ws.Host(key, workspace.LineStream, identityRecord(a.Identity(ctx, dir)))
-		launch := agent.Launch{Dir: ws.Root(), Paths: ws.PathMap(), Environ: a.Environ}
+		launch := agent.Launch{Dir: ws.Root(), Paths: ws.PathMap(), Env: a.Env}
 		return a.Agent.Adapter(ctx, host, launch)
 	})
 	if err != nil {

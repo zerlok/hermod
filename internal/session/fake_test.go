@@ -578,7 +578,7 @@ func (a fakeAgent) run(ctx context.Context, ex shell.Executor, args []string, l 
 	_, err := shell.RunText(ctx, ex, shell.Command{
 		Args: args,
 		Dir:  l.Paths.ToRemote(l.Dir),
-		Env:  l.Environ.Select(func(key string) bool { return strings.HasPrefix(key, "AGENT_") }),
+		Env:  l.Env.SelectKeys(func(key string) bool { return strings.HasPrefix(key, "AGENT_") }),
 	})
 	return err
 }

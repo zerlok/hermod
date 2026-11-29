@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/zerlok/hermod/internal/agent"
-	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/pathmap"
 	"github.com/zerlok/hermod/internal/secret"
 	"github.com/zerlok/hermod/internal/shell/shelltest"
@@ -277,20 +277,25 @@ func TestAdapter(t *testing.T) {
 	cases := []struct {
 		name       string
 		dir        string
-		environ    []string
+		env        envs.Vars
 		startFails error
 		want       [][]string
 		wantDir    string
-		wantEnv    []string
+		wantEnv    envs.Vars
 		wantErr    error
 	}{
 		{
-			name:    "in the workspace's root, mapped, with Claude's variables",
-			dir:     localDir,
-			environ: []string{"CLAUDE_CODE_EXECUTABLE=/home/me/bin/claude", "ANTHROPIC_API_KEY=" + credential},
+			name: "in the workspace's root, mapped, with Claude's variables",
+			dir:  localDir,
+			env: envs.New(
+				envs.VarPlain("CLAUDE_CODE_EXECUTABLE", "/home/me/bin/claude"),
+				envs.VarSecret("ANTHROPIC_API_KEY", credential),
+			),
 			want:    [][]string{start},
 			wantDir: remoteDir,
-			wantEnv: []string{"ANTHROPIC_API_KEY=" + credential},
+			wantEnv: envs.New(
+				envs.VarSecret("ANTHROPIC_API_KEY", credential),
+			),
 		},
 		{
 			name:       "the start fails",
@@ -298,7 +303,6 @@ func TestAdapter(t *testing.T) {
 			startFails: errFailed,
 			want:       [][]string{start},
 			wantDir:    remoteDir,
-			wantEnv:    []string{},
 			wantErr:    errFailed,
 		},
 		{
@@ -310,7 +314,7 @@ func TestAdapter(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ex := answering("", tc.startFails)
-			launch := agent.Launch{Dir: tc.dir, Paths: paths(t), Environ: env.Parse(tc.environ)}
+			launch := agent.Launch{Dir: tc.dir, Paths: paths(t), Env: tc.env}
 			err := New(Config{}).Adapter(context.Background(), ex, launch)
 			if !matches(err, tc.wantErr) {
 				t.Fatalf("Adapter() error = %v, want %v", err, tc.wantErr)
@@ -324,7 +328,7 @@ func TestAdapter(t *testing.T) {
 			if ex.Snapshot().Commands()[0].Dir != tc.wantDir {
 				t.Errorf("directory %q, want %q", ex.Snapshot().Commands()[0].Dir, tc.wantDir)
 			}
-			if got := ex.Snapshot().Commands()[0].Env.Entries(env.Value.Reveal); !reflect.DeepEqual(got, tc.wantEnv) {
+			if got := ex.Snapshot().Commands()[0].Env; !reflect.DeepEqual(got, tc.wantEnv) {
 				t.Errorf("variables %q, want %q", got, tc.wantEnv)
 			}
 		})
@@ -348,19 +352,19 @@ func TestAdapterScript(t *testing.T) {
 	}
 	cases := []struct {
 		name    string
-		environ []string
+		env     envs.Vars
 		want    string
 		wantErr bool
 	}{
-		{"the environment's own", []string{"PATH=" + bin, envExecutable + "=/opt/claude"}, "/opt/claude\n", false},
-		{"found on PATH", []string{"PATH=" + bin}, bin + "/claude\n", false},
-		{"none", []string{"PATH=" + noClaude}, "", true},
-		{"a relative one", []string{"PATH=" + bin, envExecutable + "=claude"}, "", true},
+		{"the environment's own", envs.New(envs.VarPlain("PATH", bin), envs.VarPlain(envExecutable, "/opt/claude")), "/opt/claude\n", false},
+		{"found on PATH", envs.New(envs.VarPlain("PATH", bin)), bin + "/claude\n", false},
+		{"none", envs.New(envs.VarPlain("PATH", noClaude)), "", true},
+		{"a relative one", envs.New(envs.VarPlain("PATH", bin), envs.VarPlain(envExecutable, "claude")), "", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command("/bin/sh", "-c", adapterScript, "adapter")
-			cmd.Env = tc.environ
+			cmd.Env = tc.env.ToSlice(envs.Value.Reveal)
 			out, err := cmd.Output()
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("run: %v, want an error: %v", err, tc.wantErr)
@@ -376,31 +380,67 @@ func TestAdapterScript(t *testing.T) {
 // variables from the caller's, and only those.
 func TestDeclaredVars(t *testing.T) {
 	cases := []struct {
-		name    string
-		environ []string
-		want    []string
+		name string
+		env  envs.Vars
+		want envs.Vars
 	}{
 		{
 			"Claude's variables kept, local paths left out",
-			[]string{"CLAUDE_CODE_ENTRYPOINT=sdk-ts", "CLAUDE_CODE_EXECUTABLE=/home/me/.local/share/hermod/bin/claude", "CLAUDE_CONFIG_DIR=/home/me/.claude", "PATH=/usr/bin"},
-			[]string{"CLAUDE_CODE_ENTRYPOINT=sdk-ts"},
+			envs.New(
+				envs.VarPlain("CLAUDE_CODE_ENTRYPOINT", "sdk-ts"),
+				envs.VarPlain("CLAUDE_CODE_EXECUTABLE", "/home/me/.local/share/hermod/bin/claude"),
+				envs.VarPlain("CLAUDE_CONFIG_DIR", "/home/me/.claude"),
+				envs.VarPlain("PATH", "/usr/bin"),
+			),
+			envs.New(envs.VarPlain("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")),
 		},
 		{
 			"Anthropic and thinking tokens kept in order",
-			[]string{"MAX_THINKING_TOKENS=1024", "HOME=/home/me", "ANTHROPIC_API_KEY=" + credential, "CLAUDE_AGENT_SDK_VERSION=0.1"},
-			[]string{"MAX_THINKING_TOKENS=1024", "ANTHROPIC_API_KEY=" + credential, "CLAUDE_AGENT_SDK_VERSION=0.1"},
+			envs.New(
+				envs.VarPlain("MAX_THINKING_TOKENS", "1024"),
+				envs.VarPlain("HOME", "/home/me"),
+				envs.VarSecret("ANTHROPIC_API_KEY", credential),
+				envs.VarPlain("CLAUDE_AGENT_SDK_VERSION", "0.1"),
+			),
+			envs.New(
+				envs.VarPlain("MAX_THINKING_TOKENS", "1024"),
+				envs.VarSecret("ANTHROPIC_API_KEY", credential),
+				envs.VarPlain("CLAUDE_AGENT_SDK_VERSION", "0.1"),
+			),
 		},
 		{
 			"what a parent Claude sets for its children left out",
-			[]string{"CLAUDE_CODE_EXECPATH=/opt/claude", "CLAUDE_PID=7", "CLAUDE_CODE_SESSION_ID=s", "CLAUDE_CODE_BRIDGE_SESSION_ID=b", "CLAUDE_CODE_CHILD_SESSION=1", "CLAUDE_CODE_SESSION_ATTENDED=1", "CLAUDE_CODE_MESSAGING_SOCKET=/tmp/s", "CLAUDE_CODE_MESSAGING_TOKEN=t", "CLAUDE_CODE_SSE_PORT=1", "CLAUDE_PROJECT_DIR=/p", "CLAUDE_ENV_FILE=/e", "CLAUDE_CODE_ENTRYPOINT=cli"},
-			[]string{"CLAUDE_CODE_ENTRYPOINT=cli"},
+			envs.New(
+				envs.VarPlain("CLAUDE_CODE_EXECPATH", "/opt/claude"),
+				envs.VarPlain("CLAUDE_PID", "7"),
+				envs.VarPlain("CLAUDE_CODE_SESSION_ID", "s"),
+				envs.VarPlain("CLAUDE_CODE_BRIDGE_SESSION_ID", "b"),
+				envs.VarPlain("CLAUDE_CODE_CHILD_SESSION", "1"),
+				envs.VarPlain("CLAUDE_CODE_SESSION_ATTENDED", "1"),
+				envs.VarPlain("CLAUDE_CODE_MESSAGING_SOCKET", "/tmp/s"),
+				envs.VarSecret("CLAUDE_CODE_MESSAGING_TOKEN", "t"),
+				envs.VarPlain("CLAUDE_CODE_SSE_PORT", "1"),
+				envs.VarPlain("CLAUDE_PROJECT_DIR", "/p"),
+				envs.VarPlain("CLAUDE_ENV_FILE", "/e"),
+				envs.VarPlain("CLAUDE_CODE_ENTRYPOINT", "cli"),
+			),
+			envs.New(envs.VarPlain("CLAUDE_CODE_ENTRYPOINT", "cli")),
 		},
-		{"an undeclared credential and look-alikes left out", []string{"GITHUB_TOKEN=" + credential, "CLAUDE=1", "MY_CLAUDE_X=1", "MAX_THINKING_TOKENS_X=1"}, []string{}},
-		{"empty", nil, []string{}},
+		{
+			"an undeclared credential and look-alikes left out",
+			envs.New(
+				envs.VarSecret("GITHUB_TOKEN", credential),
+				envs.VarPlain("CLAUDE", "1"),
+				envs.VarPlain("MY_CLAUDE_X", "1"),
+				envs.VarPlain("MAX_THINKING_TOKENS_X", "1"),
+			),
+			envs.Vars{},
+		},
+		{"empty", envs.Vars{}, envs.Vars{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			launch := agent.Launch{Args: []string{"claude", "--session-id", uuid}, Dir: localDir, Paths: paths(t), Environ: env.Parse(tc.environ)}
+			launch := agent.Launch{Args: []string{"claude", "--session-id", uuid}, Dir: localDir, Paths: paths(t), Env: tc.env}
 			ex := answering("", nil)
 			a := New(Config{})
 			if err := a.Start(context.Background(), ex, launch); err != nil {
@@ -409,8 +449,8 @@ func TestDeclaredVars(t *testing.T) {
 			if err := a.Adapter(context.Background(), ex, launch); err != nil {
 				t.Fatalf("Adapter() error: %v", err)
 			}
-			for i, want := range [][]string{tc.want, tc.want} {
-				if got := ex.Snapshot().Commands()[i].Env.Entries(env.Value.Reveal); !reflect.DeepEqual(got, want) {
+			for i, want := range []envs.Vars{tc.want, tc.want} {
+				if got := ex.Snapshot().Commands()[i].Env; !reflect.DeepEqual(got, want) {
 					t.Errorf("start %d: variables %q, want %q", i, got, want)
 				}
 			}
@@ -458,18 +498,18 @@ func TestStateDir(t *testing.T) {
 func TestConfigOperation(t *testing.T) {
 	cases := []struct {
 		name    string
-		environ []string
+		env     envs.Vars
 		want    string
 		wantErr bool
 	}{
-		{"unset", []string{"HOME=/home/u"}, "conversations:\n/home/u/.claude\n", false},
-		{"set", []string{"HOME=/home/u", envConfigDir + "=/srv/claude"}, "conversations:\n/srv/claude\n", false},
-		{"relative", []string{"HOME=/home/u", envConfigDir + "=claude"}, "", true},
+		{"unset", envs.New(envs.VarPlain("HOME", "/home/u")), "conversations:\n/home/u/.claude\n", false},
+		{"set", envs.New(envs.VarPlain("HOME", "/home/u"), envs.VarPlain(envConfigDir, "/srv/claude")), "conversations:\n/srv/claude\n", false},
+		{"relative", envs.New(envs.VarPlain("HOME", "/home/u"), envs.VarPlain(envConfigDir, "claude")), "", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command("sh", "-c", conversationsScript, "conversations", "config")
-			cmd.Env = tc.environ
+			cmd.Env = tc.env.ToSlice(envs.Value.Reveal)
 			out, err := cmd.Output()
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("run: %v, want error %v", err, tc.wantErr)

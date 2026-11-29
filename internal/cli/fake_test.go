@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/zerlok/hermod/internal/air"
+	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/session"
 	"github.com/zerlok/hermod/internal/shell"
 	"github.com/zerlok/hermod/internal/shell/shelltest"
@@ -56,7 +57,7 @@ type workstation struct {
 	// remoteEnv, when set, plays the remote by a real sh in that environment:
 	// it runs the command line ssh hands the remote, so the answer is what
 	// the command prints there rather than remoteOut.
-	remoteEnv []string
+	remoteEnv envs.Vars
 	answers   map[string]string
 	ran       []string
 }
@@ -70,7 +71,7 @@ func (w *workstation) Exec(ctx context.Context, cmd shell.Command) shell.Executi
 	}
 	if len(cmd.Args) > 0 && cmd.Args[0] == "ssh" {
 		out, err = w.remoteOut, w.remoteErr
-		if w.remoteEnv != nil {
+		if w.remoteEnv.Len() > 0 {
 			out, err = runRemote(cmd.Args[len(cmd.Args)-1], w.remoteEnv)
 		}
 	}
@@ -82,9 +83,9 @@ func (w *workstation) Exec(ctx context.Context, cmd shell.Command) shell.Executi
 
 // runRemote runs line as ssh has the remote run it: by the user's shell, as
 // one command line.
-func runRemote(line string, environ []string) (string, error) {
+func runRemote(line string, env envs.Vars) (string, error) {
 	c := exec.Command("sh", "-c", line)
-	c.Env = environ
+	c.Env = env.ToSlice(envs.Value.Reveal)
 	out, err := c.Output()
 	return string(out), err
 }
@@ -195,7 +196,7 @@ func newApp(t *testing.T, s setup) (app, *recorder) {
 		configure: func(req air.Request) (air.Result, error) {
 			r.configured = append(r.configured, req)
 			entry, err := air.NewEntry(req.Name, req.Remote, req.Hermod, req.ChatArgs, req.Env)
-			return air.Result{Entry: entry, RemoteLine: req.RemoteVariable + "=" + req.Remote}, err
+			return air.Result{Entry: entry, Env: envs.New(envs.VarPlain(req.RemoteVariable, req.Remote))}, err
 		},
 		teardown: func(timeout time.Duration) workspace.Teardown {
 			r.teardowns = append(r.teardowns, timeout)

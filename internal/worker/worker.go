@@ -26,7 +26,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/serder"
 	"github.com/zerlok/hermod/internal/shell"
 )
@@ -229,10 +229,10 @@ func checkFileName(name string) error {
 // Spec says what to start.
 type Spec struct {
 	Key     Key
-	Dir     string   // where the process starts on the remote, absolute or under the remote user's home
-	Command []string // the process and its arguments; none runs the user's login shell
-	Files   []File   // written into the worker's directory
-	Vars    env.Vars // given to the process from a file in the worker's directory, never on a command line; env.WorkerDir is the worker's own
+	Dir     string    // where the process starts on the remote, absolute or under the remote user's home
+	Command []string  // the process and its arguments; none runs the user's login shell
+	Files   []File    // written into the worker's directory
+	Vars    envs.Vars // given to the process from a file in the worker's directory, never on a command line; env.WorkerDir is the worker's own
 	Tags    []Tag
 	Form    Form
 }
@@ -254,14 +254,14 @@ func (s Spec) check() error {
 		}
 		seen[f.Name] = true
 	}
-	for _, key := range s.Vars.Keys() {
-		if !shell.IsName(key) {
-			return fmt.Errorf("worker: variable %q is not a shell name", key)
+	for v := range s.Vars.Items() {
+		if !shell.IsName(v.Key) {
+			return fmt.Errorf("worker: variable %q is not a shell name", v)
 		}
 		// The process is given its directory under this name after the
 		// variables, so a value of the caller's would never reach it.
-		if key == env.WorkerDir {
-			return fmt.Errorf("worker: variable %s is the worker's own", key)
+		if v.Key == envs.WorkerDir {
+			return fmt.Errorf("worker: variable %s is the worker's own", v)
 		}
 	}
 	for _, t := range s.Tags {
@@ -274,10 +274,15 @@ func (s Spec) check() error {
 
 // envDocument renders the variables as the lines the process sources, each
 // value revealed and quoted for the shell that sources them.
-func envDocument(vars env.Vars) []byte {
+func envDocument(vars envs.Vars) []byte {
 	var b bytes.Buffer
-	for _, entry := range vars.Entries(func(v env.Value) string { return shell.QuoteWord(v.Reveal()) }) {
-		b.WriteString("export " + entry + "\n")
+	render := func(v envs.Value) string {
+		return shell.QuoteWord(v.Reveal())
+	}
+	for v := range vars.Items() {
+		b.WriteString("export ")
+		b.WriteString(v.Render(render))
+		b.WriteString("\n")
 	}
 	return b.Bytes()
 }
@@ -372,7 +377,7 @@ func Start(ctx context.Context, remote Remote, spec Spec) (Worker, error) {
 	}
 	pane := append([]string{
 		"sh", "-c", string(paneScript), "pane",
-		w.key.underHome(), staging, spec.Dir, env.WorkerDir, pidFile, envFile,
+		w.key.underHome(), staging, spec.Dir, envs.WorkerDir, pidFile, envFile,
 		spec.Form.String(), fifo, outLog, errLog, shell.JoinArgs(session.KeepFailedPane()),
 	}, spec.Command...)
 	newSession, err := handed(ctx, func(in shell.Executor) shell.Executor {
@@ -635,7 +640,7 @@ func (w Worker) Close(ctx context.Context) error {
 	session := w.key.session()
 	err := w.exec(ctx, "close", act("close",
 		shell.JoinArgs(session.PaneDead()), shell.JoinArgs(session.Kill()),
-		w.key.underHome(), pidFile, env.WorkerDir))
+		w.key.underHome(), pidFile, envs.WorkerDir))
 	switch code, _ := shell.ExitCode(err); {
 	case err == nil:
 		return nil

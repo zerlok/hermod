@@ -21,7 +21,7 @@ import (
 	"strings"
 
 	"github.com/zerlok/hermod/internal/agent"
-	"github.com/zerlok/hermod/internal/env"
+	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/pathmap"
 	"github.com/zerlok/hermod/internal/secret"
 	"github.com/zerlok/hermod/internal/shell"
@@ -58,7 +58,7 @@ type AttachRequest struct {
 	// Forwards are the user's own Net relays, unfiltered.
 	Forwards []Forward
 
-	Environ  env.Vars // the caller's environment, of which a worker gets only what its agent declares
+	Env      envs.Vars // the caller's environment, of which a worker gets only what its agent declares
 	Identity Identity
 	Streams  workspace.Streams
 
@@ -98,13 +98,13 @@ type Identity struct {
 // vars are the identity as git reads it from the environment. Both author and
 // committer are set, since git derives the committer on its own and would
 // commit as the remote's user, or fail on a remote that has none.
-func (i Identity) vars() []env.Pair {
-	var pairs []env.Pair
+func (i Identity) vars() []envs.Var {
+	var pairs []envs.Var
 	if i.Name != "" {
-		pairs = append(pairs, env.NewPlain("GIT_AUTHOR_NAME", i.Name), env.NewPlain("GIT_COMMITTER_NAME", i.Name))
+		pairs = append(pairs, envs.VarPlain("GIT_AUTHOR_NAME", i.Name), envs.VarPlain("GIT_COMMITTER_NAME", i.Name))
 	}
 	if i.Email != "" {
-		pairs = append(pairs, env.NewPlain("GIT_AUTHOR_EMAIL", i.Email), env.NewPlain("GIT_COMMITTER_EMAIL", i.Email))
+		pairs = append(pairs, envs.VarPlain("GIT_AUTHOR_EMAIL", i.Email), envs.VarPlain("GIT_COMMITTER_EMAIL", i.Email))
 	}
 	return pairs
 }
@@ -112,7 +112,7 @@ func (i Identity) vars() []env.Pair {
 // record is the record of a worker that is given the developer's git
 // identity and nothing else.
 func (i Identity) record() workspace.Record {
-	return workspace.Record{Vars: env.New(i.vars()...)}
+	return workspace.Record{Vars: envs.New(i.vars()...)}
 }
 
 func (r AttachRequest) logger() *log.Logger { return orDiscardLog(r.Log) }
@@ -360,7 +360,7 @@ var errNotRecorded = errors.New("the worker's directory records no hook port, to
 
 // launch is what the agent is given to start req's conversation in ws.
 func launch(req AttachRequest, ws *workspace.Workspace, hook func(agent.Hook) (agent.Hook, bool), place func(string, secret.Token) string) agent.Launch {
-	return agent.Launch{Args: req.Args, Dir: req.Dir, Paths: ws.PathMap(), Environ: req.Environ, Hook: hook, Place: place}
+	return agent.Launch{Args: req.Args, Dir: req.Dir, Paths: ws.PathMap(), Env: req.Env, Hook: hook, Place: place}
 }
 
 // identityRecord is the record of a worker given the developer's git
