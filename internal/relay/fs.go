@@ -82,7 +82,7 @@ func NewFS(exec, probe shell.Executor, locks string, roots Roots, name string, o
 		output = shell.Synced(output)
 	}
 	f := &FS{exec: exec, probe: probe, roots: roots, name: name, output: output, labels: labels}
-	f.leases = leases{name: name, locks: locks}
+	f.leases = newLeases(name, locks, false)
 	return f
 }
 

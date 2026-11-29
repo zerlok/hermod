@@ -77,7 +77,7 @@ type Net struct {
 // runs on ex, wrapped in ssh; the lock files of its leases are in locks.
 func NewNet(ex shell.Executor, locks, name, host string, remotePort int, local string, filter Filter) *Net {
 	r := &Net{ex: ex, host: host, remotePort: remotePort, local: local, filter: filter}
-	r.leases = leases{name: name, locks: locks}
+	r.leases = newLeases(name, locks, false)
 	return r
 }
 

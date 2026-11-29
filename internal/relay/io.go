@@ -61,7 +61,7 @@ type IO struct {
 func NewIO(ex shell.Executor, locks, name string, remote Stdio, local Streams) *IO {
 	_, lines := remote.(Lines)
 	r := &IO{ex: ex, remote: remote, local: local, input: newInput(local.In, lines)}
-	r.leases = leases{name: name, locks: locks, exclusive: lines}
+	r.leases = newLeases(name, locks, lines)
 	return r
 }
 
@@ -177,12 +177,13 @@ type input struct {
 	dropped int
 	err     error
 
-	mu   sync.Mutex
-	held []byte
+	// held is the chunk a stopped serving took and did not write, handed to
+	// the next one.
+	held chan []byte
 }
 
 func newInput(src io.Reader, lines bool) *input {
-	return &input{src: src, lines: lines, chunks: make(chan []byte), ended: make(chan struct{})}
+	return &input{src: src, lines: lines, chunks: make(chan []byte), ended: make(chan struct{}), held: make(chan []byte, 1)}
 }
 
 // start starts reading, for the relay's first serving.
@@ -276,21 +277,23 @@ func (in *input) why() error {
 	return ErrLeft
 }
 
+// take is the chunk held for this serving, nil when none is.
 func (in *input) take() []byte {
-	in.mu.Lock()
-	defer in.mu.Unlock()
-	chunk := in.held
-	in.held = nil
-	return chunk
+	select {
+	case chunk := <-in.held:
+		return chunk
+	default:
+		return nil
+	}
 }
 
+// hold keeps chunk for the next serving. One serving runs at a time, and it
+// took what was held as it started, so nothing is held already.
 func (in *input) hold(chunk []byte) {
 	if len(chunk) == 0 {
 		return
 	}
-	in.mu.Lock()
-	defer in.mu.Unlock()
-	in.held = chunk
+	in.held <- chunk
 }
 
 // ended is why a remote side stopped: its failure, or ErrEnded when it ended

@@ -276,6 +276,48 @@ func TestLeaseGivenUpTwice(t *testing.T) {
 	}
 }
 
+// TestTurn takes a free turn whether or not its context has ended, and
+// waits for a taken one only until its context ends.
+func TestTurn(t *testing.T) {
+	cases := []struct {
+		name    string
+		taken   bool // another holds the turn
+		ended   bool // the context has ended
+		wantErr error
+	}{
+		{"free", false, false, nil},
+		{"free, its context ended", false, true, nil},
+		{"taken, its context ended", true, true, context.Canceled},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tok := make(chan struct{}, 1)
+			if tc.taken {
+				tok <- struct{}{}
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			if tc.ended {
+				cancel()
+			}
+			defer cancel()
+			done, err := turn(ctx, tok)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("turn: %v, want %v", err, tc.wantErr)
+			}
+			if err != nil {
+				if len(tok) != 1 {
+					t.Error("a turn not taken changed who holds it")
+				}
+				return
+			}
+			done()
+			if len(tok) != 0 {
+				t.Error("the turn is still held after done")
+			}
+		})
+	}
+}
+
 // lockOp is one step of a lock scenario, by a named holder. Every holder is
 // its own open file, which flock treats as its own process.
 type lockOp struct {

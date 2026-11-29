@@ -112,15 +112,41 @@ type leases struct {
 	locks     string // the directory of the lock files
 	exclusive bool   // a lease is the only one: a line stream's single reader
 
-	// making serializes make in this process: two leases taken at once would
-	// otherwise both find no FS session and both create one under the name.
+	// making is one make at a time in this process: two leases taken at once
+	// would otherwise both find no FS session and both create one under the
+	// name. It holds a token while a make runs.
 	//
 	// TODO: two processes can still both create one; making the relay under
 	// the exclusive lock would close that.
-	making sync.Mutex
+	making chan struct{}
 
-	mu  sync.Mutex
-	srv *serving // what serves leases taken now
+	// serving is one change of srv at a time: it holds a token while a lease
+	// starts or stops what serves the relay, so a new serving never starts
+	// while the last one is stopping.
+	serving chan struct{}
+	srv     *serving // what serves leases taken now
+}
+
+func newLeases(name, locks string, exclusive bool) leases {
+	return leases{name: name, locks: locks, exclusive: exclusive, making: make(chan struct{}, 1), serving: make(chan struct{}, 1)}
+}
+
+// turn takes turn's token, waiting for it until ctx ends; done gives it back.
+// A free turn is taken even once ctx has ended, as a teardown's work runs
+// under an ended context and must still get its turn.
+func turn(ctx context.Context, turn chan struct{}) (done func(), err error) {
+	done = func() { <-turn }
+	select {
+	case turn <- struct{}{}:
+		return done, nil
+	default:
+	}
+	select {
+	case turn <- struct{}{}:
+		return done, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (ls *leases) connect(ctx context.Context, d driver) (Lease, error) {
@@ -128,14 +154,19 @@ func (ls *leases) connect(ctx context.Context, d driver) (Lease, error) {
 	if err != nil {
 		return nil, err
 	}
-	ls.making.Lock()
-	err = d.make(ctx)
-	ls.making.Unlock()
+	made, err := turn(ctx, ls.making)
+	if err == nil {
+		err = d.make(ctx)
+		made()
+	}
 	if err != nil {
 		return nil, errors.Join(err, lk.close())
 	}
-	ls.mu.Lock()
-	defer ls.mu.Unlock()
+	served, err := turn(ctx, ls.serving)
+	if err != nil {
+		return nil, errors.Join(err, lk.close())
+	}
+	defer served()
 	if ls.srv == nil || ls.srv.finished() {
 		// A serving that stopped on its own serves no one, though leases on it
 		// may still be held: a new lease gets a serving of its own, and those
@@ -166,16 +197,20 @@ func (ls *leases) settleLast(ctx context.Context, lk *lock, how settle) error {
 	return errors.Join(err, lk.close())
 }
 
+// giveUp drops l, and stops what serves the relay when l was its last holder
+// here. It waits for its turn past ctx's end, since the holder must be
+// counted out; whoever holds the turn holds it no longer than its own context
+// allows.
 func (ls *leases) giveUp(ctx context.Context, l *lease, how settle) error {
 	var stopped error
-	ls.mu.Lock()
+	ls.serving <- struct{}{}
 	l.srv.holders--
 	// A serving already replaced was stopped then.
 	if l.srv.holders == 0 && l.srv == ls.srv {
 		stopped = ls.srv.stop(ctx)
 		ls.srv = nil
 	}
-	ls.mu.Unlock()
+	<-ls.serving
 	return errors.Join(stopped, ls.settleLast(ctx, l.lock, how))
 }
 
@@ -214,7 +249,7 @@ type serving struct {
 	// once, within the context stop is handed.
 	shutdown func(ctx context.Context) error
 
-	holders int // this process's leases on it, guarded by the leases' mu
+	holders int // this process's leases on it, changed in the leases' serving turn
 }
 
 func newServing(ctx context.Context) (*serving, context.Context) {

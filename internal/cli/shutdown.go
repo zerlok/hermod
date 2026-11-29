@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -25,15 +24,15 @@ type shutdown struct {
 	forced context.Context // ended by a second signal
 	now    func() time.Time
 
-	mu        sync.Mutex
-	signalled time.Time // the first signal's time; zero before it
+	signal    chan struct{} // closed at the first signal
+	signalled time.Time     // the first signal's time, set before signal is closed
 }
 
 // newShutdown watches signals until stop is called.
 func newShutdown(signals <-chan os.Signal, now func() time.Time) (s *shutdown, stop func()) {
 	run, endRun := context.WithCancel(context.Background())
 	forced, force := context.WithCancel(context.Background())
-	s = &shutdown{run: run, forced: forced, now: now}
+	s = &shutdown{run: run, forced: forced, now: now, signal: make(chan struct{})}
 	stopped := make(chan struct{})
 	go func() {
 		for first := true; ; first = false {
@@ -46,9 +45,8 @@ func newShutdown(signals <-chan os.Signal, now func() time.Time) (s *shutdown, s
 				force()
 				return
 			}
-			s.mu.Lock()
 			s.signalled = now()
-			s.mu.Unlock()
+			close(s.signal)
 			endRun()
 		}
 	}()
@@ -65,11 +63,13 @@ func newShutdown(signals <-chan os.Signal, now func() time.Time) (s *shutdown, s
 func (s *shutdown) teardown(timeout time.Duration) workspace.Teardown {
 	return func() (context.Context, context.CancelFunc) {
 		start := s.now()
-		s.mu.Lock()
-		if !s.signalled.IsZero() && s.signalled.Before(start) {
-			start = s.signalled
+		select {
+		case <-s.signal:
+			if s.signalled.Before(start) {
+				start = s.signalled
+			}
+		default:
 		}
-		s.mu.Unlock()
 		return context.WithDeadline(s.forced, start.Add(timeout))
 	}
 }
