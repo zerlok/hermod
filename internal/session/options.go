@@ -52,6 +52,11 @@ func WithArgs(args ...string) AttachOption {
 	return attachOptionFunc(func(r *AttachRequest) { r.Args = args })
 }
 
+// WithServer runs the server s serves the caller with, instead of Args.
+func WithServer(s Server) AttachOption {
+	return attachOptionFunc(func(r *AttachRequest) { r.Server = &s })
+}
+
 // WithName is the key of the worker of a command no agent runs.
 func WithName(name string) AttachOption {
 	return attachOptionFunc(func(r *AttachRequest) { r.Name = name })

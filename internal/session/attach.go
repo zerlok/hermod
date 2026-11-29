@@ -57,6 +57,9 @@ type AttachRequest struct {
 	IsHook func(u *url.URL) bool
 	// Forwards are the user's own Net relays, unfiltered.
 	Forwards []Forward
+	// Server runs a program that serves the caller over Streams instead of a
+	// terminal; nil runs Args.
+	Server *Server
 
 	Env      envs.Vars // the caller's environment, of which a worker gets only what its agent declares
 	Identity Identity
@@ -77,6 +80,27 @@ type Conversation struct {
 	Agent agent.Agent
 	ID    string
 }
+
+// Server is a program that serves the caller over its stdio, one per
+// workspace: it runs in the workspace's server worker, in the workspace's
+// root, and the caller's Streams are joined to it as a line stream.
+type Server struct {
+	// Start starts the program on the host as the launch says, when no worker
+	// runs it.
+	Start func(ctx context.Context, host shell.Executor, launch agent.Launch) error
+	// Ready is sent, once the caller's Streams reach the program, whether
+	// Start started it: a program that already ran was not.
+	Ready chan<- bool
+	// Errors opens the log of what the program writes to its stderr, by its
+	// worker's key. nil, or a log that cannot be opened, leaves those lines
+	// to the request's Log.
+	Errors func(key workspace.Key) (io.WriteCloser, error)
+}
+
+// ErrServed is the cause a caller cancels the context of a server's attach
+// with once the program has nothing more to serve: the attach then ends the
+// program's worker instead of leaving it running.
+var ErrServed = errors.New("session: the server has nothing more to serve")
 
 // Place resolves the two ends of an FS relay a start needs, from the local
 // directory the session works in and the workspace's path map.
@@ -170,6 +194,9 @@ func Attach(ctx context.Context, opts ...AttachOption) error {
 	if req.Once {
 		return runOnce(ctx, req)
 	}
+	if req.Server != nil {
+		return serve(ctx, req)
+	}
 	key, err := workerKey(req)
 	if err != nil {
 		return err
@@ -183,6 +210,85 @@ func Attach(ctx context.Context, opts ...AttachOption) error {
 	}
 	err = run(ctx, req, ws, key)
 	return errors.Join(err, req.Teardown.Detach(ws))
+}
+
+// serve runs one attach of a Server: it opens the workspace, starts the
+// program unless its worker runs, joins the caller's Streams to it, and
+// detaches when the attach ends, ending the worker too when the caller's
+// context ended with ErrServed.
+func serve(ctx context.Context, req AttachRequest) error {
+	ws, err := workspace.Open(ctx, req.Remote, req.Local, req.Dir, req.Tree, req.Teardown)
+	if err != nil {
+		return err
+	}
+	for _, p := range ws.Nested() {
+		req.logger().Printf("workspace %s holds the workspace of %s, whose files are now carried twice", ws.Root(), p.Local)
+	}
+	key, err := ws.AdapterKey()
+	if err == nil {
+		err = hostServer(ctx, req, ws, key)
+	}
+	if err == nil && errors.Is(context.Cause(ctx), ErrServed) {
+		endCtx, cancel := req.Teardown()
+		defer cancel()
+		return ws.Close(endCtx, key, req.Teardown)
+	}
+	return errors.Join(err, req.Teardown.Detach(ws))
+}
+
+// hostServer starts the request's Server in the worker of key as a line
+// stream when none runs, an Exited one removed first, and serves the
+// caller's Streams until the attach ends.
+func hostServer(ctx context.Context, req AttachRequest, ws *workspace.Workspace, key workspace.Key) error {
+	seen, err := ws.Look(ctx, key)
+	if err != nil {
+		return err
+	}
+	act, err := decide(states{worker: seen.State})
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	req.logger().Printf("server %s: %s", key, act)
+	started := false
+	err = carryOut(ctx, ws, key, act, func() error {
+		started = true
+		host := ws.Host(key, workspace.LineStream, identityRecord(req.Identity))
+		return req.Server.Start(ctx, host, agent.Launch{Dir: ws.Root(), Paths: ws.PathMap(), Env: req.Env})
+	})
+	if err != nil {
+		return err
+	}
+	streams := req.Streams
+	errs, closeErrs := serverErrors(req, key)
+	defer closeErrs()
+	streams.Err = errs
+	wait, err := ws.Join(ctx, key, workspace.LineStream, streams)
+	if err != nil {
+		return err
+	}
+	if req.Server.Ready != nil {
+		select {
+		case req.Server.Ready <- started:
+		case <-ctx.Done():
+		}
+	}
+	return left(ctx, wait())
+}
+
+// serverErrors is where the server of key writes its stderr, and how to close
+// it once its relay has stopped. A log that cannot be opened costs only
+// itself: the lines go to the request's log instead.
+func serverErrors(req AttachRequest, key workspace.Key) (io.Writer, func()) {
+	logger := req.logger()
+	if req.Server.Errors == nil {
+		return logger.Writer(), func() {}
+	}
+	f, err := req.Server.Errors(key)
+	if err != nil {
+		logger.Printf("server %s: %v", key, err)
+		return logger.Writer(), func() {}
+	}
+	return f, func() { _ = f.Close() }
 }
 
 // workerKey is the key of the request's worker: its conversation's, else the

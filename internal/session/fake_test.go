@@ -120,6 +120,14 @@ func (f *fake) changes() []string {
 	return append([]string(nil), f.ran...)
 }
 
+// resetChanges forgets what changed so far, for a test that reads only what
+// follows.
+func (f *fake) resetChanges() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ran = nil
+}
+
 func (f *fake) record(words ...string) {
 	f.ran = append(f.ran, strings.Join(words, " "))
 }
