@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,7 +13,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/shell"
@@ -1267,4 +1270,78 @@ func filesUnder(t *testing.T, root string) map[string]string {
 		t.Fatal(err)
 	}
 	return files
+}
+
+// TestActLog runs act.sh's log under a local sh in a process group of its
+// own, as sshd gives it one: the follower delivers the log, and ends once the
+// process is gone or once its stdin, the reader's connection, ends while the
+// process writes nothing more.
+func TestActLog(t *testing.T) {
+	const (
+		running = "echo 0"
+		dead    = "echo 1"
+		wdir    = ".hermod/s/hermod-k"
+	)
+	cases := []struct {
+		name       string
+		pane       string
+		log        string
+		readerGoes bool // stdin ends once the log is delivered
+		wantOut    string
+	}{
+		{name: "the process gone: the log is delivered and the follower ends", pane: dead, log: "a\nb\n", wantOut: "a\nb\n"},
+		{name: "the reader gone while the process runs: the follower ends", pane: running, log: "a\n", readerGoes: true, wantOut: "a\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			dir := filepath.Join(home, wdir)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "out.log"), []byte(tc.log), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args := actArgs("log", tc.pane, wdir+"/out.log", wdir+"/out.log.pos")
+			cmd := exec.Command(args[0], args[1:]...)
+			cmd.Env = envs.New(envs.VarPlain("HOME", home), envs.VarPlain("PATH", os.Getenv("PATH")), envs.VarPlain("SHELL", "/bin/sh")).ToSlice(envs.Value.Reveal)
+			// NOTE: the script ends its own process group, which must not be
+			// the test's.
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stdin.Close()
+			var out bytes.Buffer
+			cmd.Stdout = &out
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() { _ = cmd.Wait(); close(done) }()
+			if tc.readerGoes {
+				delivered := strconv.Itoa(len(tc.log))
+				for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+					if b, _ := os.ReadFile(filepath.Join(dir, "out.log.pos")); strings.TrimSpace(string(b)) == delivered {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("the log was not delivered")
+					}
+				}
+				_ = stdin.Close()
+			}
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				<-done
+				t.Fatal("the follower did not end")
+			}
+			if got := out.String(); got != tc.wantOut {
+				t.Errorf("delivered %q, want %q", got, tc.wantOut)
+			}
+		})
+	}
 }

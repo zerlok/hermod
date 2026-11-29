@@ -13,7 +13,7 @@
 #   remove DEAD KILL                remove an Exited worker's kept pane
 #   attach HAS ATTACH               join a terminal worker on the caller's tty
 #   feed FIFO                       copy stdin into a line stream's FIFO
-#   log DEAD LOG POS                deliver a line stream's log
+#   log DEAD LOG POS                deliver a line stream's log while stdin is open
 #   look DEAD WDIR [FILE]...        read a worker's state and files
 #   port DIR RECORD [PORT]...       pick a port free on the remote
 #
@@ -106,9 +106,11 @@ feed() {
 # lines are not lost with the follower. A tmux that cannot tell counts as the
 # process living, so the stream never ends on a guess.
 #
-# A failed write means the reader is gone: it ends every process it started,
-# all in its process group, which sshd makes its own, since a follower left
-# behind would poll the log for nobody.
+# The reader is gone once stdin ends, which the reader holds open and never
+# writes, or once a write fails: either ends every process it started, all in
+# its process group, which sshd makes its own, since a follower left behind
+# would poll the log for nobody. Stdin tells while the process writes nothing,
+# which a write cannot.
 log() {
   export LC_ALL=C
   trap '' PIPE
@@ -117,6 +119,10 @@ log() {
     printf 'no log at %s\n' "$log" >&2
     exit "$refused"
   }
+  # An asynchronous list reads /dev/null unless told otherwise. The watch
+  # writes nowhere, so the process's end ends the connection without it.
+  exec 3<&0
+  { cat <&3; kill 0; } >/dev/null 2>&1 &
   p=$(at)
   {
     tail -c +"$((p + 1))" -f "$log" </dev/null &

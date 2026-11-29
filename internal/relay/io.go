@@ -26,7 +26,8 @@ type Terminal struct {
 
 // Lines is the stdio of a line-stream process, which reads a FIFO and appends
 // to logs: In writes its stdin into the FIFO, and Out and Err tail the logs to
-// their stdout until the process ends.
+// their stdout until the process ends, or until their stdin, which the relay
+// holds open while it serves, ends.
 type Lines struct {
 	In  shell.Command
 	Out shell.Command
@@ -133,10 +134,18 @@ func (r *IO) serve(ctx context.Context) (*serving, error) {
 	case Lines:
 		r.input.start()
 		inEx := r.ex.Exec(ctx, shell.NewCommand(remote.In, shell.WithStdinPipe(), shell.WithStderrWriter(errOut)))
-		outEx := r.ex.Exec(ctx, shell.NewCommand(remote.Out, shell.WithStdoutWriter(r.local.Out), shell.WithStderrWriter(errOut)))
-		errEx := r.ex.Exec(ctx, shell.NewCommand(remote.Err, shell.WithStdoutWriter(errOut), shell.WithStderrWriter(errOut)))
+		// The tails' stdin is never written: its end, closed when the serving
+		// stops or with its connection, tells a tail its reader is gone.
+		outEx := r.ex.Exec(ctx, shell.NewCommand(remote.Out, shell.WithStdinPipe(), shell.WithStdoutWriter(r.local.Out), shell.WithStderrWriter(errOut)))
+		errEx := r.ex.Exec(ctx, shell.NewCommand(remote.Err, shell.WithStdinPipe(), shell.WithStdoutWriter(errOut), shell.WithStderrWriter(errOut)))
 		srv.run(func() error { return ended(outEx.Wait()) })
 		srv.run(func() error { return ended(errEx.Wait()) })
+		srv.run(func() error {
+			<-ctx.Done()
+			_ = outEx.Stdin().Close()
+			_ = errEx.Stdin().Close()
+			return nil
+		})
 		srv.run(func() error { return feed(ctx, r.input, inEx) })
 	default:
 		_ = srv.stop(ctx)

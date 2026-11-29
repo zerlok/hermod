@@ -1326,7 +1326,9 @@ The worker's directory on the remote, mode `0700`, holds what the running proces
 
 A line-stream worker reads its stdin from a FIFO that its tmux session holds open, so the process never sees EOF,
 and appends its stdout and stderr to logs. Attaching tails the logs and copies the client's input into the FIFO
-one complete line at a time, so a connection dropped mid-line never hands the process part of a message.
+one complete line at a time, so a connection dropped mid-line never hands the process part of a message. A tail
+of a log holds the connection's stdin open, writing nothing, and ends as soon as it closes: a reader that left
+while the process writes nothing leaves no tail behind.
 
 ### Hooks
 

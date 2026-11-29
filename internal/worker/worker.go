@@ -683,7 +683,9 @@ type Attach struct{ Command shell.Command }
 // Lines are a line-stream worker's three streams, each its own command. In
 // writes its stdin into the FIFO; Out and Err deliver their log from where the
 // last reader stopped and end once the process is gone and all it wrote was
-// delivered.
+// delivered, or once their stdin ends: the reader holds it open, writing
+// nothing, for as long as it reads, and its end, the connection's among them,
+// is the reader gone.
 type Lines struct{ In, Out, Err shell.Command }
 
 func (Attach) isStdio() {}
