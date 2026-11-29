@@ -30,10 +30,14 @@ const (
 	tagOrigin    = "hermod-origin"
 )
 
-// localHashLen is how many hex digits of its local end's hash a relay's name
-// carries: one remote root can be joined to several local roots, such as one
-// directory's transcripts to two Claude config directories.
-const localHashLen = 8
+// relayHashLen is how many hex digits of the hash of a relay's remote and
+// ends its name carries: the name shows only the local root's base, so the
+// hash tells apart the relays a name alone would not.
+const relayHashLen = 8
+
+// maxRelayBase bounds the part of a relay's name taken from its local root's
+// base name, in bytes, so a name stays short enough to read.
+const maxRelayBase = 24
 
 // remoteLabel is the label the remote's relays are listed by.
 func remoteLabel(host string) relay.Label { return relay.NewLabel(labelRemote, host) }
@@ -47,19 +51,24 @@ func hash(s string) string {
 }
 
 // relayName is the name of the FS relay between place's two ends on host,
-// `hermod-<remote>-<slug>-<local>`. It depends on the ends and the remote
-// alone, so every session that needs the same two ends finds the same relay.
-// A relay's name is also its workspace's label value, so a name that would
-// pass the longest label value has its slug cut short; the
-// relay's check of its remote end refuses a session found under a cut name
-// that joins another remote root.
+// `hermod-<base>-<hash>`: <base> is the local root's base name, as the
+// developer knows the project, and <hash> is of the remote and both ends. It
+// depends on those alone, so every session that needs the same two ends finds
+// the same relay, and one project relayed to two remotes, or two projects of
+// one base name, has a relay of its own each. Where the relay goes is in its
+// labels and its ends, which Mutagen lists. A relay's name is also its
+// workspace's label value, and stays well within the longest one.
 func relayName(host string, place pathmap.Place) string {
-	tag := "-" + hash(path.Clean(place.Local))[:localHashLen]
-	head := prefix + relay.NameWord(host) + "-" + strings.Trim(relay.NameWord(strings.ReplaceAll(path.Clean(place.Remote), "/", "-")), "-")
-	if room := relay.MaxLabel - len(tag); len(head) > room {
-		head = strings.TrimRight(head[:room], "-")
+	local, remote := path.Clean(place.Local), path.Clean(place.Remote)
+	tag := hash(host + "\x00" + remote + "\x00" + local)[:relayHashLen]
+	base := strings.Trim(relay.NameWord(path.Base(local)), "-")
+	if len(base) > maxRelayBase {
+		base = strings.TrimRight(base[:maxRelayBase], "-")
 	}
-	return head + tag
+	if base == "" {
+		return prefix + tag
+	}
+	return prefix + base + "-" + tag
 }
 
 // ioName is the name of the IO relay to key's stdio on host. A line stream's
@@ -83,9 +92,10 @@ func fsLabels(host, workspace string) []relay.Label {
 func ConversationKey(id string) (Key, error) { return worker.NewKey(prefix + id) }
 
 // adapterKey is the key of the worker that runs the agent program's adapter
-// for workspace, `hermod-acp-<workspace>`: one per workspace.
+// for workspace, `hermod-acp-<workspace>` with the workspace's own prefix left
+// out: one per workspace.
 func adapterKey(workspace string) (worker.Key, error) {
-	return worker.NewKey(prefix + "acp-" + workspace)
+	return worker.NewKey(prefix + "acp-" + strings.TrimPrefix(workspace, prefix))
 }
 
 // origin is the machine a session was started from as a tag value: letters,

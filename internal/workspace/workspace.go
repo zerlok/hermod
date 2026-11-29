@@ -256,6 +256,16 @@ func named(all []found, name string) (found, bool) {
 	return found{}, false
 }
 
+// joins is the relay among all between place's two ends.
+func joins(all []found, place pathmap.Place) (found, bool) {
+	for _, f := range all {
+		if f.place == place {
+			return f, true
+		}
+	}
+	return found{}, false
+}
+
 // absolute refuses a path that is not absolute: a path map's roots are.
 func absolute(paths ...string) error {
 	for _, p := range paths {
@@ -569,7 +579,8 @@ func (w *Workspace) workerRemote() worker.Remote {
 
 // AddFS adds the FS relay between place's two ends to the workspace, connects
 // it and flushes it, so what an agent requires there is on the remote before
-// it starts. A relay with the same two ends is leased as it is.
+// it starts. A relay with the same two ends is leased as it is, under the name
+// it was made with, which an earlier naming may have given.
 func (w *Workspace) AddFS(ctx context.Context, place pathmap.Place) error {
 	if !path.IsAbs(place.Local) || !path.IsAbs(place.Remote) {
 		return fmt.Errorf("workspace: FS relay %q → %q has a root that is not absolute", place.Local, place.Remote)
@@ -584,8 +595,8 @@ func (w *Workspace) AddFS(ctx context.Context, place pathmap.Place) error {
 		return err
 	}
 	owner := w.name
-	if f, ok := named(all, name); ok {
-		owner = f.workspace
+	if f, ok := joins(all, place); ok {
+		name, owner = f.name, f.workspace
 	}
 	return w.addFS(ctx, name, owner, relay.Roots{Local: place.Local, Host: w.remote.Host, Remote: place.Remote})
 }

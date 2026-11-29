@@ -283,7 +283,7 @@ mode its ACP adapter, in tmux on relayed files.
 ```
 LOCAL (all of Hermod)                                       REMOTE (nothing of Hermod installed)
  Air terminal ─tty─► hermod (claude stand-in)  ◄═ssh═►  tmux hermod-<uuid> ─ claude
- Air chat ─ACP──────► hermod air acp: route, map ◄═ssh═►  tmux hermod-acp-<workspace> ─ claude-agent-acp ─ claude per chat
+ Air chat ─ACP──────► hermod air acp: route, map ◄═ssh═►  tmux hermod-acp-<project>-<hash> ─ claude-agent-acp ─ claude per chat
                       hook filter → Air          ◄═-R══  hook calls from claude
  mutagen: FS relays ⇄ the project, and a terminal session's transcripts
 ```
@@ -306,7 +306,7 @@ into server software instead of the connection to one. The Air bridge therefore 
 Every conversation runs in a worker, a tmux session on the remote, so it survives the connection in both modes:
 
 - **Terminal mode** runs Claude's own UI in the worker `hermod-<uuid>`, started detached and joined on a tty.
-- **Chat mode** runs one adapter per project in the worker `hermod-acp-<workspace>`, and the adapter runs one
+- **Chat mode** runs one adapter per project in the worker `hermod-acp-<project>-<hash>`, and the adapter runs one
   Claude per chat. An ACP stream cannot pass through tmux — a pty alters the bytes and an attach replays a screen,
   not the output — so tmux only keeps the process alive, and its stdio is a
   [line stream](ARCHITECTURE.md#line-streams): stdin from a FIFO the tmux session holds open, so the adapter never

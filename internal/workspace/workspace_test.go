@@ -24,6 +24,7 @@ type rel struct {
 	host          string
 	local, remote string
 	workspace     string
+	name          string // the name it was made with; relayName's when empty
 }
 
 // n is the name of the relay between local and remote on the test remote.
@@ -46,7 +47,10 @@ func syncsOf(rels ...rel) map[string]*mutagenSession {
 		if host == "" {
 			host = testHost
 		}
-		name := relayName(host, pathmap.Place{Local: r.local, Remote: r.remote})
+		name := r.name
+		if name == "" {
+			name = relayName(host, pathmap.Place{Local: r.local, Remote: r.remote})
+		}
 		ws := r.workspace
 		if ws == "" {
 			ws = name
@@ -418,6 +422,9 @@ func TestOpenRefuses(t *testing.T) {
 	}
 }
 
+// earlierName is a relay's name as an earlier naming gave it.
+const earlierName = "hermod-prod-home-u-claude-projects--home-u-dev-api-48c04bfe"
+
 func TestAddFS(t *testing.T) {
 	transcripts := pathmap.Place{Local: "/home/me/.claude/projects/-home-me-dev-api", Remote: "/home/u/.claude/projects/-home-u-dev-api"}
 	cases := []struct {
@@ -426,6 +433,7 @@ func TestAddFS(t *testing.T) {
 		place       pathmap.Place
 		wantChanges []string
 		wantLabel   string // the workspace label of the added relay
+		wantName    string // the name the added relay is listed under; relayName's when empty
 		wantErr     bool
 	}{
 		{
@@ -444,6 +452,17 @@ func TestAddFS(t *testing.T) {
 			place:       transcripts,
 			wantChanges: []string{"resume " + n(transcripts.Local, transcripts.Remote), "flush " + n(transcripts.Local, transcripts.Remote), "flush " + n(transcripts.Local, transcripts.Remote)},
 			wantLabel:   n(web, webR),
+		},
+		{
+			name: "the same two ends under an earlier name are leased as they are",
+			existing: []rel{
+				{local: api, remote: apiR},
+				{local: transcripts.Local, remote: transcripts.Remote, workspace: n(api, apiR), name: earlierName},
+			},
+			place:       transcripts,
+			wantChanges: []string{"resume " + earlierName, "flush " + earlierName, "flush " + earlierName},
+			wantLabel:   n(api, apiR),
+			wantName:    earlierName,
 		},
 		{
 			name:     "a relative root",
@@ -472,7 +491,14 @@ func TestAddFS(t *testing.T) {
 			if tc.wantErr {
 				return
 			}
-			if got := f.syncs[relayName(testHost, tc.place)].labels[labelWorkspace]; got != tc.wantLabel {
+			name := relayName(testHost, tc.place)
+			if tc.wantName != "" {
+				if _, made := f.syncs[name]; made {
+					t.Errorf("made %s beside %s, which has the same ends", name, tc.wantName)
+				}
+				name = tc.wantName
+			}
+			if got := f.syncs[name].labels[labelWorkspace]; got != tc.wantLabel {
 				t.Errorf("workspace label %s, want %s", got, tc.wantLabel)
 			}
 		})

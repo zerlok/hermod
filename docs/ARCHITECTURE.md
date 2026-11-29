@@ -1279,16 +1279,18 @@ Everything a session uses is found from its workspace or from the `hermod` prefi
 | Thing | Name | Tags | Read with |
 |---|---|---|---|
 | Workspace | the name of its project FS relay | — | the two rows below |
-| Worker (remote) | tmux session `hermod-<key>`, or `hermod-acp-<workspace>` for an adapter; a plain `attach` keeps its name | options `@hermod-workspace`, `@hermod-origin` | `tmux ls -F '#{session_name} #{@hermod-workspace} #{@hermod-origin}'` |
+| Worker (remote) | tmux session `hermod-<key>`, or `hermod-acp-<project>-<hash>` for an adapter, its workspace's name without the prefix; a plain `attach` keeps its name | options `@hermod-workspace`, `@hermod-origin` | `tmux ls -F '#{session_name} #{@hermod-workspace} #{@hermod-origin}'` |
 | Worker's directory (remote) | `~/.hermod/s/<tmux session>/` | — | — |
-| FS relay (local) | `hermod-<remote>-<slug>-<local>`: `<remote>` the alias reduced to the letters, digits and dashes Mutagen accepts (`relay.NameWord`), `<slug>` from its remote end, `<local>` a hash of its local end | labels `hermod-remote=<remote>`, `hermod-workspace=<workspace>` | `mutagen sync list --label-selector hermod-workspace=<workspace> --template '{{json .}}'` |
+| FS relay (local) | `hermod-<project>-<hash>`: `<project>` the base name of its local end reduced to the letters, digits and dashes Mutagen accepts (`relay.NameWord`), at most 24 of them, and `<hash>` 8 hex digits of a hash of the remote and both ends, such as `hermod-config-3fa91c2e` | labels `hermod-remote=<remote>`, `hermod-workspace=<workspace>` | `mutagen sync list --label-selector hermod-workspace=<workspace> --template '{{json .}}'` |
 | Log (local) | `~/.cache/hermod/air/<key>.log` | — | — |
 
 - **`@hermod-workspace`** is the workspace a worker belongs to. A workspace reads its workers by it, so no file on
   either workstation records it. `hermod-remote` lists every workspace on a remote, and the ends of the FS relays
   under it are the remote's path map (`workspace.Map`).
-- **The remote is in a relay's name**, so one project attached to two remotes has a relay to each, and connecting
-  a relay checks its remote end first.
+- **A relay's name is short, and its hash tells relays apart.** The remote and both ends are in the hash, so one
+  project attached to two remotes has a relay to each, and two projects of one base name have one each; where a
+  relay goes is in its labels and its ends, which Mutagen lists. Connecting a relay checks its remote end first.
+  A relay is found by its ends, so one made under an earlier naming is leased under the name it has.
 - **Origin** is the machine the session was started from: its hostname, or `HERMOD_ORIGIN` when set, reduced to
   letters, digits, dots and dashes. An empty `HERMOD_ORIGIN` leaves the tag out.
 - **An FS relay is named after its two ends** and nothing else: not the worker, the agent, or what the files are.

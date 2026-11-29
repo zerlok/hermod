@@ -33,31 +33,49 @@ func TestNames(t *testing.T) {
 		wantErr bool
 	}{
 		{
-			name: "an FS relay after its remote and its two ends",
+			name: "an FS relay after its local root's base, and a hash of its remote and ends",
 			got:  func() (string, error) { return relayName("prod", apiPlace), nil },
-			want: "hermod-prod-home-u-dev-api-48c04bfe",
+			want: "hermod-api-3d226951",
 		},
 		{
-			name: "an alias reduced to what Mutagen accepts",
+			name: "the same ends on another remote",
 			got:  func() (string, error) { return relayName("box.a", apiPlace), nil },
-			want: "hermod-box-a-home-u-dev-api-48c04bfe",
+			want: "hermod-api-799265e5",
 		},
 		{
 			name: "another local end of the same remote root",
 			got: func() (string, error) {
 				return relayName("prod", pathmap.Place{Local: "/home/me/dev/api-wt", Remote: apiPlace.Remote}), nil
 			},
-			want: "hermod-prod-home-u-dev-api-2f4b98d0",
+			want: "hermod-api-wt-cb8dddc4",
 		},
 		{
-			name: "a name cut to the longest label value",
+			name: "another remote root of the same local end",
 			got: func() (string, error) {
-				return relayName("prod", pathmap.Place{
-					Local:  apiPlace.Local,
-					Remote: "/home/u/projects/a-very-long-organisation-name/another-long-repository-name",
-				}), nil
+				return relayName("prod", pathmap.Place{Local: apiPlace.Local, Remote: "/home/u/work/api"}), nil
 			},
-			want: "hermod-prod-home-u-projects-a-very-long-organisation-n-48c04bfe",
+			want: "hermod-api-f348b9b6",
+		},
+		{
+			name: "a long base name cut short",
+			got: func() (string, error) {
+				return relayName("prod", pathmap.Place{Local: "/home/me/a-very-long-organisation-repository-name", Remote: apiPlace.Remote}), nil
+			},
+			want: "hermod-a-very-long-organisation-7d6868fc",
+		},
+		{
+			name: "a base name of what Mutagen refuses",
+			got: func() (string, error) {
+				return relayName("prod", pathmap.Place{Local: "/home/me/.claude/projects/-home-me-dev-api", Remote: apiPlace.Remote}), nil
+			},
+			want: "hermod-home-me-dev-api-aecb65e5",
+		},
+		{
+			name: "a root with no base name",
+			got: func() (string, error) {
+				return relayName("prod", pathmap.Place{Local: "/", Remote: "/home/u/root"}), nil
+			},
+			want: "hermod-88b5ede1",
 		},
 		{
 			name: "the remote as a label value",
@@ -66,8 +84,8 @@ func TestNames(t *testing.T) {
 		},
 		{
 			name: "an FS relay's labels",
-			got:  func() (string, error) { return labels("box.a", "hermod-box-a-home-u-dev-api-48c04bfe") },
-			want: "hermod-remote=box-a hermod-workspace=hermod-box-a-home-u-dev-api-48c04bfe",
+			got:  func() (string, error) { return labels("box.a", "hermod-api-799265e5") },
+			want: "hermod-remote=box-a hermod-workspace=hermod-api-799265e5",
 		},
 		{
 			name: "an IO relay after its worker",
@@ -93,19 +111,19 @@ func TestNames(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "an adapter's worker",
-			got:  func() (string, error) { return keyOf(adapterKey("hermod-prod-home-u-dev-api-48c04bfe")) },
-			want: "hermod-acp-hermod-prod-home-u-dev-api-48c04bfe",
+			name: "an adapter's worker, without its workspace's prefix",
+			got:  func() (string, error) { return keyOf(adapterKey("hermod-api-3d226951")) },
+			want: "hermod-acp-api-3d226951",
 		},
 		{
 			name: "a worker's tags with an origin",
-			got:  func() (string, error) { return tags("hermod-prod-home-u-dev-api-48c04bfe", "My Laptop!") },
-			want: "hermod-workspace=hermod-prod-home-u-dev-api-48c04bfe hermod-origin=My-Laptop",
+			got:  func() (string, error) { return tags("hermod-api-3d226951", "My Laptop!") },
+			want: "hermod-workspace=hermod-api-3d226951 hermod-origin=My-Laptop",
 		},
 		{
 			name: "a worker's tags with an origin that reduces to nothing",
-			got:  func() (string, error) { return tags("hermod-prod-home-u-dev-api-48c04bfe", " !") },
-			want: "hermod-workspace=hermod-prod-home-u-dev-api-48c04bfe",
+			got:  func() (string, error) { return tags("hermod-api-3d226951", " !") },
+			want: "hermod-workspace=hermod-api-3d226951",
 		},
 		{
 			name: "an origin keeps dots",

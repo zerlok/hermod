@@ -152,7 +152,7 @@ conversation running, its adapter is closed, and the project's relays are releas
 worker of the project still runs ([Close](docs/ARCHITECTURE.md#close)). Terminal mode has no such
 signal: end a session there with `tmux kill-session -t hermod-<uuid>` on the remote. Steps are
 logged to `~/.cache/hermod/air/` (under `$XDG_CACHE_HOME` when set), one file per worker named by
-its key: `<uuid>.log` for a terminal session, `hermod-acp-<workspace>.log` for an adapter
+its key: `<uuid>.log` for a terminal session, `hermod-acp-<project>-<hash>.log` for an adapter
 ([Names and tags](docs/ARCHITECTURE.md#names-and-tags)).
 
 The command line and what `configure` writes, with the reasons, are in the
