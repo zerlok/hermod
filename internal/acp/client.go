@@ -2,17 +2,15 @@ package acp
 
 import (
 	"fmt"
+	"github.com/zerlok/hermod/internal/proxy"
 	"github.com/zerlok/hermod/internal/serder"
 	"time"
-
-	"github.com/zerlok/hermod/internal/agent"
-	"github.com/zerlok/hermod/internal/session"
 )
 
 // SessionID is ACP's ID of a session, which session calls a chat.
 type SessionID string
 
-func (id SessionID) chat() session.ChatID { return session.ChatID(id) }
+func (id SessionID) chat() proxy.ChatID { return proxy.ChatID(id) }
 
 // Standard is a registry of ACP's own methods.
 func Standard() *Registry {
@@ -47,17 +45,17 @@ func Standard() *Registry {
 
 // fromSession is a Result of session's in ACP's terms: what a request session
 // answers itself is answered with.
-func fromSession(r session.Result) (any, error) {
+func fromSession(r proxy.Result) (any, error) {
 	switch r := r.(type) {
-	case session.EmptyResult:
+	case proxy.EmptyResult:
 		return struct{}{}, nil
-	case session.HandshakeResult:
+	case proxy.HandshakeResult:
 		var caps AgentCapabilities
 		if err := decode(r.Handshake.Capabilities(), &caps); err != nil {
 			return nil, fmt.Errorf("hermod: the agent's capabilities: %w", err)
 		}
 		return InitializeResult{ProtocolVersion: r.Handshake.Version(), AgentCapabilities: &caps, AuthMethods: []AuthMethod{}}, nil
-	case session.ListResult:
+	case proxy.ListResult:
 		// A conversation's state is the agent program's own and has no place
 		// in ACP's list.
 		sessions := make([]SessionInfo, 0, len(r.Conversations))
@@ -85,7 +83,7 @@ type InitializeParams struct {
 	Extensible
 }
 
-func (InitializeParams) Kind() session.Kind { return session.Connect }
+func (InitializeParams) Kind() proxy.Kind { return proxy.Connect }
 
 // validate requires a protocol version, which ACP counts from 1.
 func (p InitializeParams) Validate() error {
@@ -122,7 +120,7 @@ func (r InitializeResult) Validate() error {
 
 // toSession reads the answer as a handshake. ACP lets an agent leave out its
 // capabilities, which then offer nothing.
-func (r InitializeResult) toSession() (session.Result, bool) {
+func (r InitializeResult) toSession() (proxy.Result, bool) {
 	caps := []byte("{}")
 	if r.AgentCapabilities != nil {
 		b, err := serder.MarshalJSON(r.AgentCapabilities)
@@ -131,11 +129,11 @@ func (r InitializeResult) toSession() (session.Result, bool) {
 		}
 		caps = b
 	}
-	h, err := agent.NewHandshake(r.ProtocolVersion, caps)
+	h, err := proxy.NewHandshake(r.ProtocolVersion, caps)
 	if err != nil {
 		return nil, false
 	}
-	return session.HandshakeResult{Handshake: h}, true
+	return proxy.HandshakeResult{Handshake: h}, true
 }
 
 // AuthenticateParams authenticates the client with one of the agent's methods.
@@ -164,8 +162,8 @@ type NewSessionParams struct {
 	Extensible
 }
 
-func (NewSessionParams) Kind() session.Kind  { return session.Open }
-func (p NewSessionParams) Dir() session.Path { return session.Path(p.Cwd) }
+func (NewSessionParams) Kind() proxy.Kind  { return proxy.Open }
+func (p NewSessionParams) Dir() proxy.Path { return proxy.Path(p.Cwd) }
 
 // NewSessionResult answers a session/new with the chat it made.
 type NewSessionResult struct {
@@ -175,7 +173,7 @@ type NewSessionResult struct {
 	Extensible
 }
 
-func (r NewSessionResult) Chat() session.ChatID { return r.SessionID.chat() }
+func (r NewSessionResult) Chat() proxy.ChatID { return r.SessionID.chat() }
 
 // LoadSessionParams opens a chat again, its history replayed.
 type LoadSessionParams struct {
@@ -187,9 +185,9 @@ type LoadSessionParams struct {
 	Extensible
 }
 
-func (LoadSessionParams) Kind() session.Kind     { return session.Open }
-func (p LoadSessionParams) Chat() session.ChatID { return p.SessionID.chat() }
-func (p LoadSessionParams) Dir() session.Path    { return session.Path(p.Cwd) }
+func (LoadSessionParams) Kind() proxy.Kind     { return proxy.Open }
+func (p LoadSessionParams) Chat() proxy.ChatID { return p.SessionID.chat() }
+func (p LoadSessionParams) Dir() proxy.Path    { return proxy.Path(p.Cwd) }
 
 // OpenedSession is what the answer to a session/load or a session/resume
 // holds: the chat's modes and options.
@@ -212,9 +210,9 @@ type ResumeSessionParams struct {
 	Extensible
 }
 
-func (ResumeSessionParams) Kind() session.Kind     { return session.Open }
-func (p ResumeSessionParams) Chat() session.ChatID { return p.SessionID.chat() }
-func (p ResumeSessionParams) Dir() session.Path    { return session.Path(p.Cwd) }
+func (ResumeSessionParams) Kind() proxy.Kind     { return proxy.Open }
+func (p ResumeSessionParams) Chat() proxy.ChatID { return p.SessionID.chat() }
+func (p ResumeSessionParams) Dir() proxy.Path    { return proxy.Path(p.Cwd) }
 
 // ResumeSessionResult answers a session/resume.
 type ResumeSessionResult struct{ OpenedSession }
@@ -226,13 +224,13 @@ type ListSessionsParams struct {
 	Extensible
 }
 
-func (ListSessionsParams) Kind() session.Kind { return session.List }
+func (ListSessionsParams) Kind() proxy.Kind { return proxy.List }
 
-func (p ListSessionsParams) Dir() session.Path {
+func (p ListSessionsParams) Dir() proxy.Path {
 	if p.Cwd == nil {
 		return ""
 	}
-	return session.Path(*p.Cwd)
+	return proxy.Path(*p.Cwd)
 }
 
 // ListSessionsResult answers a session/list.
@@ -259,7 +257,7 @@ type ChatParams struct {
 	Extensible
 }
 
-func (p ChatParams) Chat() session.ChatID { return p.SessionID.chat() }
+func (p ChatParams) Chat() proxy.ChatID { return p.SessionID.chat() }
 
 // EmptyResult is what the result of an answer that returns nothing but its
 // _meta holds.
@@ -279,7 +277,7 @@ type CloseSessionParams struct{ ChatParams }
 // Kind is Suspend: a client such as Air sends session/close for every tab it
 // closes and at an IDE quit, so it only hides the chat, and an adapter never
 // receives it.
-func (CloseSessionParams) Kind() session.Kind { return session.Suspend }
+func (CloseSessionParams) Kind() proxy.Kind { return proxy.Suspend }
 
 // CloseSessionResult answers a session/close.
 type CloseSessionResult struct{ EmptyResult }
@@ -294,7 +292,7 @@ type SetSessionModeParams struct {
 	Extensible
 }
 
-func (p SetSessionModeParams) Chat() session.ChatID { return p.SessionID.chat() }
+func (p SetSessionModeParams) Chat() proxy.ChatID { return p.SessionID.chat() }
 
 // SetSessionModeResult answers a session/set_mode.
 type SetSessionModeResult struct{ EmptyResult }
@@ -309,7 +307,7 @@ type SetSessionConfigOptionParams struct {
 	Extensible
 }
 
-func (p SetSessionConfigOptionParams) Chat() session.ChatID { return p.SessionID.chat() }
+func (p SetSessionConfigOptionParams) Chat() proxy.ChatID { return p.SessionID.chat() }
 
 // validate checks the value against the option's type.
 func (p SetSessionConfigOptionParams) Validate() error {
@@ -334,7 +332,7 @@ type PromptParams struct {
 	Extensible
 }
 
-func (p PromptParams) Chat() session.ChatID { return p.SessionID.chat() }
+func (p PromptParams) Chat() proxy.ChatID { return p.SessionID.chat() }
 
 // PromptResult answers a prompt once its turn ends.
 type PromptResult struct {

@@ -2,7 +2,7 @@ package air
 
 import (
 	"github.com/zerlok/hermod/internal/acp"
-	"github.com/zerlok/hermod/internal/session"
+	"github.com/zerlok/hermod/internal/proxy"
 )
 
 // Register adds Air's own _session/* methods to r. Each names a chat, and is
@@ -16,7 +16,7 @@ func Register(r *acp.Registry) {
 // ArchiveParams mark a chat done, the one message of Air's that ends a chat.
 type ArchiveParams struct{ acp.ChatParams }
 
-func (ArchiveParams) Kind() session.Kind { return session.Close }
+func (ArchiveParams) Kind() proxy.Kind { return proxy.Close }
 
 // ArchiveResult answers a _session/archive.
 type ArchiveResult struct{ acp.EmptyResult }

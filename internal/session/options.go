@@ -143,7 +143,7 @@ func WithClient(client Channel) ChatOption {
 
 // WithChatAgent is the agent that answers for the remote, and serves the
 // client's connection start through its ACP adapter.
-func WithChatAgent(a agent.Agent, chats agent.ACP) ChatOption {
+func WithChatAgent(a agent.Agent, chats ACP) ChatOption {
 	return chatOptionFunc(func(r *ChatRequest) { r.Agent, r.ACP = a, chats })
 }
 

@@ -18,7 +18,7 @@ type sessionContext struct {
 	client  Caller // the client, paths mapped to the local ones and its answers back
 	adapter Caller // the adapter, paths mapped to the remote ones and its answers back
 	agent   agent.Agent
-	acp     agent.ACP
+	acp     ACP
 	log     *log.Logger
 	call    callFunc
 	// teardown starts the context of a detach the session makes itself.
@@ -110,7 +110,7 @@ type SessionControl struct {
 type sessionDeps struct {
 	client  Caller
 	agent   agent.Agent
-	acp     agent.ACP
+	acp     ACP
 	log     *log.Logger
 	owners  map[ChatID]Path
 	call    callFunc

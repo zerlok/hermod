@@ -38,7 +38,7 @@ type ChatRequest struct {
 	// directory has.
 	Agent agent.Agent
 	// ACP answers the client's connection start.
-	ACP    agent.ACP
+	ACP    ACP
 	Remote workspace.Remote
 	Local  workspace.Local
 	Attach AttachFunc

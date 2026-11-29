@@ -2,11 +2,11 @@ package claude
 
 import (
 	"errors"
+	"github.com/zerlok/hermod/internal/proxy"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/zerlok/hermod/internal/agent"
 	"github.com/zerlok/hermod/internal/session"
 )
 
@@ -121,7 +121,7 @@ func TestConnect(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			other, err := agent.NewHandshake(tc.version, []byte(tc.object))
+			other, err := proxy.NewHandshake(tc.version, []byte(tc.object))
 			if err != nil {
 				t.Fatalf("NewHandshake() error: %v", err)
 			}

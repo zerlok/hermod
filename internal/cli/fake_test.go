@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/zerlok/hermod/internal/proxy"
 	"io"
 	"os/exec"
 	"sort"
@@ -117,7 +118,7 @@ type recorder struct {
 	chats    []session.ChatRequest
 	// received are the kinds of the messages the chat's client connection
 	// delivered while the core served it.
-	received   []session.Kind
+	received   []proxy.Kind
 	configured []air.Request
 	// teardowns are the deadlines each command's teardown was built with.
 	teardowns []time.Duration

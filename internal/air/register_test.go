@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/zerlok/hermod/internal/proxy"
 	"io"
 	"log"
 	"strings"
 	"testing"
 
 	"github.com/zerlok/hermod/internal/acp"
-	"github.com/zerlok/hermod/internal/session"
 )
 
 // JSON-RPC's codes for a method with no handler and for params that do not
@@ -29,23 +29,23 @@ func TestRegister(t *testing.T) {
 	cases := []struct {
 		name         string
 		line         string
-		kind         session.Kind
-		chat         session.ChatID
+		kind         proxy.Kind
+		chat         proxy.ChatID
 		standardCode int // the error the standard registry answers; 0 delivers it
 		airCode      int // the error Air's registry answers; 0 delivers it
 	}{
 		{"_session/archive", `{"jsonrpc":"2.0","id":1,"method":"_session/archive","params":{"sessionId":"s1"}}`,
-			session.Close, "s1", methodNotFound, 0},
+			proxy.Close, "s1", methodNotFound, 0},
 		{"_session/unarchive", `{"jsonrpc":"2.0","id":2,"method":"_session/unarchive","params":{"sessionId":"s1"}}`,
-			session.Pass, "s1", methodNotFound, 0},
+			proxy.Pass, "s1", methodNotFound, 0},
 		{"_session/rename", `{"jsonrpc":"2.0","id":3,"method":"_session/rename","params":{"sessionId":"s1","title":"Fix it"}}`,
-			session.Pass, "s1", methodNotFound, 0},
+			proxy.Pass, "s1", methodNotFound, 0},
 		{"_session/rename without a title", `{"jsonrpc":"2.0","id":4,"method":"_session/rename","params":{"sessionId":"s1"}}`,
 			0, "", methodNotFound, invalidParams},
 		{"a _session/* method with no handler", `{"jsonrpc":"2.0","id":5,"method":"_session/steering","params":{}}`,
 			0, "", methodNotFound, methodNotFound},
 		{"session/close", `{"jsonrpc":"2.0","id":6,"method":"session/close","params":{"sessionId":"s1"}}`,
-			session.Suspend, "s1", 0, 0},
+			proxy.Suspend, "s1", 0, 0},
 	}
 	registries := []struct {
 		name string
@@ -65,7 +65,7 @@ func TestRegister(t *testing.T) {
 				}
 				var out bytes.Buffer
 				c := acp.NewConn(context.Background(), strings.NewReader(tc.line+"\n"), &out, reg, acp.Client, log.New(io.Discard, "", 0))
-				var got []session.Message
+				var got []proxy.Message
 				for in := range c.Receive() {
 					got = append(got, in.Message)
 				}

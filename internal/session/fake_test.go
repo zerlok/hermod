@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/zerlok/hermod/internal/proxy"
 	"io"
 	"path"
 	"sort"
@@ -485,7 +486,7 @@ type fakeAgent struct {
 	stateRoot  string       // where it keeps every directory's conversations
 	hooks      []agent.Hook // its settings' hooks
 	files      []file       // the files a start places
-	handshake  agent.Handshake
+	handshake  proxy.Handshake
 	startFails error
 	hooksFail  error // why its settings' hooks cannot be read
 }
@@ -583,4 +584,4 @@ func (a fakeAgent) run(ctx context.Context, ex shell.Executor, args []string, l 
 	return err
 }
 
-func (a fakeAgent) Connect() agent.Handshake { return a.handshake }
+func (a fakeAgent) Connect() proxy.Handshake { return a.handshake }

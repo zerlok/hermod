@@ -1,5 +1,5 @@
 // Package claude is Hermod's integration of Claude Code, in two parts: Claude
-// as an agent.Agent and an agent.ACP, which lists and runs its conversations
+// as an agent.Agent and a session.ACP, which lists and runs its conversations
 // and its ACP adapter and carries hooks in its settings; and the attach that
 // a `claude` command line asks for, which AttachOptions builds. It follows
 // Claude's command line, files and settings format and changes when they do.
@@ -11,6 +11,8 @@ package claude
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/zerlok/hermod/internal/proxy"
+	"github.com/zerlok/hermod/internal/session"
 	"strings"
 
 	"github.com/zerlok/hermod/internal/agent"
@@ -34,7 +36,7 @@ type Agent struct {
 
 var (
 	_ agent.Agent = Agent{}
-	_ agent.ACP   = Agent{}
+	_ session.ACP = Agent{}
 )
 
 // Program is Claude Code's program name: the command a conversation runs, and
@@ -108,8 +110,8 @@ const acpCapabilities = `{
 
 // Connect is claude-agent-acp's own answer to a connection start, so a client
 // is answered before any adapter runs.
-func (Agent) Connect() agent.Handshake {
-	h, err := agent.NewHandshake(acpVersion, []byte(acpCapabilities))
+func (Agent) Connect() proxy.Handshake {
+	h, err := proxy.NewHandshake(acpVersion, []byte(acpCapabilities))
 	if err != nil {
 		panic(fmt.Sprintf("claude: the declared ACP capabilities are invalid: %v", err))
 	}

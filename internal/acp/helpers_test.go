@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/zerlok/hermod/internal/proxy"
 	"github.com/zerlok/hermod/internal/serder"
 	"io"
 	"log"
@@ -12,13 +13,11 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/zerlok/hermod/internal/session"
 )
 
 // read is the message the standard registry reads from doc, the params of
 // method or, when result, the result of its answer.
-func read(t *testing.T, method string, result bool, doc string) session.Message {
+func read(t *testing.T, method string, result bool, doc string) proxy.Message {
 	t.Helper()
 	m, ok := Standard().methods[method]
 	if !ok {
@@ -36,7 +35,7 @@ func read(t *testing.T, method string, result bool, doc string) session.Message 
 }
 
 // written is msg's params or result as a Conn writes them.
-func written(t *testing.T, msg session.Message) string {
+func written(t *testing.T, msg proxy.Message) string {
 	t.Helper()
 	b, err := serder.MarshalJSON(carried(msg))
 	if err != nil {
@@ -106,16 +105,16 @@ func dial(t *testing.T, peer Peer) *farEnd {
 
 // returned is what a Call returned.
 type returned struct {
-	msg session.Message
+	msg proxy.Message
 	err error
 }
 
 // call calls msg on the Conn under ctx; what it returns arrives on the
 // channel.
-func (e *farEnd) call(t *testing.T, ctx context.Context, msg session.Message) <-chan returned {
+func (e *farEnd) call(t *testing.T, ctx context.Context, msg proxy.Message) <-chan returned {
 	t.Helper()
 	done := make(chan returned, 1)
-	if err := e.conn.Call(ctx, msg, func(m session.Message, err error) { done <- returned{m, err} }); err != nil {
+	if err := e.conn.Call(ctx, msg, func(m proxy.Message, err error) { done <- returned{m, err} }); err != nil {
 		t.Fatalf("Call: %v", err)
 	}
 	return done
@@ -142,7 +141,7 @@ func (e *farEnd) next(t *testing.T) string {
 }
 
 // inbound is the next message the Conn delivered.
-func (e *farEnd) inbound(t *testing.T) session.Inbound {
+func (e *farEnd) inbound(t *testing.T) proxy.Inbound {
 	t.Helper()
 	select {
 	case in, ok := <-e.conn.Receive():
@@ -152,7 +151,7 @@ func (e *farEnd) inbound(t *testing.T) session.Inbound {
 		return in
 	case <-time.After(5 * time.Second):
 		t.Fatal("the connection delivered nothing")
-		return session.Inbound{}
+		return proxy.Inbound{}
 	}
 }
 

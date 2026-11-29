@@ -4,9 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/zerlok/hermod/internal/proxy"
 	"github.com/zerlok/hermod/internal/serder"
-
-	"github.com/zerlok/hermod/internal/session"
 )
 
 // CreateElicitationParams asks the user for input: by a form the client
@@ -26,7 +25,7 @@ type CreateElicitationParams struct {
 	Extensible
 }
 
-func (p CreateElicitationParams) Chat() session.ChatID {
+func (p CreateElicitationParams) Chat() proxy.ChatID {
 	if p.SessionID == nil {
 		return ""
 	}

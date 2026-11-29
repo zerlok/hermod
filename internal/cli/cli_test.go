@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/zerlok/hermod/internal/proxy"
 	"io"
 	"net/url"
 	"os"
@@ -835,24 +836,24 @@ func TestChatRegistry(t *testing.T) {
 	cases := []struct {
 		name    string
 		line    string
-		want    []session.Kind
+		want    []proxy.Kind
 		wantOut string
 		wantLog string
 	}{
 		{
 			name: "Air's close of a tab",
 			line: `{"jsonrpc":"2.0","id":1,"method":"session/close","params":{"sessionId":"s1"}}`,
-			want: []session.Kind{session.Suspend},
+			want: []proxy.Kind{proxy.Suspend},
 		},
 		{
 			name: "Air's archive",
 			line: `{"jsonrpc":"2.0","id":1,"method":"_session/archive","params":{"sessionId":"s1"}}`,
-			want: []session.Kind{session.Close},
+			want: []proxy.Kind{proxy.Close},
 		},
 		{
 			name: "a standard message",
 			line: `{"jsonrpc":"2.0","id":1,"method":"session/list","params":{"cwd":"/home/me/dev/api"}}`,
-			want: []session.Kind{session.List},
+			want: []proxy.Kind{proxy.List},
 		},
 		{
 			name:    "a request of an unknown method",

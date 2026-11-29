@@ -11,14 +11,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/zerlok/hermod/internal/proxy"
 	"github.com/zerlok/hermod/internal/serder"
 	"io"
 	"log"
 	"math/rand/v2"
 	"reflect"
 	"sync"
-
-	"github.com/zerlok/hermod/internal/session"
 )
 
 // cancelMethod is the notification either side cancels one of its requests
@@ -38,7 +37,7 @@ type Conn struct {
 	ctx context.Context // ends with the connection
 	end context.CancelFunc
 
-	received chan session.Inbound
+	received chan proxy.Inbound
 	err      error // why reading ended; set before received is closed
 
 	wmu sync.Mutex // one message per line, however many writers
@@ -55,11 +54,11 @@ type Conn struct {
 type call struct {
 	name     string
 	m        method
-	returned func(session.Message, error)
+	returned func(proxy.Message, error)
 	stop     func() bool // ends the wait for the call's context; nil until set
 }
 
-var _ session.Channel = (*Conn)(nil)
+var _ proxy.Channel = (*Conn)(nil)
 
 // errEnded is a call whose connection ended before its answer.
 var errEnded = errors.New("acp: the connection ended")
@@ -77,7 +76,7 @@ func NewConn(ctx context.Context, in io.Reader, out io.Writer, reg *Registry, pe
 		log:      logger,
 		ctx:      ctx,
 		end:      end,
-		received: make(chan session.Inbound),
+		received: make(chan proxy.Inbound),
 		out:      out,
 		// An adapter's line stream outlives each connection to it, so an
 		// answer to an earlier connection's request may arrive on this one:
@@ -93,7 +92,7 @@ func NewConn(ctx context.Context, in io.Reader, out io.Writer, reg *Registry, pe
 	return c
 }
 
-func (c *Conn) Receive() <-chan session.Inbound { return c.received }
+func (c *Conn) Receive() <-chan proxy.Inbound { return c.received }
 
 // Err is why the connection ended once Receive is closed: nil when its input
 // ended between messages, or when its context ended.
@@ -106,7 +105,7 @@ func (c *Conn) Err() error { return c.err }
 // cancels the request on the wire and returns ctx's error; one whose
 // connection ends returns errEnded. An error Call itself returns is a request
 // that was not written, and returned is not called.
-func (c *Conn) Call(ctx context.Context, msg session.Message, returned func(session.Message, error)) error {
+func (c *Conn) Call(ctx context.Context, msg proxy.Message, returned func(proxy.Message, error)) error {
 	name, m, params, err := c.outgoing(msg, true)
 	if err != nil {
 		return err
@@ -178,7 +177,7 @@ func (c *Conn) endCalls() {
 }
 
 // result is what a call returns for an answer that has result, or err.
-func (cl *call) result(result []byte, err error) (session.Message, error) {
+func (cl *call) result(result []byte, err error) (proxy.Message, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +189,7 @@ func (cl *call) result(result []byte, err error) (session.Message, error) {
 }
 
 // Notify writes msg as a notification.
-func (c *Conn) Notify(msg session.Message) error {
+func (c *Conn) Notify(msg proxy.Message) error {
 	name, _, params, err := c.outgoing(msg, false)
 	if err != nil {
 		return err
@@ -202,7 +201,7 @@ func (c *Conn) Notify(msg session.Message) error {
 // Go type is the params of, which c's registry registers as a request or as a
 // notification as asked. A message of any type goes on the wire when it is
 // such params, and passes the check a message read does.
-func (c *Conn) outgoing(msg session.Message, request bool) (string, method, any, error) {
+func (c *Conn) outgoing(msg proxy.Message, request bool) (string, method, any, error) {
 	params := carried(msg)
 	name, ok := c.reg.byParams[reflect.TypeOf(params)]
 	m := c.reg.methods[name]
@@ -361,7 +360,7 @@ func (c *Conn) arrived(f frame) bool {
 	if err != nil {
 		return c.reject(f, codeInvalidParams, fmt.Errorf("invalid params of %q: %w", f.Method, err))
 	}
-	in := session.Inbound{Message: msg}
+	in := proxy.Inbound{Message: msg}
 	if isRequest {
 		ctx, cancel := context.WithCancel(c.ctx)
 		r := &request{c: c, id: *f.ID, name: f.Method, m: m, cancel: cancel}
@@ -397,7 +396,7 @@ func (c *Conn) reject(f frame, code int, err error) bool {
 	return true
 }
 
-// request is a request that arrived, the session.Answer that answers it under
+// request is a request that arrived, the proxy.Answer that answers it under
 // its ID.
 type request struct {
 	c        *Conn
@@ -410,7 +409,7 @@ type request struct {
 
 // Return answers with msg, which a message of any type may be when it is the
 // result of the request's method and passes the check an answer read does.
-func (r *request) Return(msg session.Message) error {
+func (r *request) Return(msg proxy.Message) error {
 	result := carried(msg)
 	if reflect.TypeOf(result) != r.m.resultType {
 		return r.Fail(fmt.Errorf("hermod: a %T is no answer to %s", result, r.name))
@@ -421,7 +420,7 @@ func (r *request) Return(msg session.Message) error {
 	return r.finish(frame{}, result)
 }
 
-func (r *request) Reply(result session.Result) error {
+func (r *request) Reply(result proxy.Result) error {
 	v, err := fromSession(result)
 	if err != nil {
 		return r.Fail(err)

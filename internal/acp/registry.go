@@ -3,11 +3,10 @@ package acp
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/zerlok/hermod/internal/proxy"
 	"github.com/zerlok/hermod/internal/serder"
 	"reflect"
 	"strconv"
-
-	"github.com/zerlok/hermod/internal/session"
 )
 
 // Peer is the side of a connection that sends a message: a chat client, or
@@ -44,9 +43,9 @@ type method struct {
 	from       Peer // the side that sends it
 	request    bool
 	paramsType reflect.Type
-	params     func(b []byte) (session.Message, error)
-	resultType reflect.Type                            // a request's only
-	result     func(b []byte) (session.Message, error) // a request's only
+	params     func(b []byte) (proxy.Message, error)
+	resultType reflect.Type                          // a request's only
+	result     func(b []byte) (proxy.Message, error) // a request's only
 }
 
 // NewRegistry is a registry of no method; Standard is ACP's own.
@@ -83,8 +82,8 @@ func (r *Registry) add(name string, m method) {
 // reader reads a message as a T. JSON-RPC lets params be left out, and a type
 // then reads as one with no members, which fails its check when it requires
 // any.
-func reader[T any]() func(b []byte) (session.Message, error) {
-	return func(b []byte) (session.Message, error) {
+func reader[T any]() func(b []byte) (proxy.Message, error) {
+	return func(b []byte) (proxy.Message, error) {
 		if b == nil {
 			b = []byte("{}")
 		}
@@ -102,7 +101,7 @@ type message[T any] struct{ value T }
 
 // carried is what msg carries to the wire: a message a registry read carries
 // its params or result, and any other message is itself the value to write.
-func carried(msg session.Message) any {
+func carried(msg proxy.Message) any {
 	if m, ok := msg.(interface{ payload() any }); ok {
 		return m.payload()
 	}
@@ -111,38 +110,38 @@ func carried(msg session.Message) any {
 
 // The parts of a type that say something to a session. A type of ACP's has
 // them when it means more than Pass, names a chat or a directory, or reads as
-// a session.Result.
+// a proxy.Result.
 type (
-	kinder   interface{ Kind() session.Kind }
-	chatter  interface{ Chat() session.ChatID }
-	dirNamer interface{ Dir() session.Path }
-	resulter interface{ toSession() (session.Result, bool) }
+	kinder   interface{ Kind() proxy.Kind }
+	chatter  interface{ Chat() proxy.ChatID }
+	dirNamer interface{ Dir() proxy.Path }
+	resulter interface{ toSession() (proxy.Result, bool) }
 )
 
 func (m message[T]) payload() any { return m.value }
 
-func (m message[T]) Kind() session.Kind {
+func (m message[T]) Kind() proxy.Kind {
 	if k, ok := any(m.value).(kinder); ok {
 		return k.Kind()
 	}
-	return session.Pass
+	return proxy.Pass
 }
 
-func (m message[T]) Chat() session.ChatID {
+func (m message[T]) Chat() proxy.ChatID {
 	if c, ok := any(m.value).(chatter); ok {
 		return c.Chat()
 	}
 	return ""
 }
 
-func (m message[T]) Dir() session.Path {
+func (m message[T]) Dir() proxy.Path {
 	if d, ok := any(m.value).(dirNamer); ok {
 		return d.Dir()
 	}
 	return ""
 }
 
-func (m message[T]) Result() session.Result {
+func (m message[T]) Result() proxy.Result {
 	if r, ok := any(m.value).(resulter); ok {
 		if result, ok := r.toSession(); ok {
 			return result
@@ -151,13 +150,13 @@ func (m message[T]) Result() session.Result {
 	return nil
 }
 
-func (m message[T]) Mapped(path func(session.Path) session.Path) session.Message {
+func (m message[T]) Mapped(path func(proxy.Path) proxy.Path) proxy.Message {
 	mapPaths(&m.value, mapperOf(path))
 	return m
 }
 
-func mapperOf(path func(session.Path) session.Path) func(string) string {
-	return func(s string) string { return string(path(session.Path(s))) }
+func mapperOf(path func(proxy.Path) proxy.Path) func(string) string {
+	return func(s string) string { return string(path(proxy.Path(s))) }
 }
 
 // Error is a JSON-RPC error answer: what a Call returns when the other side
@@ -172,7 +171,7 @@ func (e *Error) Error() string { return fmt.Sprintf("acp: %s (%d)", e.Message, e
 
 // Mapped is the error with the strings of its data taken through path: an
 // error answer crosses to the other side mapped, as any answer does.
-func (e *Error) Mapped(path func(session.Path) session.Path) error {
+func (e *Error) Mapped(path func(proxy.Path) proxy.Path) error {
 	mapped := *e
 	mapPaths(&mapped, mapperOf(path))
 	return &mapped

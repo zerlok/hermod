@@ -4,12 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/zerlok/hermod/internal/proxy"
 	"io"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/zerlok/hermod/internal/session"
 )
 
 // TestConnRejects reads lines that are no message the registry has, or whose
@@ -90,7 +89,7 @@ func TestConnCall(t *testing.T) {
 		answer   string // the result or error members of the answer, %s its ID; "" for none
 		cancel   bool   // the call's context ends before the answer
 		ends     bool   // the connection ends, after the answer when there is one
-		wantChat session.ChatID
+		wantChat proxy.ChatID
 		wantCode int   // the code of the error answered; 0 for none
 		wantErr  error // any other error the call returns
 	}{
@@ -177,7 +176,7 @@ func TestConnAnswerInOrder(t *testing.T) {
 			e := dial(t, Agent)
 			answered := make(chan struct{})
 			err := e.conn.Call(context.Background(), read(t, "session/prompt", false, `{"sessionId":"s1","prompt":[]}`),
-				func(session.Message, error) { answered <- struct{}{} })
+				func(proxy.Message, error) { answered <- struct{}{} })
 			if err != nil {
 				t.Fatalf("Call: %v", err)
 			}
@@ -242,31 +241,31 @@ func TestConnServe(t *testing.T) {
 		name       string
 		line       string
 		cancel     bool // the other side cancels the request before it is answered
-		answer     func(session.Answer) error
-		wantKind   session.Kind
-		wantChat   session.ChatID
+		answer     func(proxy.Answer) error
+		wantKind   proxy.Kind
+		wantChat   proxy.ChatID
 		wantAnswer string
 	}{
 		{"a reply under a number ID", `{"jsonrpc":"2.0","id":7,"method":"session/list","params":{}}`, false,
-			func(a session.Answer) error { return a.Reply(session.ListResult{}) },
-			session.List, "", `{"jsonrpc":"2.0","id":7,"result":{"sessions":[]}}`},
+			func(a proxy.Answer) error { return a.Reply(proxy.ListResult{}) },
+			proxy.List, "", `{"jsonrpc":"2.0","id":7,"result":{"sessions":[]}}`},
 		{"a reply under a string ID", `{"jsonrpc":"2.0","id":"7","method":"session/close","params":{"sessionId":"s1"}}`, false,
-			func(a session.Answer) error { return a.Reply(session.EmptyResult{}) },
-			session.Suspend, "s1", `{"jsonrpc":"2.0","id":"7","result":{}}`},
+			func(a proxy.Answer) error { return a.Reply(proxy.EmptyResult{}) },
+			proxy.Suspend, "s1", `{"jsonrpc":"2.0","id":"7","result":{}}`},
 		{"another side's answer returned", `{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s1","prompt":[]}}`, false,
-			func(a session.Answer) error {
+			func(a proxy.Answer) error {
 				return a.Return(read(t, "session/prompt", true, `{"stopReason":"end_turn"}`))
 			},
-			session.Pass, "s1", `{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}`},
+			proxy.Pass, "s1", `{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}`},
 		{"another side's error answer as it was", `{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s1","prompt":[]}}`, false,
-			func(a session.Answer) error { return a.Fail(&Error{Code: -32000, Message: "auth"}) },
-			session.Pass, "s1", `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"auth"}}`},
+			func(a proxy.Answer) error { return a.Fail(&Error{Code: -32000, Message: "auth"}) },
+			proxy.Pass, "s1", `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"auth"}}`},
 		{"a failure as an internal error", `{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s1","prompt":[]}}`, false,
-			func(a session.Answer) error { return a.Fail(errors.New("no chat")) },
-			session.Pass, "s1", `{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"no chat"}}`},
+			func(a proxy.Answer) error { return a.Fail(errors.New("no chat")) },
+			proxy.Pass, "s1", `{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"no chat"}}`},
 		{"a cancelled request still answered, as cancelled", `{"jsonrpc":"2.0","id":"q","method":"session/prompt","params":{"sessionId":"s1","prompt":[]}}`, true,
-			func(a session.Answer) error { return a.Fail(context.Canceled) },
-			session.Pass, "s1", `{"jsonrpc":"2.0","id":"q","error":{"code":-32800,"message":"request cancelled"}}`},
+			func(a proxy.Answer) error { return a.Fail(context.Canceled) },
+			proxy.Pass, "s1", `{"jsonrpc":"2.0","id":"q","error":{"code":-32800,"message":"request cancelled"}}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -338,7 +337,7 @@ func TestPerHopIDs(t *testing.T) {
 			for i, a := range adapters {
 				a.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"method":"fs/read_text_file","params":{"sessionId":"s%d","path":"/p"}}`, tc.id, i))
 				in := a.inbound(t)
-				err := client.conn.Call(in.Context, in.Message, func(answer session.Message, err error) {
+				err := client.conn.Call(in.Context, in.Message, func(answer proxy.Message, err error) {
 					if err != nil {
 						_ = in.Answer.Fail(err)
 						return
@@ -397,17 +396,17 @@ func TestConnEnds(t *testing.T) {
 	cases := []struct {
 		name      string
 		input     string
-		wantKinds []session.Kind
+		wantKinds []proxy.Kind
 		wantErr   bool
 	}{
-		{"between messages", `{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s1"}}` + "\n", []session.Kind{session.Pass}, false},
-		{"a last line without its newline", `{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s1"}}`, []session.Kind{session.Pass}, false},
+		{"between messages", `{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s1"}}` + "\n", []proxy.Kind{proxy.Pass}, false},
+		{"a last line without its newline", `{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s1"}}`, []proxy.Kind{proxy.Pass}, false},
 		{"inside a message", `{"jsonrpc":"2.0","method":"session/can`, nil, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c := NewConn(context.Background(), strings.NewReader(tc.input), discardWriter{}, Standard(), Client, testLogger())
-			var kinds []session.Kind
+			var kinds []proxy.Kind
 			for in := range c.Receive() {
 				kinds = append(kinds, in.Message.Kind())
 			}
@@ -418,41 +417,41 @@ func TestConnEnds(t *testing.T) {
 	}
 }
 
-// foreignParams is a session.Message of a type of its own, as another
+// foreignParams is a proxy.Message of a type of its own, as another
 // package's may be, which a registry may register as a method's params.
 type foreignParams struct {
 	Title string `json:"title" acp:"required"`
 }
 
-func (foreignParams) Kind() session.Kind                                       { return session.Pass }
-func (foreignParams) Chat() session.ChatID                                     { return "" }
-func (foreignParams) Dir() session.Path                                        { return "" }
-func (p foreignParams) Mapped(func(session.Path) session.Path) session.Message { return p }
-func (foreignParams) Result() session.Result                                   { return nil }
+func (foreignParams) Kind() proxy.Kind                                   { return proxy.Pass }
+func (foreignParams) Chat() proxy.ChatID                                 { return "" }
+func (foreignParams) Dir() proxy.Path                                    { return "" }
+func (p foreignParams) Mapped(func(proxy.Path) proxy.Path) proxy.Message { return p }
+func (foreignParams) Result() proxy.Result                               { return nil }
 
-// unregisteredParams is a session.Message no registry registers.
+// unregisteredParams is a proxy.Message no registry registers.
 type unregisteredParams struct{ foreignParams }
 
-// TestConnSends writes any session.Message whose Go type is the params of one
+// TestConnSends writes any proxy.Message whose Go type is the params of one
 // of its registry's methods and passes the check a message read does, and
 // writes nothing for any other.
 func TestConnSends(t *testing.T) {
 	const foreignMethod = "_test/foreign"
 	cases := []struct {
 		name     string
-		msg      func(t *testing.T) session.Message
+		msg      func(t *testing.T) proxy.Message
 		wantLine string // "" for none, and an error
 	}{
-		{"a message acp read", func(t *testing.T) session.Message { return read(t, "session/cancel", false, `{"sessionId":"s1"}`) },
+		{"a message acp read", func(t *testing.T) proxy.Message { return read(t, "session/cancel", false, `{"sessionId":"s1"}`) },
 			`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s1"}}`},
-		{"a message of another type, registered", func(*testing.T) session.Message { return foreignParams{Title: "t"} },
+		{"a message of another type, registered", func(*testing.T) proxy.Message { return foreignParams{Title: "t"} },
 			`{"jsonrpc":"2.0","method":"` + foreignMethod + `","params":{"title":"t"}}`},
-		{"a message of another type, registered and invalid", func(*testing.T) session.Message { return foreignParams{} }, ""},
-		{"a message of another type, unregistered", func(*testing.T) session.Message { return unregisteredParams{foreignParams{Title: "t"}} }, ""},
-		{"a request's params", func(t *testing.T) session.Message {
+		{"a message of another type, registered and invalid", func(*testing.T) proxy.Message { return foreignParams{} }, ""},
+		{"a message of another type, unregistered", func(*testing.T) proxy.Message { return unregisteredParams{foreignParams{Title: "t"}} }, ""},
+		{"a request's params", func(t *testing.T) proxy.Message {
 			return read(t, "session/prompt", false, `{"sessionId":"s1","prompt":[]}`)
 		}, ""},
-		{"no message", func(*testing.T) session.Message { return nil }, ""},
+		{"no message", func(*testing.T) proxy.Message { return nil }, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

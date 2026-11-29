@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/zerlok/hermod/internal/proxy"
 	"io"
 	"log"
 	"path"
@@ -131,7 +132,7 @@ func (a app) runChat(ctx context.Context, host string, teardown time.Duration) e
 		MainWorktree: func(ctx context.Context, dir string) (string, string, bool) {
 			return git.MainWorktree(ctx, a.local, dir)
 		},
-		Connect: func(fromAdapter io.Reader, toAdapter io.Writer) session.Channel {
+		Connect: func(fromAdapter io.Reader, toAdapter io.Writer) proxy.Channel {
 			return acp.NewConn(ctx, fromAdapter, toAdapter, registry, acp.Agent, logger)
 		},
 		Errors: a.adapterLog(l.home),

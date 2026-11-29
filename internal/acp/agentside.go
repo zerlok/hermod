@@ -1,8 +1,8 @@
 package acp
 
 import (
+	"github.com/zerlok/hermod/internal/proxy"
 	"github.com/zerlok/hermod/internal/serder"
-	"github.com/zerlok/hermod/internal/session"
 )
 
 // The agent's requests to the client, and its updates of a chat. A required
@@ -18,7 +18,7 @@ type ReadTextFileParams struct {
 	Extensible
 }
 
-func (p ReadTextFileParams) Chat() session.ChatID { return p.SessionID.chat() }
+func (p ReadTextFileParams) Chat() proxy.ChatID { return p.SessionID.chat() }
 
 // ReadTextFileResult answers with the file's text.
 type ReadTextFileResult struct {
@@ -34,7 +34,7 @@ type WriteTextFileParams struct {
 	Extensible
 }
 
-func (p WriteTextFileParams) Chat() session.ChatID { return p.SessionID.chat() }
+func (p WriteTextFileParams) Chat() proxy.ChatID { return p.SessionID.chat() }
 
 // WriteTextFileResult answers that the file is written.
 type WriteTextFileResult struct{ EmptyResult }
@@ -47,7 +47,7 @@ type RequestPermissionParams struct {
 	Extensible
 }
 
-func (p RequestPermissionParams) Chat() session.ChatID { return p.SessionID.chat() }
+func (p RequestPermissionParams) Chat() proxy.ChatID { return p.SessionID.chat() }
 
 // PermissionOption is one answer the user may give.
 type PermissionOption struct {
@@ -114,7 +114,7 @@ type CreateTerminalParams struct {
 	Extensible
 }
 
-func (p CreateTerminalParams) Chat() session.ChatID { return p.SessionID.chat() }
+func (p CreateTerminalParams) Chat() proxy.ChatID { return p.SessionID.chat() }
 
 // CreateTerminalResult names the terminal made.
 type CreateTerminalResult struct {
@@ -130,7 +130,7 @@ type TerminalParams struct {
 	Extensible
 }
 
-func (p TerminalParams) Chat() session.ChatID { return p.SessionID.chat() }
+func (p TerminalParams) Chat() proxy.ChatID { return p.SessionID.chat() }
 
 // TerminalOutputParams asks for a terminal's output.
 type TerminalOutputParams struct{ TerminalParams }
@@ -175,7 +175,7 @@ type SessionNotification struct {
 	Extensible
 }
 
-func (p SessionNotification) Chat() session.ChatID { return p.SessionID.chat() }
+func (p SessionNotification) Chat() proxy.ChatID { return p.SessionID.chat() }
 
 // SessionUpdate is what changed in a chat.
 type SessionUpdate struct {

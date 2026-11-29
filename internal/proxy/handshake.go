@@ -1,4 +1,4 @@
-package agent
+package proxy
 
 import (
 	"encoding/json"
@@ -19,7 +19,7 @@ type Handshake struct {
 func NewHandshake(version int, capabilities []byte) (Handshake, error) {
 	var object map[string]any
 	if err := json.Unmarshal(capabilities, &object); err != nil || object == nil {
-		return Handshake{}, fmt.Errorf("agent: capabilities are not a JSON object: %q", capabilities)
+		return Handshake{}, fmt.Errorf("proxy: capabilities are not a JSON object: %q", capabilities)
 	}
 	return Handshake{version: version, capabilities: slices.Clone(capabilities)}, nil
 }

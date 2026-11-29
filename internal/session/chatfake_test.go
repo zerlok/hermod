@@ -5,13 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/zerlok/hermod/internal/proxy"
 	"log"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/zerlok/hermod/internal/agent"
 	"github.com/zerlok/hermod/internal/workspace"
 )
 
@@ -43,7 +43,7 @@ func (m fakeMsg) Result() Result {
 	if m.caps == "" {
 		return nil
 	}
-	h, err := agent.NewHandshake(m.version, []byte(m.caps))
+	h, err := proxy.NewHandshake(m.version, []byte(m.caps))
 	if err != nil {
 		return nil
 	}
@@ -302,8 +302,8 @@ func newChatEnv(t *testing.T) *chatEnv {
 
 var testHandshake = mustHandshake(1, `{"loadSession":true}`)
 
-func mustHandshake(version int, caps string) agent.Handshake {
-	h, err := agent.NewHandshake(version, []byte(caps))
+func mustHandshake(version int, caps string) proxy.Handshake {
+	h, err := proxy.NewHandshake(version, []byte(caps))
 	if err != nil {
 		panic(err)
 	}

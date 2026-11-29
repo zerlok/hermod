@@ -34,15 +34,6 @@ type Agent interface {
 	Hooks(launch Launch) ([]Hook, error)
 }
 
-// ACP is the optional contract of an agent that serves a chat client through
-// the program's ACP adapter.
-type ACP interface {
-	// Adapter starts the program's ACP adapter for the Launch, through ex.
-	Adapter(ctx context.Context, ex shell.Executor, launch Launch) error
-	// Connect is the answer to a client's connection start.
-	Connect() Handshake
-}
-
 // ErrUnknown is a conversation the agent program does not have.
 var ErrUnknown = errors.New("agent: the program has no such conversation")
 

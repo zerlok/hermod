@@ -9,8 +9,19 @@ import (
 
 	"github.com/zerlok/hermod/internal/agent"
 	"github.com/zerlok/hermod/internal/envs"
+	"github.com/zerlok/hermod/internal/proxy"
+	"github.com/zerlok/hermod/internal/shell"
 	"github.com/zerlok/hermod/internal/workspace"
 )
+
+// ACP is an agent that serves a chat client through the program's ACP
+// adapter.
+type ACP interface {
+	// Adapter starts the program's ACP adapter for the Launch, through ex.
+	Adapter(ctx context.Context, ex shell.Executor, launch agent.Launch) error
+	// Connect is the answer to a client's connection start.
+	Connect() proxy.Handshake
+}
 
 // Adapters attaches a chat client to the workspaces its directories belong
 // to, each through the workspace's one adapter of the agent program. Its
@@ -19,7 +30,7 @@ type Adapters struct {
 	Remote workspace.Remote
 	Local  workspace.Local
 	// Agent starts the agent program's adapter, answering for the remote.
-	Agent agent.ACP
+	Agent ACP
 
 	Env envs.Vars // the caller's environment, of which the adapter gets only what the agent declares
 	// Identity is the developer's git identity in a local directory, which
