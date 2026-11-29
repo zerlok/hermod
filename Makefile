@@ -5,6 +5,11 @@ BIN_DIR := bin
 # the command line, e.g. `make release PLATFORMS="linux/amd64 darwin/arm64"`.
 PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
+# How long one package's tests may run before go test stops them and prints
+# where each goroutine waits; the packages run side by side, so it bounds the
+# whole run too. Override on the command line, e.g. `make test TEST_TIMEOUT=5m`.
+TEST_TIMEOUT ?= 60s
+
 # Everything a build depends on; a release binary older than any of these is stale.
 SOURCES := go.mod go.sum $(shell find . -name '*.go' -not -path './$(BIN_DIR)/*')
 
@@ -30,8 +35,8 @@ $(BIN_DIR)/$(BINARY): $(SOURCES)
 	go build -o $@ .
 
 .PHONY: test
-test: ## Run the test suite
-	go test ./...
+test: ## Run the test suite, each package within TEST_TIMEOUT
+	go test -timeout $(TEST_TIMEOUT) ./...
 
 .PHONY: lint
 lint: fmt-check vet ## Run all static checks (gofmt + go vet)
