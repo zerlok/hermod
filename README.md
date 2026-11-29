@@ -229,20 +229,22 @@ main.go                  entrypoint
 internal/
   # adapters
   cli/                   the process's interface: arguments, environment and streams, resolved once and handed to the core
-  acp/                   the ACP wire format: one message per line, each parsed into a type of its own or rejected
+  acp/                   the ACP wire format: one message per line, each parsed into a type of its own or rejected, read as the proxy's
   air/                   JetBrains Air's own facts: acp.json, the stand-in link, its hook endpoint, its own ACP messages
-  claude/                Claude Code: its arguments, files, settings format and ACP adapter, run through a shell it is given
+  claude/                Claude Code: its arguments, files, settings format and ACP adapter, and the server a chat client is served by
   git/                   the developer's git facts, read-only
   # application
-  session/               a session: decides from the agent's and the worker's states, and routes a chat client's messages
+  session/               a session: decides from the agent's and the worker's states, and hosts a worker or a server
+  proxy/                 a chat client's one connection: routes each chat between the client and the agent's connection
   # domain
   workspace/             the relays and workers of one project on one remote; names and tags them
   relay/                 a channel between the workstations (FS, IO, Net) and its leases
   worker/                a process on the remote that outlives its caller: a tmux session's lifecycle
-  agent/                 the contract an agent program offers, and its optional ACP contract
+  agent/                 the contract an agent program offers
   # foundation
   shell/                 where a command runs (ssh, login, tmux) and how (real or dry-run); tmux's command language
   pathmap/               the map between local and remote paths, in strings and JSON
-  env/                   variables as KEY=VALUE pairs
+  serder/                values as bytes and back, and the JSON a protocol built on it needs
+  envs/                  variables as KEY=VALUE pairs, in order
   secret/                a value that must not be printed
 ```

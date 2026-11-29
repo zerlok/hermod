@@ -65,8 +65,8 @@ Nothing records it, and it has no states: while it exists it is attached.
   a lost connection), when the worker exits, or when the process dies. The worker runs on, and an agent it runs
   stays Running.
 - **One per workspace in use.** `hermod attach` and the stand-in hold one session. `hermod air acp` holds one for
-  every workspace that has a chat open, and keeps in memory which chat belongs to which while it holds that
-  workspace; the agent program says where any other chat belongs.
+  every project that has a chat open, each joining the workspace's ACP adapter rather than a conversation's
+  worker ([Chat](#chat-hermod-air-acp)); the agent program says where any other chat belongs.
 
 ### Workspace
 
@@ -263,20 +263,21 @@ Two of these stores are files Hermod writes itself:
 
 | Package     | Represents                                           | Constraints                                                                                                                                                                                                      | Declares                                                                     |
 |-------------|------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------|
-| `cli`       | the process's interface | The only package that reads the arguments, the environment and the process's streams, and the one place every variable Hermod reads is named. Builds everything a command needs from the other adapters and hands it into the core: the agent implementation, the shells, the developer's git facts, the ACP connection and Air's own messages, and the contexts a command runs and tears down under ([Shutdown](#shutdown)): the only package that makes a root context. Decides nothing from a state. | the commands |
-| `session`   | [Session](#session) | The only package that decides from states: what to do for a pair of agent and worker states, and where a chat's message goes. Reaches relays and workers only through `workspace` (`relay.Filter` excepted), and an agent only through `agent.Agent` and `agent.ACP`. Declares the messages it routes by what they mean to it (start the connection, list the chats, open, suspend or close a chat, or pass through), a request as a call that returns its answer, and the channel they arrive on, and never a wire format, a request ID or a client's own method names. Keeps nothing past the process. | `Attach`, `Chat`, `ExitStatus`, `Channel`, `Caller`, `Inbound`, `Answer`, `Message`, `Kind`, `Result` |
+| `cli`       | the process's interface | The only package that reads the arguments, the environment and the process's streams, and the one place every variable Hermod reads is named. Builds everything a command needs from the other adapters and hands it into the core: the agent implementation and the chat server it serves through, the shells, the developer's git facts, the ACP connection and Air's own messages, and the contexts a command runs and tears down under ([Shutdown](#shutdown)): the only package that makes a root context. Decides nothing from a state. | the commands |
+| `session`   | [Session](#session) | Decides from states what to do for a pair of agent and worker states. Reaches relays and workers only through `workspace` (`relay.Filter` excepted), and an agent only through `agent.Agent`. Hosts a `Server`, a program that serves the caller over its stdio, in the workspace's one server worker, the way it hosts a conversation's worker. Keeps nothing past the process. | `Attach`, `AttachRequest`, `Server`, `ErrServed`, `ExitStatus` |
+| `proxy`     | a chat client's one connection | Routes only: connects to an `Agent` at the client's hello, asks the `Connection` for a directory's chats and for the `Chat` a message is for, and carries each chat's messages between the client and its `Chat`, keeping what the client sees of each chat. Declares the messages it routes by what they mean to it (start the connection, list the chats, open, suspend or close a chat, or pass through), a request as a call that returns its answer, and the channel they arrive on; never a wire format, a request ID, a path map or a workspace. Imports no package of Hermod's. | `Serve`, `Agent`, `Connection`, `Chat`, `Channel`, `Caller`, `Inbound`, `Answer`, `Message`, `Kind`, `Result`, `Handshake` |
 | `workspace` | [Workspace](#workspace) | The only package that imports both `relay` and `worker`, and the one that names and tags them. Its state is computed on every call. | `Workspace`, `State`, `Members` |
 | `relay`     | [Relay](#relay), [Leases](#leases) | The only package that takes a lock. FS runs the `mutagen` command; Net runs `ssh -R` and a listener in this process; IO copies between local streams and a remote stdio it is handed. The one place Mutagen's rules for a name and a label value are kept. | `Relay`, `State`, `Lease`, `Filter`, `Roots`, `Label`, `NameWord`; a constructor for each kind |
 | `worker`    | [Worker](#worker)                                    | Lifecycle only: key, tags, state, start, close and remove, through `shell`'s tmux on the remote; builds no tmux command, and keeps each tag as a tmux user option. Does not know what its process is. Holds the [scripts](#remote-scripts) a worker starts with. | `Worker`, `State`, `Spec`, `Form`, `Stdio`, `List`                           |
-| `agent`     | [Agent](#agent), the contract                        | Interfaces of behaviour, performed through a `shell.Executor` an agent is handed; ACP is a separate, optional one. No dependency but the foundation. | `Agent`, `ACP`, `State`, `Conversation`, `Launch`, `Handshake`, `Hook`, `ErrUnknown` |
-| `claude`    | [Agent](#agent), for Claude Code | The only package that knows Claude Code's arguments, files, settings format and ACP adapter program. Two parts: Claude as an agent, and the [attach](#session) a `claude` command line asks for, as `session` options. Runs its commands through the `shell.Executor` it is built with, and knows nothing of which workstation that reaches, of Air, ports or tokens. | `Agent` (implements `agent.Agent` and `agent.ACP`; `AttachOptions`) |
-| `acp`       | the ACP wire format | A JSON-RPC 2.0 connection, one message per line, that knows no method and numbers its own requests. A registry of typed handlers, one Go type for each of ACP's messages, decodes and validates a message fully or rejects it. Standard library only. Routes nothing itself. | `Conn` (implements `session.Channel`), `Registry`, `Standard` |
+| `agent`     | [Agent](#agent), the contract                        | Interfaces of behaviour, performed through a `shell.Executor` an agent is handed. No dependency but the foundation. | `Agent`, `State`, `Conversation`, `Launch`, `Hook`, `ErrUnknown` |
+| `claude`    | [Agent](#agent), for Claude Code | The only package that knows Claude Code's arguments, files, settings format and ACP adapter program. Three parts: Claude as an agent; the [attach](#session) a `claude` command line asks for, as `session` options; and the `Server` that serves a chat client through Claude's ACP adapter ([Chat](#chat-hermod-air-acp)). Runs its commands through the `shell.Executor` it is built with, and a project's adapter through `session.Attach`; knows nothing of Air, ports or tokens. | `Agent` (implements `agent.Agent`; `AttachOptions`), `Server` (implements `proxy.Agent`) |
+| `acp`       | the ACP wire format, and its messages as the proxy's | A JSON-RPC 2.0 connection, one message per line, that knows no method, numbers its own requests and writes every message as it is given. A registry of typed handlers, one Go type for each of ACP's messages, decodes and validates a message fully or rejects it, and gives each the `Kind`, chat, directory, `Result` and paths the proxy reads. Routes nothing itself. | `Conn` (implements `proxy.Channel`), `Registry`, `Standard`, `WithoutClientCapabilities` |
 | `air`       | JetBrains Air's own facts | The only package that knows the `acp.json` document, the stand-in link, Air's hook endpoint and Air's own `_session/*` methods, whose typed handlers it adds to `acp`'s registry. Writing `acp.json` keeps every entry and key it does not own. | `Configure`, `Config`, `Entry`, `Register`, `IsHook` |
 | `git`       | the developer's git facts | Read-only `git` commands on the local workstation. Called by `cli`, which passes the results on as values. | `Identity`, `Read`, `MainWorktree` |
 | `shell`     | [Workstation](#workstation)                          | The only package that starts a process. Each wrapper rewrites the command and hands it inward, and dry-run is chosen once at the innermost one.                                                                  | `Executor`, `Command`, `Execution`; a constructor for each implementation |
 | `pathmap`   | the map between local and remote paths               | Pure. Applies to a string or a JSON value, longest root first.                                                                                                                                                   | `Map`, `Place`, `Value`                                                      |
-| `serder`    | values as bytes and back                             | Pure. Encoders, decoders and codecs of values, a slice of them by a separator, and JSON; the shell's stream modes read and write values through them. | `Encoder`, `Decoder`, `Codec`, `Bytes`, `Strings` |
-| `env`       | variables as pairs                                   | The one place that splits and joins `KEY=VALUE`.                                                                                                                                                                 | `Vars`                                                                       |
+| `serder`    | values as bytes and back                             | Pure. Encoders, decoders and codecs of values, a slice of them by a separator, and JSON; the shell's stream modes read and write values through them. For a protocol built on JSON: writing without HTML escapes, numbers read with their digits, enums, unions named by a key member, members that may be null, and the members a struct tag requires. | `Encoder`, `Decoder`, `Codec`, `Bytes`, `Strings`, `Nullable`, `Validate` |
+| `envs`      | variables as pairs                                   | The one place that splits and joins `KEY=VALUE`, in order, each key once; reads a variable of the process environment as plain or secret. | `Vars`, `Var`, `Value` |
 | `secret`    | a value that must not be printed                     | A token prints as a mask everywhere but where it is delivered.                                                                                                                                                   | `Token`                                                                      |
 
 ### Package dependencies
@@ -284,7 +285,8 @@ Two of these stores are files Hermod writes itself:
 Diagram below shows direct package imports. An **Adapter** imports the **Core** and the **Core** imports no **Adapter**; inside the **Core**, a
 package imports only its own layer or a lower one.  The **domain** layer holds the key components. The **application**
 layer drives them for one command, and the **foundation** layer is what they are built on. `session` imports
-`relay` only to implement `relay.Filter`.
+`relay` only to implement `relay.Filter`. `proxy` imports nothing of Hermod's: what it routes to is the `Agent` it is
+handed.
 
 
 ```mermaid
@@ -299,6 +301,7 @@ flowchart TD
     subgraph core["Core"]
         subgraph app["Application"]
             session
+            proxy
         end
         subgraph domain["Domain"]
             workspace
@@ -308,7 +311,7 @@ flowchart TD
         end
         subgraph foundation["Foundation"]
             shell
-            env
+            envs
             secret
             pathmap
             serder
@@ -317,30 +320,34 @@ flowchart TD
     cli --> git
     cli --> acp
     cli --> session
+    cli --> proxy
     cli --> air
     cli --> claude
     cli --> workspace
     cli --> worker
     cli --> serder
     cli --> shell
-    cli --> env
+    cli --> envs
     git --> shell
     git --> serder
-    acp --> session
-    acp --> agent
+    acp --> proxy
     acp --> pathmap
+    acp --> serder
     air --> acp
-    air --> session
-    air --> env
+    air --> proxy
+    air --> envs
     session --> workspace
     session --> agent
     session -->|Filter| relay
     session --> pathmap
     session --> shell
-    session --> env
+    session --> envs
     session --> secret
     claude --> agent
     claude --> session
+    claude --> proxy
+    claude --> acp
+    claude --> workspace
     claude --> shell
     claude --> pathmap
     claude --> serder
@@ -349,17 +356,17 @@ flowchart TD
     workspace --> worker
     workspace --> pathmap
     workspace --> shell
-    workspace --> env
+    workspace --> envs
     workspace --> secret
     relay --> shell
     worker --> shell
-    worker --> env
+    worker --> envs
     agent --> shell
     agent --> pathmap
-    agent --> env
+    agent --> envs
     agent --> secret
-    shell --> env
-    env --> secret
+    shell --> envs
+    envs --> secret
     relay --> serder
     shell --> serder
     worker --> serder
@@ -392,16 +399,16 @@ tested through a fake `shell.Executor`.
 | `relay.Lease`      | domain      | `relay`, one for each kind of relay               | kinds      | —            |
 | `relay.Filter`     | domain      | `session`, for the hooks it aims at the client    | looking up | `session`    |
 | `agent.Agent`      | domain      | `claude`                                          | inversion  | `cli`: one built with the remote's executor and one with the local's |
-| `agent.ACP`        | domain      | `claude`                                          | inversion  | `cli`, when the agent implements it |
-| `session.Channel`  | application | `acp`                                             | inversion  | `cli`        |
-| `session.Receiver` | application | `acp`, as half of a `Channel`                     | inversion  | `cli`        |
-| `session.Caller`   | application | `acp`, as half of a `Channel`; a conversion that maps the paths of what passes through it to another `Caller` | kinds      | `session`    |
-| `session.Answer`   | application | `acp`, for each request that arrives              | inversion  | —            |
-| `session.Message`  | application | `acp`, a type for each ACP message; `air`, one for each of Air's own | inversion  | —            |
-| `session.PathMap`  | application | `pathmap.Map`, through a conversion between `Path` and a string | inversion | `cli`, in what `attach` returns; `workspace.Map`, for the remote's whole map |
-| `session.StateMachine[S]` | application | `session`: `StateMachineImpl`, the machine of a session and of a chat; a state may only switch it | narrowing | `session` |
-| `session.SessionState` | application | `session`: attached, detached                | kinds      | —            |
-| `session.ChatState` | application | `session`: unopened, opening, open, suspended, closed | kinds | —            |
+| `proxy.Agent`      | application | `claude.Server`                                   | inversion  | `cli`        |
+| `proxy.Connection` | application | `claude`: one client's connection to Claude       | inversion  | `claude.Server`, at the client's hello |
+| `proxy.Chat`       | application | `claude`: one chat of a project's adapter         | inversion  | `claude`'s connection, for each chat the proxy finds |
+| `proxy.Channel`    | application | `acp`; as part of a `Chat`, `claude`              | inversion  | `cli`, the client's; a `Chat` |
+| `proxy.Receiver`   | application | `acp`, as half of a `Channel`; `claude`, a connection's messages of no chat | inversion  | `cli`        |
+| `proxy.Caller`     | application | `acp`, as half of a `Channel`; `claude`, a chat that maps the paths of what passes through it | kinds | `cli`; a `Chat` |
+| `proxy.Answer`     | application | `acp`, for each request that arrives; `claude`, one that maps the client's answer back to the remote | inversion | — |
+| `proxy.Message`    | application | `acp`, a type for each ACP message; `air`, one for each of Air's own | inversion  | —            |
+| `proxy.StateMachine[S]` | application | `proxy`: `StateMachineImpl`, the machine of a chat; a state may only switch it | narrowing | `proxy` |
+| `proxy.ChatState`  | application | `proxy`: unopened, opening, open, suspended, closed | kinds    | —            |
 
 ```mermaid
 classDiagram
@@ -449,16 +456,23 @@ classDiagram
             +Start(ctx, Executor, Launch) error
             +Hooks(Launch) []Hook, error
         }
-        class ACP {
+    }
+    namespace proxy {
+        class proxyAgent["Agent"] {
             <<interface>>
-            +Adapter(ctx, Executor, Launch) error
-            +Connect() Handshake
+            +Connect(ctx, hello) Connection, error
         }
-    }
-    namespace claude {
-        class claudeAgent["Agent"]
-    }
-    namespace session {
+        class Connection {
+            <<interface>>
+            +Handshake() Message
+            +List(ctx, Message) Message, error
+            +Chat(ctx, Message) Chat, error
+            +Close() error
+        }
+        class Chat {
+            <<interface>>
+            +Leave()
+        }
         class Receiver~T~ {
             <<interface>>
             +Receive() chan T
@@ -491,21 +505,10 @@ classDiagram
             +Mapped(pathFunc) Message
             +Result() Result
         }
-        class PathMap {
-            <<interface>>
-            +ToRemote(Path) Path
-            +ToLocal(Path) Path
-        }
         class StateMachine~S~ {
             <<interface>>
             +SetState(S)
             +Abort()
-        }
-        class SessionState {
-            <<interface>>
-            +HandleClientMessage(ctx, sm, session, Inbound) bool, error
-            +HandleAdapterMessage(ctx, sm, session, Inbound) bool, error
-            +Detach(ctx, sm, session) error
         }
         class ChatState {
             <<interface>>
@@ -516,10 +519,16 @@ classDiagram
             +Close(sm, chat) bool, error
         }
         class stateMachineImpl["StateMachineImpl"]
-        class sessionStates["attached, detached"]
         class chatStates["unopened, opening, open, suspended, closed"]
-        class mappedCaller["a path-mapping Caller"]
+    }
+    namespace session {
         class hookFilter["filter"]
+    }
+    namespace claude {
+        class claudeAgent["Agent"]
+        class claudeServer["Server"]
+        class claudeConnection["connection"]
+        class claudeChat["a chat of a project"]
     }
     namespace acp {
         class Conn
@@ -551,13 +560,19 @@ classDiagram
     netRelay --> Filter
     Filter <|.. hookFilter
     Agent <|.. claudeAgent
-    ACP <|.. claudeAgent
     Agent ..> Executor
-    ACP ..> Executor
+    proxyAgent <|.. claudeServer
+    proxyAgent ..> Connection
+    Connection <|.. claudeConnection
+    Connection ..> Chat
+    Chat <|.. claudeChat
+    Channel <|-- Chat
     Receiver <|-- Channel
     Caller <|-- Channel
-    Caller <|.. mappedCaller
+    Receiver <|-- Connection
     Channel <|.. Conn
+    claudeChat --> Conn : a project's adapter
+    claudeConnection --> Conn : the home adapter
     Conn --> Registry
     standard --> Registry : fills
     airRegister --> Registry : adds to
@@ -567,11 +582,8 @@ classDiagram
     Message <|.. airMessages
     Channel ..> Inbound
     Inbound --> Message
-    PathMap <|.. Map
     StateMachine <|.. stateMachineImpl
-    SessionState <|.. sessionStates
     ChatState <|.. chatStates
-    SessionState ..> StateMachine
     ChatState ..> StateMachine
 ```
 
@@ -633,7 +645,7 @@ One method: given a call that arrived on the remote port, return the call to mak
 `session` implements it for the hooks it aimed at the client, from the worker's token and the client's endpoint
 ([Hooks](#hooks)). A user's own Net relay has none.
 
-### `agent.Agent` and `agent.ACP` — an agent program's contract
+### `agent.Agent` — an agent program's contract
 
 An agent performs its operations through the `shell.Executor` it is built with, and starts a conversation through
 the one it is handed for that start. It never learns which workstation an executor reaches: `claude` built with a
@@ -653,23 +665,30 @@ first function to every hook of its settings, and knows nothing of where the hoo
 places by the path the second returns, so its command is built with every path resolved
 ([A worker's directory](#a-workers-directory)).
 
-`agent.ACP` is the optional contract of an agent that serves a chat client:
+### `proxy.Agent`, `proxy.Connection` and `proxy.Chat` — the agent as the proxy uses it
 
-| Method    | What it does                                                                     |
-|-----------|----------------------------------------------------------------------------------|
-| `Adapter` | Starts the program's ACP adapter for a `Launch`, through the executor it is handed |
-| `Connect` | The answer to a client's connection start: a `Handshake`, the protocol version and the program's capabilities |
+The proxy routes; what runs a chat, and where, is the agent's. It is handed an `Agent` and holds one `Connection`
+for the client's connection:
 
-`cli` hands `agent.ACP` to the chat path only when the agent implements it.
+| Interface    | Method      | What it does                                                                                             |
+|--------------|-------------|----------------------------------------------------------------------------------------------------------|
+| `Agent`      | `Connect`   | Connects for one client: performs the handshake with the client's hello, and returns the `Connection` once the agent answered it |
+| `Connection` | `Handshake` | The agent's answer to the hello, which the client is given                                               |
+|              | `List`      | Answers the client's request for the chats of a directory                                                |
+|              | `Chat`      | The `Chat` a message is for: the one an `Open` starts or returns to, or the one another message names that the proxy holds no `Chat` of. The message itself is sent through the `Chat` |
+|              | `Close`     | Ends the connection and its chats, and gives up what it started                                          |
+|              | `Receive`, `Err` | What the agent sends of no chat the proxy holds; closed when the connection ends                    |
+| `Chat`       | a `Channel` | The client's messages for the chat go through its `Caller`, and the agent's arrive on its `Receiver`, in order as a `Channel` keeps them; closed when the chat ends |
+|              | `Leave`     | The client no longer shows the chat; an `Open` sent through it shows it again                            |
 
-`claude`'s adapter is `claude-agent-acp`, started by a short embedded script that takes no input: it sets
+`claude.Server` implements `Agent` ([Chat](#chat-hermod-air-acp)). Its adapter is `claude-agent-acp`, started by a short embedded script that takes no input: it sets
 `CLAUDE_CODE_EXECUTABLE` to the environment's own when it sets one, else `command -v claude`, and `exec`s the
 adapter, so no shell stays in front of it. The Claude is found where the adapter starts, so `claude` never
 assumes that the executor it is built with and the one a start is handed reach the same workstation.
 
-### `session.Channel` and `session.Message` — a chat client's connection
+### `proxy.Channel` and `proxy.Message` — a chat client's connection
 
-`session` routes a chat's messages without knowing how they are written or under which IDs. A `Channel` is one
+`proxy` routes a chat's messages without knowing how they are written or under which IDs. A `Channel` is one
 side's connection, made of two halves:
 
 | Interface     | Method    | What it does                                                                         |
@@ -679,10 +698,9 @@ side's connection, made of two halves:
 | `Caller`      | `Call`    | Sends a request and returns its answer, a `Message`, or the error the other side answered with. When the context it is handed ends first, the request is cancelled on the wire and `Call` returns the context's error. |
 |               | `Notify`  | Sends a notification, or says why it could not.                                      |
 
-Incoming messages arrive on a Go channel so that one loop can wait on the client and on every adapter at once. A
-request is a call that returns its answer, so nothing in `session` matches an answer to its request. A `Channel`
-is a `Receiver[Inbound]` and a `Caller`. A chat is handed the client's `Caller` behind a conversion that maps the
-paths of every message and answer that passes through it.
+Incoming messages arrive on a Go channel so that one loop can wait on the client and on every chat at once. A
+request is a call that returns its answer, so nothing in `proxy` matches an answer to its request. A `Channel`
+is a `Receiver[Inbound]` and a `Caller`.
 
 An `Inbound` is what arrives: a `Message` and, for a request, its `Context`, which ends when the sender cancels the
 request or the connection ends, and its `Answer`; a notification has no `Answer`. A request is answered once:
@@ -690,14 +708,14 @@ request or the connection ends, and its `Answer`; a notification has no `Answer`
 | `Answer` method | What it answers with                                                                    |
 |-----------------|-----------------------------------------------------------------------------------------|
 | `Return`        | The other side's answer, a `Message`, returned by the `Call` that passed the request on  |
-| `Reply`         | A `Result` that `session` answers itself: `EmptyResult`, a `HandshakeResult` or a `ListResult` |
+| `Reply`         | A `Result` that `proxy` answers itself: `EmptyResult`, or a `HandshakeResult`            |
 | `Fail`          | An error                                                                                |
 
-A `Message` says what `session` needs to route it:
+A `Message` says what `proxy` needs to route it:
 
 | Method   | What it gives                                                    |
 |----------|------------------------------------------------------------------|
-| `Kind`   | What the message means to a session, from the table below        |
+| `Kind`   | What the message means to the proxy, from the table below        |
 | `Chat`   | The chat it belongs to, if any                                   |
 | `Dir`    | The directory it names, if any                                   |
 | `Mapped` | The same message with every path in it taken through a function  |
@@ -705,11 +723,11 @@ A `Message` says what `session` needs to route it:
 
 | Kind       | Meaning                                                                                            |
 |------------|----------------------------------------------------------------------------------------------------|
-| `Pass`     | Nothing to decide: a notification goes to the other side, and a request becomes a call there whose answer is returned. A request from an adapter is a question to the client. |
-| `Connect`  | The client starts its connection. `session` answers it from the agent and keeps it for every adapter. |
-| `List`     | The client asks for the chats of a directory. `session` answers it from the agent program.         |
+| `Pass`     | Nothing to decide: a notification goes to the other side, and a request becomes a call there whose answer is returned. A request from the agent is a question to the client. |
+| `Connect`  | The client starts its connection. The proxy connects to the `Agent` with it, and answers with the connection's handshake. |
+| `List`     | The client asks for the chats of a directory. The proxy asks the `Connection`.                     |
 | `Open`     | The client opens a chat in a directory, or returns to one.                                         |
-| `Suspend`  | The client stops showing a chat, which keeps running. `session` answers it and never passes it on. |
+| `Suspend`  | The client stops showing a chat, which keeps running. The proxy answers it, never passes it on, and tells the `Chat` the client left it. |
 | `Close`    | The client ends a chat: its agent stops.                                                           |
 
 A `Result` is a plain value of the core; the channel writes it in the protocol's terms. A cancellation is no
@@ -727,7 +745,7 @@ the `Registry` it is built with. It uses the standard library only.
 - **Each hop owns its IDs.** A `Call` writes its request under the next ID of this connection's own counter, and
   returns when the answer under that ID arrives; an answer under an ID it is not waiting on is logged and dropped.
   A request that arrives keeps its ID on this connection only: its `Answer` writes the answer under it. No ID
-  reaches `session`.
+  reaches `proxy`.
 - **Cancellation is a context.** A `Call` whose context ends before its answer writes `$/cancel_request` for its
   ID and returns the context's error. `cli` builds a `Conn` with its run context, and each arrived request's
   `Context` is derived from it, ended by a `$/cancel_request` that names that request. The connection's end ends
@@ -735,7 +753,7 @@ the `Registry` it is built with. It uses the standard library only.
 - **A registry types every method.** The `Registry` holds a typed handler for each method: it decodes the params
   into the method's Go type in one decode and validates them, and, for a request, names the type a `Call` decodes
   its answer into. It also knows each method by its params' Go type, so `Call`, `Notify` and `Return` send any
-  `session.Message` whose type is registered for a request or notification of that kind, validated as an arrived
+  `proxy.Message` whose type is registered for a request or notification of that kind, validated as an arrived
   one is; any other is refused before it reaches the wire. `acp.Standard` registers ACP's methods; `air.Register` adds Air's own to the same
   registry ([Air's messages](#airs-messages)). A request whose method has no handler is answered `-32601`, method
   not found, and one whose params do not decode or validate `-32602`, invalid params; a notification either way is
@@ -747,8 +765,9 @@ the `Registry` it is built with. It uses the standard library only.
   the function `Mapped` is handed, as
   is any other field ACP leaves free-form; so `initialize`'s `_meta.jetbrains.air` reaches each adapter and a path
   in Air's extensions crosses mapped.
-- **An adapter is Hermod's client.** A `Conn` built for an adapter writes `initialize` without the client's `fs`
-  and `terminal` capabilities ([The client's connection](#the-clients-connection)).
+- **A message is written as it is given.** What a message says is its sender's to decide: `claude.Server` greets an
+  adapter with the client's `initialize` through `acp.WithoutClientCapabilities`, which leaves out the client's
+  `fs` and `terminal` capabilities ([The client's connection](#the-clients-connection)).
 
 ### Concrete types
 
@@ -758,9 +777,8 @@ the `Registry` it is built with. It uses the standard library only.
 | `workspace.Members`   | —                                                                                                    | What a workspace holds, as one read returns it: its FS relays with their ends and states, read from Mutagen, and its workers with their states, read from tmux. `State` is computed from it. |
 | `worker.Worker`       | `State`, `Start`, `Close`, `Remove`, `Stdio`; `List` by tag                                          | `Spec` says what to start: key, directory, command, variables, tags, the stdio `Form` (terminal or line stream) and the `Files` written into the worker's directory. `workspace` builds it from a command executed on its `Host` and the files placed for it. |
 | `air.Config`          | `Load`, `Merge`, `Save`                                                                              | Merging keeps every entry and key it does not own.                                                                            |
-| `pathmap.Map`         | `ToRemote`, `ToLocal`; `pathmap.Value`                                                               | Built from pairs of a local and a remote root, longest root first, on strings and on a decoded JSON value (`map[string]any`, `[]any`, a string): a caller decodes with `encoding/json`, maps, and encodes again. `Value` takes a decoded value's strings through any function on strings, for a caller that holds a function rather than a `Map`. `session` takes it as a `session.PathMap`, through a conversion between `session.Path` and a string; that interface's methods are the functions a `Message` is `Mapped` with. |
-| `session.SessionControl` | `HandleClientMessage`, `HandleAdapterMessage`, `Detach`                                          | One session: its machine and its context. The first two report whether the session ended ([Router, sessions and chats](#router-sessions-and-chats)). |
-| `session.ChatControl` | `Open`, `Answered`, `Output`, `Suspend`, `Close`                                                     | One chat: its machine and its context, made in Unopened, or in the state its located conversation maps to. `Answered` reports whether the answer opened the chat, and `Suspend` and `Close` whether the client waited on it ([Chat states](#chat-states)). |
+| `pathmap.Map`         | `ToRemote`, `ToLocal`; `pathmap.Value`                                                               | Built from pairs of a local and a remote root, longest root first, on strings and on a decoded JSON value (`map[string]any`, `[]any`, a string): a caller decodes with `encoding/json`, maps, and encodes again. `Value` takes a decoded value's strings through any function on strings, for a caller that holds a function rather than a `Map`. |
+| `proxy.ChatControl`   | `Open`, `Answered`, `Output`, `Suspend`, `Close`                                                     | One chat as the client sees it: its machine and its context, made in Unopened. `Answered` reports whether the answer opened the chat, and `Suspend` and `Close` whether the client waited on it ([Chat states](#chat-states)). |
 
 ## Flows
 
@@ -901,124 +919,67 @@ No worker and no relay take part.
 
 ### Chat: `hermod air acp`
 
-A chat client holds one connection for every chat of every project, while each project's chats run in its
-workspace's own adapter, a line-stream worker on the remote. `session.Chat` serves that connection. `cli` builds
-it from the client's `Channel` (an `acp.Conn` over stdin and stdout, with `acp`'s registry and Air's methods added to it), the agent built with
-the remote's executor and its `agent.ACP`, the remote (its shell and its name) and an `attach` function, which attaches the workspace a directory belongs to, starting its
-adapter when none runs, and returns the workspace, its root, its path map, the adapter's `Channel` and whether it
-started the adapter.
+A chat client holds one connection for every chat of every project. `proxy.Serve` serves it, and only routes:
+what runs a chat, and where, is the agent's. `cli` builds it from the client's `Channel` (an `acp.Conn` over stdin
+and stdout, with `acp`'s registry and Air's methods added to it) and a `claude.Server`, built with the Claude that
+answers for the remote, and with what each project's attach starts from: the remote, this workstation, the
+caller's environment, the teardown and the log, the developer's git identity and worktrees, and the adapters' error
+logs.
 
-A chat's agent runs inside the adapter, which starts, resumes and ends it. `session` asks the agent only where a
-chat it does not hold belongs, which chats a directory has, and whether any of them still runs.
+#### Proxy, connection and chats
 
-#### Router, sessions and chats
+| Level      | Is                                                        | Decides                                                       |
+|------------|-----------------------------------------------------------|---------------------------------------------------------------|
+| proxy      | `Serve`: the one client connection                        | which `Chat` a client's message goes to, and what of a chat's output reaches the client |
+| connection | `claude`'s: the adapter in the remote's home, and the projects | which adapter answers a list or runs a chat, and when a project is attached, given up, or its adapter ended |
+| chat       | one conversation, in its project's adapter                | — : its adapter runs it                                        |
 
-Three levels nest, and each owns its own state:
-
-| Level   | Is                                                 | Decides                                                       |
-|---------|----------------------------------------------------|---------------------------------------------------------------|
-| router  | `Chat`: the one client connection                  | which session a message is for, and when a session is made or forgotten |
-| session | one workspace held attached: its adapter and chats | whether the workspace stays attached, and what it registers about its chats |
-| chat    | one conversation                                   | whether the client shows it, and what of its output reaches the client |
-
-The router knows nothing about a chat, and a chat knows nothing about relays. Each level hands an event down: it
-calls a method on the `SessionControl` or `ChatControl` ([Concrete types](#concrete-types)) of the level below and
-reads the outcome from what the method returns. Nothing calls upwards, and nothing asks a state what it holds.
-
-A session and a chat are state machines in the state pattern. A state is a type, and an event is a method of
-it. With every event a state is handed its machine (a `StateMachine[S]` with `SetState`, and `Abort`, which marks
-the machine aborted and which no state calls) and a context struct that holds the level's data, and decides
-itself whether to switch and to which state. An event that sets nothing leaves the machine where it was. A `SessionControl` or a `ChatControl`
-holds the machine and the context, and is what the level above calls. A rule then lives in the one state it
-applies to, and a client request that a state does not allow is an error rather than a silent no-op.
+The proxy knows nothing of a project or a path, and the connection nothing of what the client shows. The proxy
+hands a chat down through the `Chat` it holds for it, and the connection learns what the client does from what
+goes through that `Chat`: an `Open` shows the chat, `Leave` and a `Close` stop showing it.
 
 ```mermaid
 flowchart LR
-    client["chat client"] <-->|Channel| router
-    router -->|by directory or chat| s1["session: workspace A"]
-    router --> s2["session: workspace B"]
-    s1 --> c1["chat"]
-    s1 --> c2["chat"]
-    s2 --> c3["chat"]
-    s1 <-->|Channel| a1["adapter A"]
-    s2 <-->|Channel| a2["adapter B"]
+    client["chat client"] <-->|Channel| proxy
+    proxy -->|hello, lists| conn["claude's connection"]
+    proxy <-->|Chat| c1["chat"]
+    proxy <-->|Chat| c2["chat"]
+    proxy <-->|Chat| c3["chat"]
+    conn <-->|acp.Conn| home["adapter in the remote's home"]
+    c1 --- pa["project A: its adapter"]
+    c2 --- pa
+    c3 --- pb["project B: its adapter"]
 ```
 
-#### Shared maps
+The proxy routes a client message by its kind: `Connect` connects to the agent; `List` is asked of the connection,
+without holding the loop; an `Open` or a `Close` goes to the `Chat` the proxy holds under the chat's ID, else the
+connection is asked for the `Chat` it is for, without holding the loop, since finding it may attach a project;
+a `Suspend` of a chat it holds is answered and the `Chat` left, and one of a chat it holds none of is answered
+alone, as the client shows nothing of it; every other message goes to the `Chat` of its chat, and one of no chat
+the proxy holds is answered with `Fail`. What the client sends of a chat while the connection looks its `Chat` up
+waits, and follows the message that found it. A new chat has no ID until the answer to its `Open` names it, and
+the proxy holds it under that ID from then on. A forwarder per `Chat` carries the chat's messages, and the returns
+of the calls made through it, into the proxy's one loop in the order they arrived, and then the news that the chat
+ended; another carries what the connection sends of no chat to the client.
 
-The levels share plain maps, each written in one place:
-
-| Map        | From → to                                    | Held by                         | Written by                                                                                           |
-|------------|----------------------------------------------|---------------------------------|------------------------------------------------------------------------------------------------------|
-| sessions   | directory → session, keyed by the exact directory its first `Open` names or its first located chat's directory, mapped to local | the router | the router: added on an `Open` in a directory no session holds or for a located chat whose directory no session holds, removed when an event reports the session ended |
-| owners     | chat ID → directory of its session           | the router, shared with every session | a session: added when the adapter's answer names an opened chat or the chat is located, removed when the chat is closed or the session detaches |
-| chats      | chat ID → chat                               | each session                    | the session, from the same events as owners                                                          |
-
-A new chat has no ID until the adapter answers the request that opens it. The call that passes that request on
-carries the chat, so its return finds the chat without any map.
-
-The router routes a client message by its kind: `Connect` and `List` it answers itself
-([The client's connection](#the-clients-connection)); an `Open` by the owner of the chat it names, else by its
-directory, attaching a new session when none holds it; every other message by the owner of its chat. A chat that no session holds is
-[located](#events) in the agent program. An `Open` in another directory of a
-workspace that a session already holds, such as a subdirectory, makes a second session, whose attach asks for the
-same adapter's line stream and is refused ([How relays enter a workspace](#how-relays-enter-a-workspace)). A
-message from an adapter carries the directory of the session it came from. A forwarder per adapter carries the adapter's messages
-into the router's one loop, and then the news that the adapter's connection ended.
-
-The router passes a request on as a call of the other side's `Caller`, in a goroutine of its own, with the
-request's `Context`, and gives the call's return to the request's `Answer`. What a session must act on in a return,
-the answer to an `Open`, to a `Close` or to the kept `Connect`, comes back into the router's one loop as an event.
-
-#### Session states
-
-| State    | Meaning                                                                                                   |
-|----------|-----------------------------------------------------------------------------------------------------------|
-| Attached | The workspace's relays are leased and messages flow. It counts the chats the client waits on.             |
-| Detached | The leases are given up. The session takes nothing more; a client that returns gets a new one.            |
-
-```mermaid
-stateDiagram-v2
-    [*] --> Attached: Open in a directory no session holds, or a chat located there
-    Attached --> Attached: Open (one more chat waited on), Suspend or Close that leaves a chat waited on
-    Attached --> Detached: Suspend that leaves no chat waited on
-    Attached --> Attached: the answer to a Close that left no chat waited on, with a chat waited on again since
-    Attached --> Detached: the answer to a Close that left no chat waited on, still none waited on (the adapter worker is closed when no conversation of the workspace runs)
-    Attached --> Detached: the adapter's connection ends
-    Attached --> Detached: Detach (the client's connection ends)
-    Detached --> [*]: the router forgets it
-```
-
-A session detaches its workspace first and switches to Detached only when that succeeded: one whose workspace
-could not be detached still holds it, and the error ends `Chat`. After a Close that left no chat waited on, the
-session waits for its call to return, so the adapter has ended the chat. At that answer
-it checks again: an `Open` that came meanwhile has it waiting on a chat, and it stays Attached. Still waiting on
-none, it asks the agent's `List` for its workspace's root, mapped to the remote: the adapter runs every
-conversation of the workspace, a subdirectory's included, and the listing covers the directories under the root.
-With no conversation running, it closes the adapter worker instead of detaching:
-`Workspace.Close` ends the worker and, with no other worker left, releases the relays ([Close](#close)). With one
-running, the adapter runs on and the session detaches, the leases suspended. What the session put into the shared maps
-leaves with it, and so do its chats, the questions they hold included, unanswered. In Detached a client message is an error,
-and an adapter message is one that was on its way when the session ended, and is dropped.
-
-Detached is the end of a session that the router is about to forget: it holds no lease and takes no message. So
-while a session exists in the sense of [Session](#session) it is Attached, and the machine's two states cover only
-the step in which the router drops it.
+A request passes on as a call of the other side's `Caller`, under the request's `Context`, and the call's return
+answers the request's `Answer`.
 
 #### Chat states
 
-| State     | The client waits on it | The adapter's output for the chat                                                                    |
+What the client sees of a chat, as the proxy holds it:
+
+| State     | The client waits on it | The agent's output for the chat                                                                      |
 |-----------|------------------------|------------------------------------------------------------------------------------------------------|
-| Unopened  | no                     | dropped                                                                                              |
+| Unopened  | no                     | dropped: the adapter replays it when the chat is opened                                              |
 | Opening   | yes                    | sent to the client                                                                                   |
 | Open      | yes                    | sent to the client                                                                                   |
-| Suspended | no                     | a request, a question, is held unanswered while the session stays attached, since nobody can answer it now and a request is not replayed; a notification is dropped, and the adapter replays it when the chat is opened again |
-| Closed    | no                     | never handed any: a closed chat leaves the session's chats, so its output goes to the client as a message of no chat |
+| Suspended | no                     | a request, a question, is held unanswered for as long as the chat lasts, since nobody can answer it now and a request is not replayed; a notification is dropped, and the adapter replays it when the chat is opened again |
+| Closed    | no                     | never handed any: the proxy no longer holds a closed chat, so what its `Chat` still sends goes to the client as a message of no chat |
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Unopened: a new chat, or one located Stopped
-    [*] --> Suspended: a chat located Running
+    [*] --> Unopened: a Chat the connection found
     Unopened --> Opening: Open
     Unopened --> Unopened: Suspend
     Opening --> Open: Answered (the answer to its request)
@@ -1033,19 +994,55 @@ stateDiagram-v2
     Closed --> [*]
 ```
 
-A chat that no session holds is located in the agent program ([Events](#events)) and enters the state its
-conversation's state maps to: Suspended when it is Running, since its agent runs and nobody shows it, and Unopened when
-it is Stopped.
-
 - **Opening ends with the answer.** When the call that passed the opening request returns, the chat returns that
   answer to the client first and then passes each question it held to the client as a call, returning its answer
-  to the adapter; it takes the chat ID the answer names, and is Open. `Answered` reports whether the answer opened
-  the chat: in Suspended it reports false.
-- **Opening → Suspended is reached only for a chat the session already holds**: a new chat has no ID the client
-  could name until the answer to its `Open`, which takes it to Open.
-- **`Suspend` and `Close` report whether the client waited on the chat**, so the session knows whether it waits on
-  one chat fewer.
-- **Any other event is refused**: it is an error, which ends `Chat`; the chat's state is not changed.
+  to the agent; it takes the chat ID the answer names, and is Open. `Answered` reports whether the answer opened
+  the chat: one that comes after a suspend, for an earlier open, opens nothing.
+- **A suspend leaves the `Chat`**: the proxy tells it the client no longer shows it, and the chat lasts until its
+  project is given up.
+- **Any other event is refused**: it is an error, which ends `Serve`; the chat's state is not changed.
+
+A chat and its states are a state machine in the state pattern. A state is a type, and an event is a method of it.
+With every event a state is handed its machine (a `StateMachine[S]` with `SetState`, and `Abort`, which marks the
+machine aborted and which no state calls) and the chat's context, and decides itself whether to switch and to
+which state. A `ChatControl` ([Concrete types](#concrete-types)) holds the machine and the context, and is what the
+proxy calls; nothing asks a state what it holds.
+
+#### Claude's connection
+
+`claude.Server`'s `Connect` starts the adapter in the remote's home, through the executor the Agent is built with:
+it serves no project, so it is given none of the caller's variables. It greets it with the client's hello less the
+capabilities of the client's own workstation, `fs` and `terminal`, and its answer is the handshake the client gets.
+The same adapter answers every list, the directory mapped to the remote by the remote's path map (`workspace.Map`:
+an existing relay, else the root a new workspace would join, nothing leased) and the chats' directories mapped
+back. When it ends, the next list starts it again.
+
+A chat runs in its project's adapter: one per local directory, the exact directory an `Open` names, or, for a
+chat that a message names and no project holds, the directory the agent's `Lookup` reports, mapped to the local
+one. A project is attached through `session.Attach` with a `Server`: the workspace's one adapter worker, a line
+stream in the workspace's root, started when none runs, the caller's streams joined to it ([Session](#session)). An
+adapter the attach started is greeted with the client's hello, as the home one was, and must offer at least what
+the client was told (`Handshake.Covers`): one that offers less fails the request that found it, and is ended. An
+adapter that already ran was greeted by the connection that started it, and ACP allows `initialize` only as a
+connection's first request. Another directory of a workspace a project already holds, such as a subdirectory,
+makes a second project, whose attach asks for the same adapter's line stream and is refused
+([How relays enter a workspace](#how-relays-enter-a-workspace)).
+
+A project keeps count of the chats the client shows. Once it shows none, and no `Close` waits for its answer, the
+project is given up: its attach detaches and the adapter runs on, its chats with it. When the last chat to leave was
+closed, the project asks the agent's `List` for its directory, mapped to the remote, and with no conversation
+running there ends its adapter too: it cancels its attach with `session.ErrServed`, and the attach closes the
+worker as it detaches ([Close](#close)). The adapter's connection ending ends the project and every chat of it.
+
+Every message to an adapter is `Mapped` to the remote's paths, and every one to the client to the local ones, by
+the project's path map; the client's answer to an adapter's question is mapped back. A chat hands the proxy the
+adapter's messages of its chat and the returns of its calls in the order they arrived: what one chat's reader is
+slow to take never holds the adapter's connection, which every chat of the project shares.
+
+An adapter ends its chats when its connection ends. A worker's stdin is a FIFO that stays open with no client
+([Line streams](#line-streams)), so to an adapter its connection never ends: a chat that nobody shows runs on, and a
+new `hermod air acp` attaches to the same adapter. What the adapter writes while its project is detached waits in
+the line stream's logs, and is delivered when the next attach joins it.
 
 #### Request IDs
 
@@ -1054,44 +1051,30 @@ Each connection numbers the requests it sends from a counter of its own, and mat
 passed to an adapter is a new call on the adapter's connection, under that connection's next ID, and an adapter's
 question is a new call on the client's connection. Two adapters that number their requests alike, as each adapter
 does from one counter across its chats ([Session lifecycle](air-integration.md#session-lifecycle)), therefore
-never meet on the client's connection, and `session` renumbers nothing.
+never meet on the client's connection, and nothing renumbers.
 
 A cancellation follows the call: the client's `$/cancel_request` ends the `Context` of the request it names, which
-the router handed to the call that passed it on, and that call sends the adapter `$/cancel_request` under the
+the proxy handed to the call that passed it on, and that call sends the adapter `$/cancel_request` under the
 adapter connection's own ID. An adapter's cancel of a question reaches the client the same way.
 
 #### Events
 
 | Event | What happens |
 |-------|--------------|
-| `Connect` from the client | The router answers it with `Reply` and the `Handshake` of the agent's `Connect`, and keeps the message, which an adapter's `Conn` writes without the `fs` and `terminal` client capabilities ([The client's connection](#the-clients-connection)). |
-| `List` from the client | The router maps the directory to the remote by the remote's path map (`workspace.Map`), asks the agent's `List` for it, and answers with the conversations of that directory, leaving out
-those of the directories under it, their directories mapped back; a directory no relay covers is mapped as a new workspace would join it, so a project never attached here gets the remote's list too, often empty. A `List` that fails is answered with `Fail`. |
-| `$/cancel_request` from either side | Never reaches `session`: it ends the `Context` of the request it names, and the call passing that request on is cancelled on the other side ([Request IDs](#request-ids)). |
-| `Open` | The router finds the session by the owner of the chat the message names, or for a new chat by the directory, attaching a new session when none holds the directory and starting its forwarder; a workspace that cannot be attached ends `Chat` with that error. The session takes the chat it knows by that ID, or a new one, and opens it; it waits on one chat more. The message goes to the adapter as a call that carries the chat. |
-| The call that passed an `Open` returns | The chat is Open; the session records it under the ID the answer names, in its chats and in the owners. When the chat was suspended meanwhile, the answer is dropped and the chat stays Suspended. |
-| `Suspend` | The chat is Suspended, or stays Unopened when it was never opened. The session answers the client with `Reply` and passes nothing on: an adapter that received it would end the chat. When the client waited on it, the session waits on one chat fewer. Waiting on none, it detaches. |
-| `Close` | The chat is Closed and leaves the chats and the owners. The message goes to the adapter, which ends the chat; what the adapter still sends of that chat goes to the client as a message of no chat. When the client waited on it, the session waits on one chat fewer. Waiting on none, it ends when the `Close`'s call returns, unless a chat is waited on again by then: it closes the adapter worker when no conversation of its workspace runs, and detaches otherwise ([Session states](#session-states)). |
-| The call of the kept `Connect` returns | The session calls the kept `Connect`, first of all, on an adapter that `attach` reports it started; a difference between the answer's `Result` and the agent's `Handshake` in protocol version or capabilities is logged, and the answer is dropped. |
+| `Connect` from the client | The proxy connects to the agent with it, and answers with the connection's handshake: the home adapter's own answer. A second `Connect`, or one the agent refuses, is answered with `Fail`. |
+| `List` from the client | Asked of the connection, which asks the home adapter for the directory mapped to the remote, and answers with the chats it lists, mapped back. A `List` that fails is answered with `Fail`. |
+| `$/cancel_request` from either side | Never reaches the proxy: it ends the `Context` of the request it names, and the call passing that request on is cancelled on the other side ([Request IDs](#request-ids)). |
+| `Open` | The proxy opens the chat it holds under the ID, or the `Chat` the connection finds for it, which attaches the project when none is held; a `Chat` that cannot be found answers the `Open` with `Fail`. The message goes through the `Chat` as a call. |
+| The call that passed an `Open` returns | The chat is Open, held under the ID the answer names. When it was suspended meanwhile, the answer is still returned and the chat stays Suspended. A new chat whose open failed has no ID and cannot be reached: the proxy leaves its `Chat`. |
+| `Suspend` | The chat is Suspended, or stays Unopened when it was never opened. The proxy answers the client with `Reply`, passes nothing on, and leaves the `Chat`; a project whose chats the client shows none of is given up. |
+| `Close` | The chat is Closed and the proxy no longer holds it. The message goes through its `Chat`, found as for an `Open` when the proxy holds none, and the adapter ends the chat. When it is answered, the chat ends, and a project left showing no chat is given up, its adapter ended when no conversation of its directory runs. |
 | A request from an adapter, a question | Passed to the client as a call, its answer returned to the adapter; held unanswered while its chat is Suspended. |
-| A `Pass` | Goes to the other side: to the adapter of the chat's session, or, from an adapter, to the chat, or straight to the client when it names no chat the session holds. A request goes as a call, and its answer is returned. |
-| A `Suspend`, a `Close`, or an `Open` that names a chat, for a chat that no session holds | The router asks the agent's `Lookup` for the chat. With the conversation found, it maps its directory to the local one by the remote's path map, finds or attaches the session for that directory as for an `Open`, and the session takes the chat in the state the conversation's state maps to ([Chat states](#chat-states)) and records it in its chats and the owners; then the event is handed on as for a chat the session holds. A chat the agent program does not have (`ErrUnknown`), or a lookup that fails, is answered with `Fail`, and `Chat` goes on. A located chat whose directory is another directory of a workspace that a session already holds, such as a subdirectory, makes a second session as an `Open` there does, and its refused attach ends `Chat`. |
-| A `Pass` from the client for a chat that no session holds, or that names no chat | Answered with `Fail` when it is a request, and dropped otherwise; `Chat` goes on. |
-| The adapter's connection ends | The session detaches and is forgotten; the adapter's chats go with it. |
-| The client's connection ends, or `Chat`'s run context | The router detaches every session it holds within the teardown context ([Shutdown](#shutdown)), stops the forwarders and returns. The workers keep running. |
-| Any error a session or chat returns, or a failed `Notify` or answer | `Chat` returns that error, after detaching every session it holds within the teardown context. |
-
-Every message and answer to an adapter is `Mapped` to the remote's paths, and every one to the client to the local
-ones, by the session's path map.
-
-An adapter ends its chats when its connection ends. A worker's stdin is a FIFO that stays open with no client
-([Line streams](#line-streams)), so to an adapter its connection never ends: a chat that nobody shows runs on, and a new `hermod air acp` attaches to the same adapter.
-
-What the adapter writes while its workspace is detached waits in the line stream's logs, and is delivered when the
-next session attaches, before that session's `Open` reaches the adapter. A session attached for an `Open` holds no
-chat yet, so this output goes straight to the client, a held question included, ahead of the answer to the `Open`.
-One attached for a located chat holds that chat before the output is handled, since the forwarder feeds the
-router's one loop, so the output of that chat is handled as for its state, a question held in Suspended.
+| A `Pass` | Goes to the other side: through the `Chat` of its chat, or to the client. A request goes as a call, and its answer is returned. One from the client of no chat the proxy holds is answered with `Fail` when it is a request, and dropped otherwise. |
+| An adapter's message of no chat the connection holds | Goes to the client. |
+| A project's adapter connection ends | The project and its chats end; the proxy forgets them. |
+| The connection ends | `Serve` ends with its error. |
+| The client's connection ends, or `Serve`'s run context | The proxy closes the connection, which detaches every project within the teardown context ([Shutdown](#shutdown)), and returns. The adapters keep running. |
+| Any error a chat's state returns, or a failed `Notify` or answer | `Serve` returns that error, after closing the connection. |
 
 #### Air's messages
 
@@ -1112,65 +1095,58 @@ Each message's type gives its `Kind`; the package that registers its handler is 
 
 #### The client's connection
 
-`session` answers what names no chat itself, from the agent. It answers the client's `Connect` with the
-`Handshake` of the agent's `Connect`, and keeps the `Connect`. An adapter's `acp.Conn` writes it without the `fs` and
-`terminal` client capabilities, so the agent acts on the remote only. Every adapter that `attach` reports it started is called with the kept `Connect` before anything else, and the
-session drops the answer the call returns, logging where it differs from the `Handshake`; an adapter that already runs has had it, and ACP allows it only as a
-connection's first request. The chats of a directory, and where a chat belongs, are the agent program's to say
-([Storage](#storage)): `session` asks the agent's `List` and `Lookup` and stores nothing of a chat.
+The client's hello reaches the adapter in the remote's home without the client's `fs` and `terminal`
+capabilities, so the agent acts on the remote only: the files it changes reach the IDE through the project's FS
+relay, and its commands run on the remote. The client is answered with that adapter's own handshake, and every
+project's adapter that `claude` starts must offer at least as much. The chats of a directory, and where a chat
+belongs, are the agent program's to say ([Storage](#storage)): nothing stores anything of a chat.
 
 ```mermaid
 sequenceDiagram
     participant Air
-    participant cli
+    participant proxy
+    participant claude as claude's connection
+    participant home as adapter in the remote's home
     participant session
-    participant agent as agent (claude)
-    participant workspace
-    participant adapter as adapters on the remote
-    Air ->> cli: starts hermod air acp
-    cli ->> session: Chat(client, agent, remote, attach)
-    Air ->> session: initialize (Connect)
-    session ->> agent: Connect() (agent.ACP)
-    session -->> Air: the Handshake; the Connect is kept
-    Air ->> session: session/list (List, a directory)
-    session ->> agent: List(the directory, mapped to the remote)
-    session -->> Air: the conversations, paths mapped back
-    Air ->> session: session/new (Open, a directory)
-    session ->> workspace: attach: Open(remote, directory), State of the adapter worker
-    opt Absent
-        session ->> workspace: Host(the adapter's key, a line stream, its hook record)
-        session ->> agent: Adapter(Host, Launch) (agent.ACP)
-        agent ->> workspace: executes the adapter's command on the Host
-        session ->> workspace: AddNet for its hooks
-        session ->> adapter: the kept Connect; its answer is dropped
-        Note over adapter: the adapter's Conn writes initialize without fs and terminal
+    participant adapter as a project's adapter
+    Air ->> proxy: initialize (Connect)
+    proxy ->> claude: Connect(hello)
+    claude ->> home: start over ssh; initialize, without fs and terminal
+    home -->> Air: its handshake, through the proxy
+    Air ->> proxy: session/list (List, a directory)
+    proxy ->> claude: List
+    claude ->> home: session/list, the directory mapped to the remote
+    home -->> Air: the chats, mapped back
+    Air ->> proxy: session/new (Open, a directory)
+    proxy ->> claude: Chat(the message)
+    claude ->> session: Attach with a Server: the project's adapter worker
+    opt the attach started it
+        claude ->> adapter: initialize, the client's hello; it must cover the handshake
     end
-    session ->> workspace: Attach(adapter, a line stream)
-    session ->> adapter: session/new, paths mapped to the remote
-    adapter -->> session: answer and updates
-    session -->> Air: the same, paths mapped back, questions as calls on Air's connection
-    Air ->> session: session/close (Suspend)
-    session -->> Air: the reply; nothing is passed on
-    opt it was the last chat the session waited on
-        session ->> workspace: Detach
+    claude -->> proxy: the Chat
+    proxy ->> adapter: session/new through the Chat, paths mapped to the remote
+    adapter -->> Air: the answer and updates, paths mapped back, questions as calls on Air's connection
+    Air ->> proxy: session/close (Suspend)
+    proxy -->> Air: the reply; nothing is passed on; the Chat is left
+    opt the client shows no chat of the project
+        claude ->> session: end the attach: detach, the adapter runs on
     end
-    Air ->> session: _session/archive (Close)
-    opt no session holds the chat
-        session ->> agent: Lookup(chat)
-        session ->> workspace: attach the directory it reports
+    Air ->> proxy: _session/archive (Close)
+    opt the proxy holds no Chat of it
+        proxy ->> claude: Chat: Lookup, then attach the directory it reports
     end
-    session ->> adapter: the archive: the adapter ends the chat
-    adapter -->> session: the answer
-    opt the session waits on no chat
-        session ->> agent: List(its workspace's root, mapped to the remote)
-        alt no conversation of the workspace runs
-            session ->> workspace: Close(adapter worker)
+    proxy ->> adapter: the archive: the adapter ends the chat
+    adapter -->> Air: the answer
+    opt the client shows no chat of the project
+        claude ->> claude: List of the directory, mapped to the remote
+        alt no conversation runs there
+            claude ->> session: end the attach with ErrServed: the worker is closed
         else one runs
-            session ->> workspace: Detach
+            claude ->> session: end the attach: detach
         end
     end
-    Air ->> session: stdin EOF or SIGTERM
-    session ->> workspace: Detach, for every session it holds, within the teardown context
+    Air ->> proxy: stdin EOF or SIGTERM
+    proxy ->> claude: Close: every project detaches within the teardown context
 ```
 
 ### Close
@@ -1206,8 +1182,8 @@ end.
 
 | Context  | Ends                                                                                               | Handed to |
 |----------|----------------------------------------------------------------------------------------------------|-----------|
-| run      | at the first SIGINT or SIGTERM                                                                     | everything a command does until its work ends: an attach, `Chat`'s loop |
-| teardown | at its deadline, counted from the start of the teardown or the first signal, whichever is first, or at a second SIGINT or SIGTERM | what gives up what the run holds: `Workspace.Detach`, the detach of every session `Chat` holds, a lease's `Suspend` and `Release`, a Net relay's shutdown |
+| run      | at the first SIGINT or SIGTERM                                                                     | everything a command does until its work ends: an attach, `Serve`'s loop |
+| teardown | at its deadline, counted from the start of the teardown or the first signal, whichever is first, or at a second SIGINT or SIGTERM | what gives up what the run holds: `Workspace.Detach`, the detach of every project a chat connection holds, a lease's `Suspend` and `Release`, a Net relay's shutdown |
 
 - **The deadline is configurable.** `--teardown-timeout`, or `HERMOD_TEARDOWN_TIMEOUT` when the flag is not given,
   10 s when neither is. `cli` names both. The stand-in takes the variable only, since all its arguments are
@@ -1314,8 +1290,8 @@ The worker's directory on the remote, mode `0700`, holds what the running proces
   variables, which reach the worker through `env`. A file it names, such as Claude's settings, is placed through
   the `Launch`'s file function: it reaches the worker's directory as one of the `worker.Spec`'s `Files`, and the
   command names it by its path there, resolved before the command is built. An agent's command is plain argv and
-  variables, with no shell in front. `worker` gives the process its directory as `HERMOD_WORKER_DIR`, a name the
-  `env` package declares.
+  variables, with no shell in front. `worker` gives the process its directory as `HERMOD_WORKER_DIR`, a name it
+  declares itself.
 - **Secrets never sit on a command line.** `env` and the other files are written over ssh stdin, and secrets reach
   the remote only inside this directory or the worker's own stdin.
 - **Setup leaves stdin for the worker.** Every setup command runs with stdin from `/dev/null`: a program such as

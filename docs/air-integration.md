@@ -384,15 +384,18 @@ bridge does not order them.
 ### Open questions
 
 - **The ACP session ID.** Finding a chat in the agent program takes the `sessionId` Air sends for Claude's
-  session UUID, and listing chats gives Air Claude's UUIDs as session IDs. The adapter is believed to use Claude's
-  UUID as the ACP session ID; not yet confirmed on the ACP stream. If it does not, `session/list` returns IDs that
-  Air cannot resume, and every chat that `air acp` does not hold, such as one reopened after a restart or marked
-  done after its project's last tab closed, gets an error.
+  session UUID. The adapter is believed to use Claude's UUID as the ACP session ID; not yet confirmed on the ACP
+  stream. If it does not, every chat that `air acp` does not hold, such as one marked done after its project's
+  last tab closed, gets an error.
+- **Listing from the remote's home.** `air acp` answers Air's `session/list` from one adapter started in the
+  remote's home, which is asked for the project's directory mapped to the remote. That it lists the sessions of a
+  `cwd` it was not started in, as it reads them from the remote's `~/.claude/projects`, is read from the adapter's
+  behaviour, not yet observed with Air.
 - **Terminal mode.** Not observed yet: switching the agent to terminal mode in Air's agent settings still opened
   the chat UI.
-- **Returning to a running adapter.** Whether Air accepts the `initialize` answered by `air acp` from the agent's
-  ACP `Handshake`, and the adapter's replay of a chat it still runs (see
-  [above](#returning-to-a-running-chat-goes-through-its-adapter)).
+- **Returning to a running adapter.** The adapter's replay of a chat it still runs (see
+  [above](#returning-to-a-running-chat-goes-through-its-adapter)). Air is answered `initialize` with the home
+  adapter's own handshake, and a project's adapter that `air acp` starts must offer at least as much.
 - **Remote Control in chat mode.** Whether a Claude started headless by the SDK can be driven through Remote Control
   while detached.
 - **Worktree layout.** Where Air creates worktrees — inside the project root or beside it — which decides how many
