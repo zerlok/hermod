@@ -1,10 +1,10 @@
-// Package session attaches a local client to a workspace on a remote. It is
-// the only package that decides from states: what to do for a pair of an
-// agent's and a worker's states, and where a chat's message goes. It reaches
-// relays and workers only through workspace, and an agent only through
-// agent.Agent and ACP, whose operations the agent performs itself; a
+// Package session attaches a local client to a workspace on a remote. It
+// decides from states what to do for a pair of an agent's and a worker's
+// states. It reaches relays and workers only through workspace, and an agent
+// only through agent.Agent, whose operations the agent performs itself; a
 // start is handed the workspace's Host, so the agent runs and the workspace
-// hosts. It keeps nothing past the process.
+// hosts. A Server's attach hosts a program that serves the caller over its
+// stdio, as an agent's ACP adapter does. It keeps nothing past the process.
 package session
 
 import (

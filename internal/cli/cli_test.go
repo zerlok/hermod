@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/zerlok/hermod/internal/proxy"
 	"io"
 	"net/url"
 	"os"
@@ -16,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zerlok/hermod/internal/agent"
 	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/pathmap"
+	"github.com/zerlok/hermod/internal/proxy"
 	"github.com/zerlok/hermod/internal/session"
 	"github.com/zerlok/hermod/internal/workspace"
 )
@@ -291,15 +290,23 @@ func TestACPResolves(t *testing.T) {
 			if len(r.chats) != 1 {
 				t.Fatalf("served %d chats, want one", len(r.chats))
 			}
-			req := r.chats[0]
-			got := chatView{remote: req.Remote.Host, remoteHome: req.Remote.Home, origin: req.Local.Origin, locks: req.Local.Locks}
+			if req := r.chats[0]; req.Client == nil || req.Agent == nil {
+				t.Errorf("client, agent = %v, %v; want both given", req.Client, req.Agent)
+			}
+			if len(r.servers) != 1 {
+				t.Fatalf("built %d servers, want one", len(r.servers))
+			}
+			cfg := r.servers[0].cfg
+			att := session.NewAttachRequest(cfg.Attach...)
+			got := chatView{remote: att.Remote.Host, remoteHome: att.Remote.Home, origin: att.Local.Origin, locks: att.Local.Locks}
 			if got != tc.want {
 				t.Errorf("request %+v, want %+v", got, tc.want)
 			}
-			if req.Client == nil || req.Agent == nil || req.ACP == nil || req.Attach == nil {
-				t.Errorf("client, agent, ACP, attach = %v, %v, %v, %v; want all given", req.Client, req.Agent, req.ACP, req.Attach != nil)
+			if cfg.ACP == nil || att.Teardown == nil || cfg.Identity == nil || cfg.MainWorktree == nil || cfg.Errors == nil {
+				t.Errorf("registry, teardown, identity, worktree, errors = %v, %v, %v, %v, %v; want all given",
+					cfg.ACP != nil, att.Teardown != nil, cfg.Identity != nil, cfg.MainWorktree != nil, cfg.Errors != nil)
 			}
-			if _, dry := req.Remote.Exec.(planner); dry {
+			if _, dry := att.Remote.Exec.(planner); dry {
 				t.Error("a chat plans its commands, want them run")
 			}
 		})
@@ -760,12 +767,7 @@ func TestAgentWiring(t *testing.T) {
 		r.local.answers = map[string]string{r.local.ran[len(r.local.ran)-1]: "conversations:\n" + testHome + "/.claude\n"}
 		_, _ = place(ctx, testCwd, pathmap.Map{})
 	}
-	chatAgent := func(r *recorder) { _, _ = r.chats[0].Agent.Lookup(ctx, uuid) }
-	chatACP := func(r *recorder) {
-		if a, ok := r.chats[0].ACP.(agent.Agent); ok {
-			_, _ = a.Lookup(ctx, uuid)
-		}
-	}
+	chatAgent := func(r *recorder) { _, _ = r.servers[0].agent.Lookup(ctx, uuid) }
 	cases := []struct {
 		name string
 		argv string
@@ -775,7 +777,6 @@ func TestAgentWiring(t *testing.T) {
 		{"the stand-in's conversation", "claude --session-id " + uuid, conversation, []string{remote}},
 		{"the stand-in's transcripts", "claude --session-id " + uuid, transcripts, []string{local, local, remote}},
 		{"the chat's agent", "hermod air acp claude prod-box", chatAgent, []string{remote}},
-		{"the chat's ACP", "hermod air acp claude prod-box", chatACP, []string{remote}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -908,7 +909,7 @@ func TestEntryServesChat(t *testing.T) {
 			if err := execute(context.Background(), a, entry); err != nil {
 				t.Fatalf("the entry's command %q: %v", entry, err)
 			}
-			if len(r.chats) != 1 || r.chats[0].Remote.Host != tc.wantRemote {
+			if len(r.chats) != 1 || len(r.servers) != 1 || session.NewAttachRequest(r.servers[0].cfg.Attach...).Remote.Host != tc.wantRemote {
 				t.Errorf("served %d chats, want one for %s", len(r.chats), tc.wantRemote)
 			}
 		})

@@ -2,13 +2,11 @@ package acp
 
 import (
 	"encoding/json"
+	"testing"
+
+	"github.com/zerlok/hermod/internal/pathmap"
 	"github.com/zerlok/hermod/internal/proxy"
 	"github.com/zerlok/hermod/internal/serder"
-	"testing"
-	"time"
-
-	"github.com/zerlok/hermod/internal/agent"
-	"github.com/zerlok/hermod/internal/pathmap"
 )
 
 // TestMessages reads each of ACP's messages, the params of a request or a
@@ -448,10 +446,9 @@ func TestErrorMapped(t *testing.T) {
 	}
 }
 
-// TestFromSession writes each of session's Results as the answer of ACP's
+// TestFromSession writes each of the proxy's Results as the answer of ACP's
 // that carries it.
 func TestFromSession(t *testing.T) {
-	updated := time.Date(2026, 11, 24, 10, 30, 0, 0, time.FixedZone("CET", 3600))
 	handshake, err := proxy.NewHandshake(1, []byte(`{"loadSession":true,"sessionCapabilities":{"list":{}},"_meta":{"k":"v"}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -466,11 +463,6 @@ func TestFromSession(t *testing.T) {
 		{"a handshake", proxy.HandshakeResult{Handshake: handshake},
 			`{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}},"_meta":{"k":"v"}},"authMethods":[]}`, false},
 		{"the zero handshake", proxy.HandshakeResult{}, `{"protocolVersion":0,"agentCapabilities":{},"authMethods":[]}`, false},
-		{"a list", proxy.ListResult{Conversations: []agent.Conversation{
-			{ID: "s1", Dir: "/p", State: agent.Running, Title: "fix it", Updated: updated},
-			{ID: "s2", Dir: "/p", State: agent.Stopped},
-		}}, `{"sessions":[{"sessionId":"s1","cwd":"/p","title":"fix it","updatedAt":"2026-11-24T09:30:00Z"},{"sessionId":"s2","cwd":"/p"}]}`, false},
-		{"an empty list", proxy.ListResult{}, `{"sessions":[]}`, false},
 		{"none", nil, ``, true},
 	}
 	for _, tc := range cases {

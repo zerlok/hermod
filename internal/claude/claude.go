@@ -1,7 +1,8 @@
-// Package claude is Hermod's integration of Claude Code, in two parts: Claude
-// as an agent.Agent and a session.ACP, which lists and runs its conversations
-// and its ACP adapter and carries hooks in its settings; and the attach that
-// a `claude` command line asks for, which AttachOptions builds. It follows
+// Package claude is Hermod's integration of Claude Code, in three parts:
+// Claude as an agent.Agent, which lists and runs its conversations and
+// carries hooks in its settings; the attach that a `claude` command line asks
+// for, which AttachOptions builds; and the Server, a proxy.Agent that serves a
+// chat client through Claude's ACP adapter. It follows
 // Claude's command line, files and settings format and changes when they do.
 // It runs every command through the shell.Executor it is built with, or the
 // one it is handed for a start, and knows nothing of which workstation that
@@ -11,8 +12,6 @@ package claude
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/zerlok/hermod/internal/proxy"
-	"github.com/zerlok/hermod/internal/session"
 	"strings"
 
 	"github.com/zerlok/hermod/internal/agent"
@@ -34,10 +33,7 @@ type Agent struct {
 	cfg Config
 }
 
-var (
-	_ agent.Agent = Agent{}
-	_ session.ACP = Agent{}
-)
+var _ agent.Agent = Agent{}
 
 // Program is Claude Code's program name: the command a conversation runs, and
 // the base name of an argv that is Claude's.
@@ -91,29 +87,4 @@ func readAgents(out []byte) (map[string]running, error) {
 		byID[strings.ToLower(r.SessionID)] = r
 	}
 	return byID, nil
-}
-
-// acpVersion is the ACP protocol version claude-agent-acp speaks.
-const acpVersion = 1
-
-// acpCapabilities are the agent capabilities claude-agent-acp answers
-// `initialize` with, of those ACP declares: images and embedded context in
-// prompts, MCP servers over HTTP and SSE, and loading, listing, resuming and
-// closing sessions. Its forking is left out: session/fork is no method of
-// ACP's, and a chat client's connection carries only ACP's and the client's own.
-const acpCapabilities = `{
-  "loadSession": true,
-  "promptCapabilities": {"image": true, "embeddedContext": true},
-  "mcpCapabilities": {"http": true, "sse": true},
-  "sessionCapabilities": {"close": {}, "list": {}, "resume": {}}
-}`
-
-// Connect is claude-agent-acp's own answer to a connection start, so a client
-// is answered before any adapter runs.
-func (Agent) Connect() proxy.Handshake {
-	h, err := proxy.NewHandshake(acpVersion, []byte(acpCapabilities))
-	if err != nil {
-		panic(fmt.Sprintf("claude: the declared ACP capabilities are invalid: %v", err))
-	}
-	return h
 }

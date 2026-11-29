@@ -2,8 +2,6 @@ package proxy
 
 import (
 	"fmt"
-
-	"github.com/zerlok/hermod/internal/agent"
 )
 
 // Kind is what a chat message means to a session. A Channel gives each message
@@ -74,7 +72,7 @@ type Message interface {
 
 // Result is what session answers a request with, or reads from an answer: a
 // plain value, which the channel writes in its protocol's terms. It is closed:
-// EmptyResult, HandshakeResult and ListResult are all there is.
+// EmptyResult and HandshakeResult are all there is.
 type Result interface{ isResult() }
 
 // EmptyResult answers a request that has nothing to return, such as a Suspend.
@@ -83,10 +81,5 @@ type EmptyResult struct{}
 // HandshakeResult answers a Connect.
 type HandshakeResult struct{ Handshake Handshake }
 
-// ListResult answers a List: the conversations of the directory asked, their
-// directories on the client's workstation.
-type ListResult struct{ Conversations []agent.Conversation }
-
 func (EmptyResult) isResult()     {}
 func (HandshakeResult) isResult() {}
-func (ListResult) isResult()      {}

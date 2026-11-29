@@ -586,7 +586,7 @@ func TestAttachEnds(t *testing.T) {
 
 // TestOpenFails checks that an open whose flush fails gives up what it leased
 // within a teardown started for it, which a signal that ended the run does not
-// cut, for an attach and for the adapters alike.
+// cut, for an attach and for a server's alike.
 func TestOpenFails(t *testing.T) {
 	attach := func(ctx context.Context, f *fake, local workspace.Local, teardown workspace.Teardown) error {
 		return Attach(ctx, AttachRequest{
@@ -594,14 +594,11 @@ func TestOpenFails(t *testing.T) {
 			Streams: workspace.Streams{In: strings.NewReader("")}, Teardown: teardown,
 		})
 	}
-	adapters := func(ctx context.Context, f *fake, local workspace.Local, teardown workspace.Teardown) error {
-		_, err := Adapters{
-			Remote: f.remote(), Local: local, Agent: fakeAgent{f: f},
-			Identity:     func(context.Context, string) Identity { return Identity{} },
-			MainWorktree: func(context.Context, string) (string, string, bool) { return "", "", false },
-			Connect:      func(io.Reader, io.Writer) Channel { return nullChannel{received: make(chan Inbound)} },
-		}.Attach(ctx, Path(api), teardown)
-		return err
+	server := func(ctx context.Context, f *fake, local workspace.Local, teardown workspace.Teardown) error {
+		return Attach(ctx, AttachRequest{
+			Remote: f.remote(), Local: local, Dir: api, Server: &Server{Start: fakeAgent{f: f}.Adapter},
+			Streams: workspace.Streams{In: strings.NewReader(""), Out: io.Discard}, Teardown: teardown,
+		})
 	}
 	cases := []struct {
 		name         string
@@ -613,8 +610,8 @@ func TestOpenFails(t *testing.T) {
 	}{
 		{"an attach", attach, false, []string{"create " + api, "flush " + api, "flush " + api, "terminate " + api}, nil, 1},
 		{"an attach after a signal", attach, true, []string{"create " + api, "flush " + api, "flush " + api, "terminate " + api}, []string{"flush " + api}, 1},
-		{"the adapters", adapters, false, []string{"create " + api, "flush " + api, "flush " + api, "terminate " + api}, nil, 1},
-		{"the adapters after a signal", adapters, true, []string{"create " + api, "flush " + api, "flush " + api, "terminate " + api}, []string{"flush " + api}, 1},
+		{"a server", server, false, []string{"create " + api, "flush " + api, "flush " + api, "terminate " + api}, nil, 1},
+		{"a server after a signal", server, true, []string{"create " + api, "flush " + api, "flush " + api, "terminate " + api}, []string{"flush " + api}, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

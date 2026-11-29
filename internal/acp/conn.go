@@ -11,13 +11,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/zerlok/hermod/internal/proxy"
-	"github.com/zerlok/hermod/internal/serder"
 	"io"
 	"log"
 	"math/rand/v2"
 	"reflect"
 	"sync"
+
+	"github.com/zerlok/hermod/internal/proxy"
+	"github.com/zerlok/hermod/internal/serder"
 )
 
 // cancelMethod is the notification either side cancels one of its requests
@@ -64,10 +65,8 @@ var _ proxy.Channel = (*Conn)(nil)
 var errEnded = errors.New("acp: the connection ended")
 
 // NewConn is the connection to peer over in and out, carrying the methods of
-// reg. It ends when in ends or ctx does. A connection to an agent's adapter
-// makes Hermod the adapter's client, and the agent runs on the remote: the
-// initialize it writes offers none of the client capabilities that act on the
-// client's own workstation, its files and its terminals.
+// reg. It ends when in ends or ctx does. It writes every message as it is
+// given: what a message says is its sender's to decide.
 func NewConn(ctx context.Context, in io.Reader, out io.Writer, reg *Registry, peer Peer, logger *log.Logger) *Conn {
 	ctx, end := context.WithCancel(ctx)
 	c := &Conn{
@@ -109,9 +108,6 @@ func (c *Conn) Call(ctx context.Context, msg proxy.Message, returned func(proxy.
 	name, m, params, err := c.outgoing(msg, true)
 	if err != nil {
 		return err
-	}
-	if init, ok := params.(InitializeParams); ok && c.peer == Agent {
-		params = withoutClientCapabilities(init)
 	}
 	c.mu.Lock()
 	if c.ended {

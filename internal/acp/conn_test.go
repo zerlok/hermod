@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/zerlok/hermod/internal/proxy"
 	"io"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/zerlok/hermod/internal/proxy"
 )
 
 // TestConnRejects reads lines that are no message the registry has, or whose
@@ -246,9 +247,9 @@ func TestConnServe(t *testing.T) {
 		wantChat   proxy.ChatID
 		wantAnswer string
 	}{
-		{"a reply under a number ID", `{"jsonrpc":"2.0","id":7,"method":"session/list","params":{}}`, false,
-			func(a proxy.Answer) error { return a.Reply(proxy.ListResult{}) },
-			proxy.List, "", `{"jsonrpc":"2.0","id":7,"result":{"sessions":[]}}`},
+		{"a reply under a number ID", `{"jsonrpc":"2.0","id":7,"method":"session/close","params":{"sessionId":"s1"}}`, false,
+			func(a proxy.Answer) error { return a.Reply(proxy.EmptyResult{}) },
+			proxy.Suspend, "s1", `{"jsonrpc":"2.0","id":7,"result":{}}`},
 		{"a reply under a string ID", `{"jsonrpc":"2.0","id":"7","method":"session/close","params":{"sessionId":"s1"}}`, false,
 			func(a proxy.Answer) error { return a.Reply(proxy.EmptyResult{}) },
 			proxy.Suspend, "s1", `{"jsonrpc":"2.0","id":"7","result":{}}`},
@@ -364,18 +365,16 @@ func TestPerHopIDs(t *testing.T) {
 	}
 }
 
-// TestAdapterInitialize writes the initialize a connection to an adapter
-// sends without the client capabilities that act on the client's own
-// workstation, and a client's as it is.
-func TestAdapterInitialize(t *testing.T) {
+// TestConnWritesInitializeAsGiven writes an initialize as it is given, to an
+// adapter as to a client: what it offers is its sender's to say.
+func TestConnWritesInitializeAsGiven(t *testing.T) {
 	params := `{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true},"terminal":true,"session":{"notices":{}}},"_meta":{"k":"v"}}`
 	cases := []struct {
 		name string
 		peer Peer
-		want string
 	}{
-		{"to an adapter", Agent, `{"protocolVersion":1,"clientCapabilities":{"session":{"notices":{}}},"_meta":{"k":"v"}}`},
-		{"to a client", Client, params},
+		{"to an adapter", Agent},
+		{"to a client", Client},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -383,8 +382,31 @@ func TestAdapterInitialize(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			e.call(t, ctx, read(t, "initialize", false, params))
-			if got := frameOf(t, e.next(t)); !sameJSON(t, string(got.Params), tc.want) {
-				t.Errorf("wrote %s, want %s", got.Params, tc.want)
+			if got := frameOf(t, e.next(t)); !sameJSON(t, string(got.Params), params) {
+				t.Errorf("wrote %s, want %s", got.Params, params)
+			}
+		})
+	}
+}
+
+// TestWithoutClientCapabilities checks that a client's initialize loses the
+// capabilities that act on its own workstation, its files and its
+// terminals, keeping the rest, and that any other message is left as it is.
+func TestWithoutClientCapabilities(t *testing.T) {
+	cases := []struct {
+		name string
+		msg  proxy.Message
+		want string
+	}{
+		{"an initialize", read(t, "initialize", false, `{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true},"terminal":true,"session":{"notices":{}}},"_meta":{"k":"v"}}`),
+			`{"protocolVersion":1,"clientCapabilities":{"session":{"notices":{}}},"_meta":{"k":"v"}}`},
+		{"an initialize of no client capabilities", read(t, "initialize", false, `{"protocolVersion":1}`), `{"protocolVersion":1}`},
+		{"another message", read(t, "session/cancel", false, `{"sessionId":"s1"}`), `{"sessionId":"s1"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := written(t, WithoutClientCapabilities(tc.msg)); !sameJSON(t, got, tc.want) {
+				t.Errorf("WithoutClientCapabilities() = %s, want %s", got, tc.want)
 			}
 		})
 	}

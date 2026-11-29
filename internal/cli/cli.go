@@ -23,6 +23,7 @@ import (
 
 	"github.com/zerlok/hermod/internal/air"
 	"github.com/zerlok/hermod/internal/claude"
+	"github.com/zerlok/hermod/internal/proxy"
 	"github.com/zerlok/hermod/internal/session"
 	"github.com/zerlok/hermod/internal/shell"
 	"github.com/zerlok/hermod/internal/workspace"
@@ -75,8 +76,10 @@ var chatArgs = []string{airCmd, acpCmd, agentClaude}
 // app holds what the commands read of the process and the use cases they
 // call, injected so a test runs no command and reads no real environment.
 type app struct {
-	attach    func(context.Context, ...session.AttachOption) error
-	chat      func(context.Context, ...session.ChatOption) error
+	attach func(context.Context, ...session.AttachOption) error
+	chat   func(context.Context, ...proxy.Option) error
+	// newServer builds the agent a chat client is served by.
+	newServer func(a claude.Agent, cfg claude.ServerConfig) proxy.Agent
 	configure func(air.Request) (air.Result, error)
 	// teardown starts the contexts in which a command gives up what its run
 	// holds, each bounded by timeout.
@@ -127,9 +130,10 @@ func Run() int {
 	defer signal.Stop(brokenPipe)
 
 	a := app{
-		attach: session.Attach, chat: session.Chat, configure: air.Configure,
-		teardown: contexts.teardown,
-		local:    shell.NewLocal(), dryRun: shell.NewDryRun,
+		attach: session.Attach, chat: proxy.Serve, configure: air.Configure,
+		newServer: func(a claude.Agent, cfg claude.ServerConfig) proxy.Agent { return claude.NewServer(a, cfg) },
+		teardown:  contexts.teardown,
+		local:     shell.NewLocal(), dryRun: shell.NewDryRun,
 		cwd: os.Getwd, home: os.UserHomeDir, hostname: os.Hostname,
 		lookupEnv: os.LookupEnv, environ: os.Environ, executable: os.Executable,
 		newClaude: claudeAgent(readOnce(os.ReadFile)),

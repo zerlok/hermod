@@ -2,7 +2,6 @@ package claude
 
 import (
 	"errors"
-	"github.com/zerlok/hermod/internal/proxy"
 	"slices"
 	"strings"
 	"testing"
@@ -102,31 +101,6 @@ func TestAttachOptions(t *testing.T) {
 			}
 			if wantPlaces := tc.want == conversation; (len(req.Places) == 1) != wantPlaces {
 				t.Errorf("places = %d, want the transcripts' relay: %v", len(req.Places), wantPlaces)
-			}
-		})
-	}
-}
-
-func TestConnect(t *testing.T) {
-	cases := []struct {
-		name    string
-		version int
-		object  string
-		want    bool
-	}{
-		{"claude-agent-acp's answer", acpVersion, acpCapabilities, true},
-		{"the same, spaced and ordered otherwise", 1, `{"sessionCapabilities":{"resume":{},"list":{},"close":{}},"mcpCapabilities":{"sse":true,"http":true},"promptCapabilities":{"embeddedContext":true,"image":true},"loadSession":true}`, true},
-		{"another version", 2, acpCapabilities, false},
-		{"no session loading", 1, `{"loadSession":false}`, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			other, err := proxy.NewHandshake(tc.version, []byte(tc.object))
-			if err != nil {
-				t.Fatalf("NewHandshake() error: %v", err)
-			}
-			if got := (Agent{}).Connect().Equal(other); got != tc.want {
-				t.Errorf("Connect().Equal() = %v, want %v", got, tc.want)
 			}
 		})
 	}

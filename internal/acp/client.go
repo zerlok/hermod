@@ -2,9 +2,9 @@ package acp
 
 import (
 	"fmt"
+
 	"github.com/zerlok/hermod/internal/proxy"
 	"github.com/zerlok/hermod/internal/serder"
-	"time"
 )
 
 // SessionID is ACP's ID of a session, which session calls a chat.
@@ -43,7 +43,7 @@ func Standard() *Registry {
 	return r
 }
 
-// fromSession is a Result of session's in ACP's terms: what a request session
+// fromSession is a proxy Result in ACP's terms: what a request the proxy
 // answers itself is answered with.
 func fromSession(r proxy.Result) (any, error) {
 	switch r := r.(type) {
@@ -55,22 +55,6 @@ func fromSession(r proxy.Result) (any, error) {
 			return nil, fmt.Errorf("hermod: the agent's capabilities: %w", err)
 		}
 		return InitializeResult{ProtocolVersion: r.Handshake.Version(), AgentCapabilities: &caps, AuthMethods: []AuthMethod{}}, nil
-	case proxy.ListResult:
-		// A conversation's state is the agent program's own and has no place
-		// in ACP's list.
-		sessions := make([]SessionInfo, 0, len(r.Conversations))
-		for _, c := range r.Conversations {
-			info := SessionInfo{SessionID: SessionID(c.ID), Cwd: c.Dir}
-			if c.Title != "" {
-				info.Title = &c.Title
-			}
-			if !c.Updated.IsZero() {
-				updated := c.Updated.UTC().Format(time.RFC3339)
-				info.UpdatedAt = &updated
-			}
-			sessions = append(sessions, info)
-		}
-		return ListSessionsResult{Sessions: sessions}, nil
 	}
 	return nil, fmt.Errorf("hermod: no answer of ACP's is a %T", r)
 }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/zerlok/hermod/internal/proxy"
 	"io"
 	"os/exec"
 	"sort"
@@ -14,7 +13,9 @@ import (
 	"time"
 
 	"github.com/zerlok/hermod/internal/air"
+	"github.com/zerlok/hermod/internal/claude"
 	"github.com/zerlok/hermod/internal/envs"
+	"github.com/zerlok/hermod/internal/proxy"
 	"github.com/zerlok/hermod/internal/session"
 	"github.com/zerlok/hermod/internal/shell"
 	"github.com/zerlok/hermod/internal/shell/shelltest"
@@ -115,7 +116,10 @@ func (m *memLog) Close() error { m.closed = true; return nil }
 // process wrote.
 type recorder struct {
 	attached []session.AttachRequest
-	chats    []session.ChatRequest
+	chats    []proxy.Request
+	// servers are the agents a chat was served by: the Claude each answers
+	// for and what it was built with.
+	servers []builtServer
 	// received are the kinds of the messages the chat's client connection
 	// delivered while the core served it.
 	received   []proxy.Kind
@@ -127,6 +131,12 @@ type recorder struct {
 	stderr    bytes.Buffer
 	local     *workstation
 	stdin     io.Reader
+}
+
+// builtServer is one Server a command built for a chat.
+type builtServer struct {
+	agent claude.Agent
+	cfg   claude.ServerConfig
 }
 
 // streamName names which of the process's streams s is, "" for none and
@@ -186,8 +196,12 @@ func newApp(t *testing.T, s setup) (app, *recorder) {
 			}
 			return nil
 		},
-		chat: func(_ context.Context, opts ...session.ChatOption) error {
-			req := session.NewChatRequest(opts...)
+		newServer: func(ag claude.Agent, cfg claude.ServerConfig) proxy.Agent {
+			r.servers = append(r.servers, builtServer{agent: ag, cfg: cfg})
+			return claude.NewServer(ag, cfg)
+		},
+		chat: func(_ context.Context, opts ...proxy.Option) error {
+			req := proxy.NewRequest(opts...)
 			r.chats = append(r.chats, req)
 			for in := range req.Client.Receive() {
 				r.received = append(r.received, in.Message.Kind())

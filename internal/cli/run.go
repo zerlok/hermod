@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/zerlok/hermod/internal/proxy"
 	"io"
 	"log"
 	"path"
@@ -18,6 +17,7 @@ import (
 	"github.com/zerlok/hermod/internal/claude"
 	"github.com/zerlok/hermod/internal/envs"
 	"github.com/zerlok/hermod/internal/git"
+	"github.com/zerlok/hermod/internal/proxy"
 	"github.com/zerlok/hermod/internal/serder"
 	"github.com/zerlok/hermod/internal/session"
 	"github.com/zerlok/hermod/internal/shell"
@@ -116,15 +116,18 @@ func (a app) runChat(ctx context.Context, host string, teardown time.Duration) e
 	if err != nil {
 		return err
 	}
-	ag := a.remoteClaude(host)
 	logger := log.New(a.stderr, "", 0)
 	registry := acp.Standard()
 	air.Register(registry)
-	adapters := session.Adapters{
-		Remote: remote,
-		Local:  a.workspaceLocal(l.home, nil),
-		Agent:  ag,
-		Env:    envs.Parse(a.environ()),
+	server := a.newServer(a.remoteClaude(host), claude.ServerConfig{
+		ACP: registry,
+		Attach: []session.AttachOption{
+			session.WithRemote(remote),
+			session.WithLocal(a.workspaceLocal(l.home, nil)),
+			session.WithEnv(envs.Parse(a.environ())),
+			session.WithTeardown(a.teardown(teardown)),
+			session.WithLog(logger),
+		},
 		Identity: func(ctx context.Context, dir string) session.Identity {
 			id := git.Read(ctx, a.local, dir)
 			return session.Identity{Name: id.Name, Email: id.Email}
@@ -132,19 +135,13 @@ func (a app) runChat(ctx context.Context, host string, teardown time.Duration) e
 		MainWorktree: func(ctx context.Context, dir string) (string, string, bool) {
 			return git.MainWorktree(ctx, a.local, dir)
 		},
-		Connect: func(fromAdapter io.Reader, toAdapter io.Writer) proxy.Channel {
-			return acp.NewConn(ctx, fromAdapter, toAdapter, registry, acp.Agent, logger)
-		},
 		Errors: a.adapterLog(l.home),
 		Log:    logger,
-	}
+	})
 	return a.chat(ctx,
-		session.WithClient(acp.NewConn(ctx, a.stdin, a.stdout, registry, acp.Client, logger)),
-		session.WithChatAgent(ag, ag),
-		session.WithChatRemote(remote, adapters.Local),
-		session.WithChatAttach(adapters.Attach),
-		session.WithChatTeardown(a.teardown(teardown)),
-		session.WithChatLog(logger),
+		proxy.WithClient(acp.NewConn(ctx, a.stdin, a.stdout, registry, acp.Client, logger)),
+		proxy.WithAgent(server),
+		proxy.WithLog(logger),
 	)
 }
 
