@@ -86,9 +86,9 @@ type Conversation struct {
 // workspace: it runs in the workspace's server worker, in the workspace's
 // root, and the caller's Streams are joined to it as a line stream.
 type Server struct {
-	// Start starts the program on the host as the launch says, when no worker
-	// runs it.
-	Start func(ctx context.Context, host shell.Executor, launch agent.Launch) error
+	// Process is the program's process as the launch says, which a worker of
+	// the workspace starts when none runs it.
+	Process func(launch agent.Launch) (agent.Process, error)
 	// Ready is sent, once the caller's Streams reach the program, whether
 	// Start started it: a program that already ran was not.
 	Ready chan<- bool
@@ -246,8 +246,11 @@ func hostServer(ctx context.Context, req AttachRequest, s Server, ws *workspace.
 	started := false
 	err = carryOut(ctx, ws, key, act, func() error {
 		started = true
-		host := ws.Host(key, workspace.LineStream, identityRecord(req.Identity))
-		return s.Start(ctx, host, agent.Launch{Dir: remoteDir(ws, ws.Root()), Path: ws.PathMap().ToRemote, Env: req.Env})
+		p, err := s.Process(agent.Launch{Dir: remoteDir(ws, ws.Root()), Path: ws.PathMap().ToRemote, Env: req.Env})
+		if err != nil {
+			return err
+		}
+		return ws.Start(ctx, key, workspace.LineStream, process(p), req.Identity.record())
 	})
 	if err != nil {
 		return err
@@ -394,9 +397,9 @@ func left(ctx context.Context, err error) error {
 // startWorker starts the worker of key in req.Dir on a terminal. It first adds
 // the FS relays of the request's Places, connected and flushed so what the
 // start needs there, such as a conversation's transcripts, is on the remote.
-// A conversation's agent then starts it on the workspace's Host, its hooks
-// aimed at the client and its files placed in the worker's directory; a
-// command no agent runs is executed on the Host as given. It returns the
+// A conversation's agent then says its process, its hooks aimed at the client
+// and its files placed in the worker's directory, and the workspace starts it;
+// a command no agent runs is started as given. It returns the
 // hooks the agent's settings call, nil for none.
 func startWorker(ctx context.Context, req AttachRequest, ws *workspace.Workspace, key workspace.Key) (*hooks, error) {
 	for _, place := range req.Places {
@@ -409,9 +412,8 @@ func startWorker(ctx context.Context, req AttachRequest, ws *workspace.Workspace
 		}
 	}
 	if req.Conversation == nil {
-		host := ws.Host(key, workspace.Terminal, identityRecord(req.Identity))
-		_, err := shell.Run(ctx, host, shell.WithArgs(req.Args...), shell.WithDir(ws.PathMap().ToRemote(req.Dir)))
-		return nil, err
+		p := workspace.Process{Args: req.Args, Dir: ws.PathMap().ToRemote(req.Dir)}
+		return nil, ws.Start(ctx, key, workspace.Terminal, p, req.Identity.record())
 	}
 	client, err := clientOf(req, ws)
 	if err != nil {
@@ -423,12 +425,18 @@ func startWorker(ctx context.Context, req AttachRequest, ws *workspace.Workspace
 		placed = append(placed, workspace.File{Name: name, Content: content})
 		return path.Join(key.Dir(req.Remote.Home), name)
 	}
-	host := ws.Host(key, workspace.Terminal, func() (workspace.Record, error) {
-		rec, err := a.record()
-		rec.Files = append(placed, rec.Files...)
-		return rec, err
-	})
-	if err := req.Conversation.Agent.Start(ctx, host, launch(req, ws, a.aim, place)); err != nil {
+	p, err := req.Conversation.Agent.Process(launch(req, ws, a.aim, place))
+	if err != nil {
+		return nil, err
+	}
+	// The record is read once the agent's settings aimed their hooks, which
+	// decides what of the hooks it holds.
+	rec, err := a.record()
+	if err != nil {
+		return nil, err
+	}
+	rec.Files = append(placed, rec.Files...)
+	if err := ws.Start(ctx, key, workspace.Terminal, process(p), rec); err != nil {
 		return nil, err
 	}
 	return a.aimed(), nil
@@ -487,10 +495,9 @@ func (r AttachRequest) readCallerFile(name string) ([]byte, error) {
 	return r.ReadFile(name)
 }
 
-// identityRecord is the record of a worker given the developer's git
-// identity and nothing else, as a Host reads it.
-func identityRecord(id Identity) func() (workspace.Record, error) {
-	return func() (workspace.Record, error) { return id.record(), nil }
+// process is an agent's process as a worker of the workspace runs it.
+func process(p agent.Process) workspace.Process {
+	return workspace.Process{Args: p.Args, Dir: p.Dir, Vars: p.Env}
 }
 
 // readHook is the hook a look found recorded in the worker's directory.

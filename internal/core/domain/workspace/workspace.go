@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"slices"
 	"sync"
@@ -87,10 +88,11 @@ func (m Members) Worker(key Key) WorkerState {
 // are local leaves: the workspace runs Mutagen on them and wraps them in ssh
 // to reach the remote.
 type Remote struct {
-	Host string         // the ssh alias
-	Home string         // the remote user's home, absolute
-	Exec shell.Executor // changes a state; the dry-run leaf in a dry run
-	Read shell.Executor // only reads a state; always a real leaf
+	Host    string         // the ssh alias
+	Home    string         // the remote user's home, absolute
+	Exec    shell.Executor // changes a state; the dry-run leaf in a dry run
+	Read    shell.Executor // only reads a state; always a real leaf
+	Workers worker.Remote  // where the workspace's workers live
 }
 
 // Worktree is the linked git worktree a directory lies in, as git reports it.
@@ -567,14 +569,7 @@ func (w *Workspace) workersOf(ctx context.Context, workspace string) ([]worker.L
 	if err != nil {
 		return nil, err
 	}
-	return worker.List(ctx, w.workerRemote(), tag)
-}
-
-func (w *Workspace) workerRemote() worker.Remote {
-	return worker.Remote{
-		Exec: shell.NewSSH(w.remote.Exec, w.remote.Host),
-		Read: shell.NewSSH(w.remote.Read, w.remote.Host),
-	}
+	return w.remote.Workers.List(ctx, tag)
 }
 
 // AddFS adds the FS relay between place's two ends to the workspace, connects
@@ -647,9 +642,9 @@ func (w *Workspace) AddNet(ctx context.Context, port int, local string, filter r
 	return nil
 }
 
-// Record is what a worker started on a Host is given besides its command's
-// own: files for its directory, which only its process reads, and variables
-// added to its command's.
+// Record is what a worker is started with besides its process: files for its
+// directory, which only its process reads, and variables added to its
+// process's.
 type Record struct {
 	Files []File
 	Vars  envs.Vars
@@ -682,54 +677,21 @@ func (w *Workspace) Run(ctx context.Context, dir string, args []string, streams 
 	return err
 }
 
-// Host is the workstation the worker under key runs on, as a shell.Executor:
-// each command executed on it starts that worker as one of the workspace's,
-// with its stdio in form, in the command's directory, its variables and the
-// record's files written to the worker's directory and never on a command
-// line. Its Execution ends once the worker runs; the worker's stdio is not the
-// command's, so the command's streams are left unused. record is read when the
-// command executes, so it holds what the start's own command has decided by
-// then; an error from it fails the start before anything changes.
-func (w *Workspace) Host(key Key, form Form, record func() (Record, error)) shell.Executor {
-	return host{w: w, key: key, form: form, record: record}
-}
-
-type host struct {
-	w      *Workspace
-	key    worker.Key
-	form   worker.Form
-	record func() (Record, error)
-}
-
-func (h host) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
-	return shell.NewExecError(ctx, cmd, h.start(ctx, cmd))
-}
-
-func (h host) start(ctx context.Context, cmd shell.Command) error {
-	var rec Record
-	if h.record != nil {
-		var err error
-		if rec, err = h.record(); err != nil {
-			return err
-		}
-	}
-	tags, err := workerTags(h.w.name, h.w.local.Origin)
+// Start starts the worker under key as one of the workspace's, running p with
+// its stdio in form: p's variables and rec's go to the worker's directory with
+// rec's files, never on a command line. A worker that is not Absent is
+// refused, as worker.ErrPresent.
+func (w *Workspace) Start(ctx context.Context, key Key, form Form, p Process, rec Record) error {
+	tags, err := workerTags(w.name, w.local.Origin)
 	if err != nil {
 		return err
 	}
-	files := make([]worker.File, len(rec.Files))
-	for i, f := range rec.Files {
-		files[i] = worker.File{Name: f.Name, Content: []byte(f.Content.Reveal())}
+	var files []worker.File
+	for _, f := range rec.Files {
+		files = append(files, worker.File{Name: f.Name, Content: []byte(f.Content.Reveal())})
 	}
-	_, err = worker.Start(ctx, h.w.workerRemote(), worker.Spec{
-		Key:     h.key,
-		Dir:     cmd.Dir,
-		Command: cmd.Args,
-		Files:   files,
-		Vars:    cmd.Env.Merge(rec.Vars),
-		Tags:    tags,
-		Form:    h.form,
-	})
+	p.Vars = p.Vars.Merge(rec.Vars)
+	_, err = w.remote.Workers.Start(ctx, worker.Spec{Key: key, Process: p, Files: files, Tags: tags, Form: form})
 	return err
 }
 
@@ -754,23 +716,21 @@ func (w *Workspace) Join(ctx context.Context, key Key, form Form, streams Stream
 	if err := w.connect(ctx); err != nil {
 		return nil, err
 	}
-	stdio, err := worker.New(w.workerRemote(), key).Stdio(form)
+	stdio, err := w.remote.Workers.Of(key).Stdio(form)
 	if err != nil {
 		return nil, err
 	}
-	opts := []shell.SSHOption{shell.WithoutSharedMaster()}
 	var remote relay.Stdio
 	switch s := stdio.(type) {
 	case worker.Attach:
-		remote = relay.Terminal{Attach: s.Command}
-		opts = append(opts, shell.WithTty())
+		remote = relay.Terminal{Attach: stdioCommand{s.Command}}
 	case worker.Lines:
-		remote = relay.Lines{In: s.In, Out: s.Out, Err: s.Err}
+		remote = relay.Lines{In: stdioCommand{s.In}, Out: stdioCommand{s.Out}, Err: stdioCommand{s.Err}}
 	default:
 		return nil, fmt.Errorf("workspace: unhandled stdio %T", stdio)
 	}
 	name := ioName(w.remote.Host, key)
-	r := relay.NewIO(shell.NewSSH(w.remote.Exec, w.remote.Host, opts...), w.local.Locks, name, remote, streams)
+	r := relay.NewIO(w.local.Locks, name, remote, streams)
 	lease, err := r.Connect(ctx)
 	if err != nil {
 		r.Close()
@@ -856,13 +816,13 @@ func (t Teardown) Detach(w *Workspace) error {
 // Look reads in one call the state of the worker under key and the named
 // files of its directory.
 func (w *Workspace) Look(ctx context.Context, key Key, files ...string) (Look, error) {
-	return worker.New(w.workerRemote(), key).Look(ctx, files...)
+	return w.remote.Workers.Of(key).Look(ctx, files...)
 }
 
 // FreePort picks the first of candidates free on the remote and recorded in no
 // worker's file record, for a worker that listens on it.
 func (w *Workspace) FreePort(ctx context.Context, record string, candidates []int) (int, error) {
-	return worker.FreePort(ctx, w.workerRemote(), record, candidates)
+	return w.remote.Workers.FreePort(ctx, record, candidates)
 }
 
 // End ends the worker under key and keeps the leases this process holds, for
@@ -870,12 +830,12 @@ func (w *Workspace) FreePort(ctx context.Context, record string, candidates []in
 // worker is closed with SIGHUP, an Exited one removed, and an Absent one has
 // nothing to end.
 func (w *Workspace) End(ctx context.Context, key Key) error {
-	wk := worker.New(w.workerRemote(), key)
-	state, err := wk.State(ctx)
+	wk := w.remote.Workers.Of(key)
+	look, err := wk.Look(ctx)
 	if err != nil {
 		return err
 	}
-	return end(ctx, wk, state)
+	return end(ctx, wk, look.State)
 }
 
 // end ends wk, read in state.
@@ -909,13 +869,20 @@ func (w *Workspace) Close(ctx context.Context, key Key, teardown Teardown) error
 
 // close ends the worker under key, its relays connected first.
 func (w *Workspace) close(ctx context.Context, key Key) error {
-	wk := worker.New(w.workerRemote(), key)
-	state, err := wk.State(ctx)
-	if err != nil || state == worker.Absent {
+	wk := w.remote.Workers.Of(key)
+	look, err := wk.Look(ctx)
+	if err != nil || look.State == worker.Absent {
 		return err
 	}
 	if err := w.connect(ctx); err != nil {
 		return err
 	}
-	return end(ctx, wk, state)
+	return end(ctx, wk, look.State)
+}
+
+// stdioCommand is a command of a worker's stdio as an IO relay runs it.
+type stdioCommand struct{ c worker.Command }
+
+func (c stdioCommand) Start(ctx context.Context, tty *os.File, out, errOut io.Writer) relay.Started {
+	return c.c.Start(ctx, tty, out, errOut)
 }

@@ -242,10 +242,10 @@ stateDiagram-v2
 A conversation's state does not depend on whether anyone reads its output: a Running conversation with no reader
 stays Running and waits.
 
-The contract is behaviour: an agent lists the conversations of a directory, looks one up, starts or resumes one,
-says where the program keeps its transcripts, and reads and rewrites the hooks of its settings. Serving a chat
-client through the program's ACP adapter is a separate, optional contract. An agent performs every operation
-through an executor it is handed, and never learns which workstation that reaches.
+The contract is behaviour: an agent lists the conversations of a directory, looks one up, says the process that
+starts or resumes one, says where the program keeps its transcripts, and reads and rewrites the hooks of its
+settings. Serving a chat client through the program's ACP adapter is a separate, optional contract. An agent starts
+nothing itself: a worker the workspace hosts runs the process it says.
 
 ### Workstation
 
@@ -290,12 +290,13 @@ Each group of the [dependencies](#package-dependencies) is a directory: `cmd/`, 
 | `acp`       | adapters    | the ACP wire format: every message parsed in full into a type of its own, or rejected |
 | `air`       | adapters    | JetBrains Air's own facts: `acp.json`, the stand-in link, its hook endpoint, its own ACP messages |
 | `claude`    | adapters    | Claude Code: its command line, files, settings and ACP adapter                   |
-| `shell`     | adapters    | [Workstation](#workstation): where a command runs (local, ssh, login, tmux) and how (real or dry run); the only package that starts a process |
+| `shell`     | adapters    | [Workstation](#workstation): where a command runs (local, ssh, login) and how (real or dry run); the only package that starts a process |
+| `tmux`      | adapters    | the remote's workers as tmux sessions, reached over ssh, and the scripts each runs there |
 | `session`   | application | [Session](#session): decides from the agent's and the worker's states            |
 | `proxy`     | application | [Proxy](#proxy): between an ACP client and an agent, routing each chat           |
 | `workspace` | domain      | [Workspace](#workspace): the only package that puts relays and workers together, and names them |
 | `relay`     | domain      | [Relay](#relay) and its [leases](#leases)                                        |
-| `worker`    | domain      | [Worker](#worker): a tmux session's lifecycle                                    |
+| `worker`    | domain      | [Worker](#worker): its model, and the remote it needs as the `Remote` port       |
 | `agent`     | domain      | [Agent](#agent): the contract an agent program offers                            |
 | `pathmap`   | foundation  | the map between local and remote paths, on strings and JSON                      |
 | `serder`    | foundation  | values as bytes and back                                                         |
@@ -320,6 +321,7 @@ flowchart TD
         air
         claude
         sshconfig
+        tmux
         shell
     end
     subgraph core["Core"]
@@ -346,6 +348,7 @@ flowchart TD
     cmd --> air
     cmd --> claude
     cmd --> sshconfig
+    cmd --> tmux
     cmd --> session
     cmd --> proxy
     acp --> proxy
@@ -361,8 +364,8 @@ flowchart TD
     workspace --> relay
     workspace --> worker
     relay --> shell
-    worker --> shell
-    agent --> shell
+    tmux --> worker
+    tmux --> shell
     domain --> foundation
 ```
 

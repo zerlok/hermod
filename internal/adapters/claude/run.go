@@ -1,7 +1,6 @@
 package claude
 
 import (
-	"context"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -9,11 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/core/domain/agent"
 	"github.com/zerlok/hermod/internal/core/foundation/pathmap"
 	"github.com/zerlok/hermod/internal/core/foundation/secret"
-	"github.com/zerlok/hermod/internal/core/foundation/serder"
 )
 
 // The files a conversation's worker is given in its directory.
@@ -67,37 +64,33 @@ func declared(key string) bool {
 	return strings.HasPrefix(key, "CLAUDE_") || strings.HasPrefix(key, "ANTHROPIC_") || key == "MAX_THINKING_TOKENS"
 }
 
-// Start runs the conversation the Launch's arguments name through ex.
+// Process is the process of the conversation the Launch's arguments name.
 //
-// The command is the caller's argv with every local path mapped, run by
-// `claude` found on PATH where ex runs it, with no `--name` added: Claude's
+// It is the caller's argv with every local path mapped, run by `claude` found
+// on PATH where it runs, with no `--name` added: Claude's
 // session name is what the user sees. The documents `--settings` and
 // `--mcp-config` name, files or inline JSON, are placed in the worker's
 // directory through the Launch, their paths mapped, and the options name the
 // placed files, so a credential in them stays off the command line. The
 // settings' hooks are rewritten by the Launch's function first. Only the
 // variables Claude declares are taken from the caller's.
-func (a Agent) Start(ctx context.Context, ex shell.Executor, l agent.Launch) error {
+func (a Agent) Process(l agent.Launch) (agent.Process, error) {
 	r, err := a.read(l)
 	if err != nil {
-		return err
+		return agent.Process{}, err
 	}
 	if !r.settings.IsZero() {
 		doc, err := rewriteHooks(r.settings, l.Hook)
 		if err != nil {
-			return err
+			return agent.Process{}, err
 		}
 		r.settings = doc
 	}
 	args, err := r.command(l.Place)
 	if err != nil {
-		return err
+		return agent.Process{}, err
 	}
-	return run(ctx, ex,
-		shell.WithArgs(args...),
-		shell.WithDir(l.Dir),
-		shell.WithEnv(l.Env.SelectKeys(declared)),
-	)
+	return agent.Process{Args: args, Dir: l.Dir, Env: l.Env.SelectKeys(declared)}, nil
 }
 
 // Hooks are the `type: http` hooks of the settings the Launch's arguments
@@ -135,35 +128,15 @@ func (a Agent) read(l agent.Launch) (rewriter, error) {
 //go:embed adapter.sh
 var adapterScript string
 
-// Adapter runs Claude's ACP adapter through ex in the Launch's directory,
-// mapped. The adapter finds its Claude where it starts: the caller's own
+// Adapter is the process of Claude's ACP adapter, in the Launch's directory. The adapter finds its Claude where it starts: the caller's own
 // CLAUDE_CODE_EXECUTABLE names a path of the caller's and is never carried.
 // The adapter reads the transcripts where Claude keeps them there, and a
 // chat's settings come over ACP, so it is given no file.
-func (a Agent) Adapter(ctx context.Context, ex shell.Executor, l agent.Launch) error {
+func (a Agent) Adapter(l agent.Launch) (agent.Process, error) {
 	if !path.IsAbs(l.Dir) {
-		return fmt.Errorf("claude: directory %q is not absolute", l.Dir)
+		return agent.Process{}, fmt.Errorf("claude: directory %q is not absolute", l.Dir)
 	}
-	return run(ctx, ex,
-		shell.WithArgs("sh", "-c", adapterScript, "adapter"),
-		shell.WithDir(l.Dir),
-		shell.WithEnv(l.Env.SelectKeys(declared)),
-	)
-}
-
-// run executes a start command through ex to its end, with no input: the
-// started program's stdin is not the start command's. Its stderr is kept for
-// the error.
-func run(ctx context.Context, ex shell.Executor, opts ...shell.CommandOption) error {
-	var stderr string
-	_, err := shell.Run(ctx, ex, append(opts, shell.WithStderrDecode(serder.Strings, &stderr))...)
-	if err != nil {
-		if detail := strings.TrimSpace(stderr); detail != "" {
-			err = fmt.Errorf("%w: %s", err, detail)
-		}
-		return fmt.Errorf("claude: start: %w", err)
-	}
-	return nil
+	return agent.Process{Args: []string{"sh", "-c", adapterScript, "adapter"}, Dir: l.Dir, Env: l.Env.SelectKeys(declared)}, nil
 }
 
 // projectDirName is the name Claude gives a directory under

@@ -163,7 +163,7 @@ func TestAttachDecides(t *testing.T) {
 				}
 			}
 			if tc.worker != workspace.WorkerAbsent {
-				f.sessions[key] = &tmuxSession{state: tc.worker}
+				f.put(key, tc.worker, nil)
 			}
 			err := Attach(context.Background(), req)
 			if !matches(err, tc.wantErr) {
@@ -341,7 +341,7 @@ func TestAttachWorkerDirectory(t *testing.T) {
 			if err := Attach(context.Background(), req); err != nil {
 				t.Fatalf("Attach: %v", err)
 			}
-			if got := f.dirs[".hermod/s/"+convW]; !reflect.DeepEqual(got, tc.want) {
+			if got := f.dir(convW); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("worker's directory\n%q\nwant\n%q", got, tc.want)
 			}
 			if len(f.hooked) != 1 || !sameHooks(f.hooked[0], tc.wantHooks) {
@@ -436,8 +436,7 @@ func TestAttachNets(t *testing.T) {
 				}
 			}
 			if tc.worker != workspace.WorkerAbsent {
-				f.sessions[key] = &tmuxSession{state: tc.worker}
-				f.dirs[".hermod/s/"+key] = tc.recorded
+				f.put(key, tc.worker, tc.recorded)
 			}
 			if err := Attach(context.Background(), req); err != nil {
 				t.Fatalf("Attach: %v", err)
@@ -501,8 +500,7 @@ func TestRejoinHooks(t *testing.T) {
 			f := newFake()
 			ctx := context.Background()
 			req := conversation(f, AttachRequest{Remote: f.remote(), Local: testLocal(t), Dir: api, Teardown: unbounded}, tc.hooks...)
-			f.sessions[convW] = &tmuxSession{state: workspace.WorkerRunning}
-			f.dirs[".hermod/s/"+convW] = tc.recorded
+			f.put(convW, workspace.WorkerRunning, tc.recorded)
 			ws, err := workspace.Open(ctx, req.Remote, req.Local, req.Dir, workspace.Worktree{}, unbounded)
 			if err != nil {
 				t.Fatalf("Open: %v", err)
@@ -563,7 +561,7 @@ func TestAttachEnds(t *testing.T) {
 			defer cancel()
 			f := newFake()
 			f.attach, f.signal = tc.ending, cancel
-			f.sessions["edit"] = &tmuxSession{state: workspace.WorkerRunning}
+			f.put("edit", workspace.WorkerRunning, nil)
 			in := blocking(t)
 			if tc.eof {
 				in = strings.NewReader("")
@@ -578,7 +576,7 @@ func TestAttachEnds(t *testing.T) {
 			if got := f.changes(); !reflect.DeepEqual(got, tc.wantChanges) {
 				t.Errorf("changes %q, want %q", got, tc.wantChanges)
 			}
-			if _, ok := f.sessions["edit"]; !ok {
+			if !f.has("edit") {
 				t.Error("the worker is gone, want it running on")
 			}
 		})
@@ -596,7 +594,7 @@ func TestOpenFails(t *testing.T) {
 		})
 	}
 	server := func(ctx context.Context, f *fake, local workspace.Local, teardown workspace.Teardown) error {
-		return Serve(ctx, Server{Start: fakeAgent{f: f}.Adapter}, AttachRequest{
+		return Serve(ctx, Server{Process: fakeAgent{f: f}.Adapter}, AttachRequest{
 			Remote: f.remote(), Local: local, Dir: api,
 			Streams: workspace.Streams{In: strings.NewReader(""), Out: io.Discard}, Teardown: teardown,
 		})

@@ -79,7 +79,7 @@ type FS struct {
 func NewFS(exec, probe shell.Executor, locks string, roots Roots, name string, output io.Writer, labels ...Label) *FS {
 	if output != nil {
 		// Mutagen writes stdout and stderr at once, and output receives both.
-		output = shell.Synced(output)
+		output = synced(output)
 	}
 	f := &FS{exec: exec, probe: probe, roots: roots, name: name, output: output, labels: labels}
 	f.leases = newLeases(name, locks, false)

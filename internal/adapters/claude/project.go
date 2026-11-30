@@ -108,7 +108,7 @@ func (c *connection) attach(ctx context.Context, dir proxy.Path, hello proxy.Mes
 	}
 	go func() {
 		defer close(p.done)
-		p.err = s.deps.serve(actx, session.Server{Start: s.agent.Adapter, Ready: ready, Errors: s.cfg.Errors}, opts...)
+		p.err = s.deps.serve(actx, session.Server{Process: s.agent.Adapter, Ready: ready, Errors: s.cfg.Errors}, opts...)
 		_ = out.CloseWithError(io.EOF)
 		_ = in.Close()
 	}()

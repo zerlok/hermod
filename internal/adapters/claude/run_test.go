@@ -104,7 +104,7 @@ func (p *placer) place(name string, content secret.Token) string {
 	return workerDir + "/" + name
 }
 
-func TestStart(t *testing.T) {
+func TestProcess(t *testing.T) {
 	cases := []struct {
 		name      string
 		argv      []string
@@ -113,7 +113,6 @@ func TestStart(t *testing.T) {
 		noRead    bool              // the agent has no reader of the caller's files
 		noPlace   bool              // the Launch has no Place
 		hook      func(agent.Hook) (agent.Hook, bool)
-		fails     error // the executor's result
 		want      []string
 		wantFiles []string // the files placed, as name=content, in order
 		wantErr   error    // errAny for any error
@@ -236,13 +235,6 @@ func TestStart(t *testing.T) {
 			hook:    aim,
 			wantErr: errAny,
 		},
-		{
-			name:    "the start fails",
-			argv:    []string{"claude", "--session-id", uuid},
-			fails:   errFailed,
-			want:    []string{"claude", "--session-id", uuid},
-			wantErr: errFailed,
-		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -250,7 +242,6 @@ func TestStart(t *testing.T) {
 			if dir == "" {
 				dir = localDir
 			}
-			ex := answering("", tc.fails)
 			p := &placer{}
 			launch := launchIn(t, dir, tc.local)
 			launch.Args, launch.Hook, launch.Place = tc.argv, tc.hook, p.place
@@ -260,34 +251,24 @@ func TestStart(t *testing.T) {
 			if tc.noPlace {
 				launch.Place = nil
 			}
-			err := New(Config{}).Start(context.Background(), ex, launch)
+			got, err := New(Config{}).Process(launch)
 			if !matches(err, tc.wantErr) {
-				t.Fatalf("Start() error = %v, want %v", err, tc.wantErr)
+				t.Fatalf("Process() error = %v, want %v", err, tc.wantErr)
 			}
 			if err != nil && strings.Contains(err.Error(), credential) {
-				t.Errorf("Start() error shows a credential: %v", err)
+				t.Errorf("Process() error shows a credential: %v", err)
 			}
 			if !reflect.DeepEqual(p.got, tc.wantFiles) {
 				t.Errorf("placed =\n %q\nwant\n %q", p.got, tc.wantFiles)
 			}
-			if tc.want == nil {
-				if len(ex.Snapshot().Commands()) != 0 {
-					t.Errorf("executed %q, want nothing", ex.Snapshot().Args())
-				}
-				return
+			if !reflect.DeepEqual(got.Args, tc.want) {
+				t.Errorf("command =\n %q\nwant\n %q", got.Args, tc.want)
 			}
-			if len(ex.Snapshot().Commands()) != 1 {
-				t.Fatalf("executed %q, want one command", ex.Snapshot().Args())
+			if strings.Contains(strings.Join(got.Args, " "), credential) {
+				t.Errorf("the command line shows a credential: %q", got.Args)
 			}
-			cmd := ex.Snapshot().Commands()[0]
-			if !reflect.DeepEqual(cmd.Args, tc.want) {
-				t.Errorf("command =\n %q\nwant\n %q", cmd.Args, tc.want)
-			}
-			if strings.Contains(strings.Join(cmd.Args, " "), credential) {
-				t.Errorf("the command line shows a credential: %q", cmd.Args)
-			}
-			if cmd.Dir != remoteDir {
-				t.Errorf("directory %q, want %q", cmd.Dir, remoteDir)
+			if tc.want != nil && got.Dir != remoteDir {
+				t.Errorf("directory %q, want %q", got.Dir, remoteDir)
 			}
 		})
 	}
@@ -296,14 +277,13 @@ func TestStart(t *testing.T) {
 func TestAdapter(t *testing.T) {
 	start := []string{"sh", "-c", adapterScript, "adapter"}
 	cases := []struct {
-		name       string
-		dir        string
-		env        envs.Vars
-		startFails error
-		want       [][]string
-		wantDir    string
-		wantEnv    envs.Vars
-		wantErr    error
+		name    string
+		dir     string
+		env     envs.Vars
+		want    []string
+		wantDir string
+		wantEnv envs.Vars
+		wantErr error
 	}{
 		{
 			name: "in the workspace's root, mapped, with Claude's variables",
@@ -312,19 +292,11 @@ func TestAdapter(t *testing.T) {
 				envs.VarPlain("CLAUDE_CODE_EXECUTABLE", "/home/me/bin/claude"),
 				envs.VarSecret("ANTHROPIC_API_KEY", credential),
 			),
-			want:    [][]string{start},
+			want:    start,
 			wantDir: remoteDir,
 			wantEnv: envs.New(
 				envs.VarSecret("ANTHROPIC_API_KEY", credential),
 			),
-		},
-		{
-			name:       "the start fails",
-			dir:        localDir,
-			startFails: errFailed,
-			want:       [][]string{start},
-			wantDir:    remoteDir,
-			wantErr:    errFailed,
 		},
 		{
 			name:    "a relative directory",
@@ -334,24 +306,20 @@ func TestAdapter(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ex := answering("", tc.startFails)
 			launch := launchIn(t, tc.dir, nil)
 			launch.Env = tc.env
-			err := New(Config{}).Adapter(context.Background(), ex, launch)
+			got, err := New(Config{}).Adapter(launch)
 			if !matches(err, tc.wantErr) {
 				t.Fatalf("Adapter() error = %v, want %v", err, tc.wantErr)
 			}
-			if !reflect.DeepEqual(ex.Snapshot().Args(), tc.want) {
-				t.Fatalf("executed %q, want %q", ex.Snapshot().Args(), tc.want)
+			if !reflect.DeepEqual(got.Args, tc.want) {
+				t.Fatalf("process %q, want %q", got.Args, tc.want)
 			}
-			if len(ex.Snapshot().Commands()) != 1 {
-				return
+			if got.Dir != tc.wantDir {
+				t.Errorf("directory %q, want %q", got.Dir, tc.wantDir)
 			}
-			if ex.Snapshot().Commands()[0].Dir != tc.wantDir {
-				t.Errorf("directory %q, want %q", ex.Snapshot().Commands()[0].Dir, tc.wantDir)
-			}
-			if got := ex.Snapshot().Commands()[0].Env; !reflect.DeepEqual(got, tc.wantEnv) {
-				t.Errorf("variables %q, want %q", got, tc.wantEnv)
+			if !reflect.DeepEqual(got.Env, tc.wantEnv) {
+				t.Errorf("variables %q, want %q", got.Env, tc.wantEnv)
 			}
 		})
 	}
@@ -464,17 +432,18 @@ func TestDeclaredVars(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			launch := launchIn(t, localDir, nil)
 			launch.Args, launch.Env = []string{"claude", "--session-id", uuid}, tc.env
-			ex := answering("", nil)
 			a := New(Config{})
-			if err := a.Start(context.Background(), ex, launch); err != nil {
-				t.Fatalf("Start() error: %v", err)
+			conversation, err := a.Process(launch)
+			if err != nil {
+				t.Fatalf("Process() error: %v", err)
 			}
-			if err := a.Adapter(context.Background(), ex, launch); err != nil {
+			adapter, err := a.Adapter(launch)
+			if err != nil {
 				t.Fatalf("Adapter() error: %v", err)
 			}
-			for i, want := range []envs.Vars{tc.want, tc.want} {
-				if got := ex.Snapshot().Commands()[i].Env; !reflect.DeepEqual(got, want) {
-					t.Errorf("start %d: variables %q, want %q", i, got, want)
+			for i, got := range []envs.Vars{conversation.Env, adapter.Env} {
+				if !reflect.DeepEqual(got, tc.want) {
+					t.Errorf("start %d: variables %q, want %q", i, got, tc.want)
 				}
 			}
 		})

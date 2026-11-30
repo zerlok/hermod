@@ -102,7 +102,7 @@ func TestServe(t *testing.T) {
 			f.listFails = tc.listFails
 			f.streamWaits = tc.waits
 			if tc.worker != workspace.WorkerAbsent {
-				f.sessions[key] = &tmuxSession{state: tc.worker}
+				f.put(key, tc.worker, nil)
 			}
 			local := testLocal(t)
 			base := []AttachOption{WithRemote(f.remote()), WithLocal(local), WithDir(api, workspace.Worktree{}), WithTeardown(unbounded)}
@@ -111,7 +111,7 @@ func TestServe(t *testing.T) {
 				ready := make(chan bool, 1)
 				done := make(chan error, 1)
 				go func() {
-					done <- Serve(ctx, Server{Start: fakeAgent{f: f}.Adapter, Ready: ready}, append(base,
+					done <- Serve(ctx, Server{Process: fakeAgent{f: f}.Adapter, Ready: ready}, append(base,
 						WithStreams(workspace.Streams{In: strings.NewReader(""), Out: io.Discard}))...)
 				}()
 				<-ready
@@ -125,7 +125,7 @@ func TestServe(t *testing.T) {
 			fromServer, out := io.Pipe()
 			done := make(chan error, 1)
 			go func() {
-				done <- Serve(ctx, Server{Start: fakeAgent{f: f}.Adapter, Ready: ready}, append(base,
+				done <- Serve(ctx, Server{Process: fakeAgent{f: f}.Adapter, Ready: ready}, append(base,
 					WithStreams(workspace.Streams{In: in, Out: out}))...)
 				_ = out.Close()
 				_ = in.Close()
@@ -198,12 +198,12 @@ func TestAttachServerErrors(t *testing.T) {
 			key := adapterKeyOf(t, api)
 			f := newFake()
 			f.adapterSays = says
-			f.sessions[key] = &tmuxSession{state: workspace.WorkerRunning}
+			f.put(key, workspace.WorkerRunning, nil)
 			var (
 				logged strings.Builder
 				opened = map[string]*errLog{}
 			)
-			server := Server{Start: fakeAgent{f: f}.Adapter}
+			server := Server{Process: fakeAgent{f: f}.Adapter}
 			if tc.errors {
 				server.Errors = func(k workspace.Key) (io.WriteCloser, error) {
 					if tc.openFails {

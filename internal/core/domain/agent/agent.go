@@ -1,11 +1,9 @@
 // Package agent declares the contract of an agent program as behaviour: the
 // operations the core asks of it, and the values they answer with. An agent
-// performs every operation itself, through the shell.Executor it is built with
-// or the one it is handed to start a conversation, so one agent may run
-// commands while another reads a database. It is handed executors, and the
-// paths and files of its caller through the Launch, and never learns which
-// workstation an executor reaches, how a path is carried, or where the caller
-// is.
+// reads conversations itself, however its program keeps them, and says what
+// process starts one, which its caller runs where it hosts it. It is handed
+// the paths and files of its caller through the Launch, and never learns how
+// a path is carried, where the caller is, or where the process runs.
 package agent
 
 import (
@@ -14,7 +12,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/core/foundation/envs"
 	"github.com/zerlok/hermod/internal/core/foundation/secret"
 )
@@ -27,9 +24,9 @@ type Agent interface {
 	// Lookup is one conversation: its directory and state. A conversation
 	// the program does not have is ErrUnknown.
 	Lookup(ctx context.Context, id string) (Conversation, error)
-	// Start starts or resumes the conversation the Launch's arguments name,
-	// through ex, and returns once ex has started it.
-	Start(ctx context.Context, ex shell.Executor, launch Launch) error
+	// Process is the process that starts or resumes the conversation the
+	// Launch's arguments name.
+	Process(launch Launch) (Process, error)
 	// Hooks are the hooks of the Launch's settings, read without starting
 	// anything, in the order a start hands them to the Launch's Hook.
 	Hooks(launch Launch) ([]Hook, error)
@@ -62,6 +59,14 @@ type Launch struct {
 	// returns its path there, so a command names its files with every path
 	// resolved and carries no secret on its command line.
 	Place func(name string, content secret.Token) (path string)
+}
+
+// Process is a process an agent starts in: its program and arguments, where
+// it runs, and the variables it is given.
+type Process struct {
+	Args []string
+	Dir  string
+	Env  envs.Vars
 }
 
 // Hook is one hook of an agent's settings: a URL the program calls, and the

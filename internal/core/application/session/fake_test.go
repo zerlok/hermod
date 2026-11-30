@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"path"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +17,7 @@ import (
 	"github.com/zerlok/hermod/internal/core/domain/relay/relaytest"
 	"github.com/zerlok/hermod/internal/core/domain/worker/workertest"
 	"github.com/zerlok/hermod/internal/core/domain/workspace"
+	"github.com/zerlok/hermod/internal/core/foundation/envs"
 	"github.com/zerlok/hermod/internal/core/foundation/pathmap"
 	"github.com/zerlok/hermod/internal/core/foundation/secret"
 )
@@ -45,12 +45,6 @@ type mutagenSession struct {
 	labels      map[string]string
 }
 
-// tmuxSession is one tmux session on the fake remote.
-type tmuxSession struct {
-	state workspace.WorkerState
-	tags  map[string]string
-}
-
 // ending is how a joined terminal ends.
 type ending int
 
@@ -62,17 +56,15 @@ const (
 	killed                // the process is signalled and its ssh fails as the signal kills it
 )
 
-// fake plays the local workstation's Mutagen and, over ssh, the remote's tmux
-// as the worker scripts drive it, the agent program's probe and a one-shot
-// call. It records every command that changes a state as one line, naming an
-// FS relay by its local end.
+// fake plays the local workstation's Mutagen and, over ssh, the remote's
+// forwards and a one-shot call, and holds the remote's workers. It records
+// every change of a state as one line, naming an FS relay by its local end.
 type fake struct {
 	mu           sync.Mutex
 	syncs        map[string]*mutagenSession
-	sessions     map[string]*tmuxSession
-	dirs         map[string]map[string]string // the workers' directories under the remote home
-	listFails    bool                         // Mutagen cannot list its sessions
-	flushFails   bool                         // Mutagen fails the next flush
+	workers      *workertest.Remote
+	listFails    bool // Mutagen cannot list its sessions
+	flushFails   bool // Mutagen fails the next flush
 	attach       ending
 	signal       context.CancelFunc   // stops the session when a joined terminal signals
 	forwardFails bool                 // a forward's remote port is taken
@@ -82,10 +74,8 @@ type fake struct {
 	queryGarbled bool                 // the agent program's listing and lookup answer what cannot be read
 	hooked       [][]agent.Hook       // the hooks each start of the agent's rewrote, as the Launch's function left them
 	placed       []string             // the paths the Launch's Place gave the agent's files, in order
-	workersFail  bool                 // tmux cannot list its sessions
 	streamWaits  bool                 // a joined line stream serves until it is stopped, rather than ending at once
 	adapterSays  string               // what a joined line stream's process wrote to its stderr
-	forms        map[string]string    // the form each worker was started in, by key
 	joins        []string             // the form of each join, in order
 	ran          []string
 	cut          []string // the changes run with their context already ended
@@ -93,10 +83,58 @@ type fake struct {
 }
 
 func newFake() *fake {
-	return &fake{
-		syncs: map[string]*mutagenSession{}, sessions: map[string]*tmuxSession{},
-		dirs: map[string]map[string]string{}, forms: map[string]string{},
+	f := &fake{syncs: map[string]*mutagenSession{}, workers: &workertest.Remote{}}
+	f.workers.Changed = f.changed
+	f.workers.Joined = f.joinStdio
+	return f
+}
+
+// changed records a worker's change. A start records the files it writes
+// into the worker's directory, its variables first as the env file, then the
+// start in its directory; the env file lists the variables as the process
+// sources them.
+func (f *fake) changed(c workertest.Change) {
+	if c.Op == "start" {
+		var env strings.Builder
+		for v := range c.Spec.Process.Vars.Items() {
+			env.WriteString("export " + v.Render(envs.Value.Reveal) + "\n")
+		}
+		w, _ := f.workers.Get(c.Key)
+		w.Files["env"] = env.String()
+		f.workers.Put(c.Key, w)
+		names := []string{"write", "env"}
+		for _, file := range c.Spec.Files {
+			names = append(names, file.Name)
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.record(names...)
+		f.record("start in", c.Spec.Process.Dir, c.Key)
+		return
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record(c.Op, c.Key)
+}
+
+// put puts a worker under key in state, its directory holding files.
+func (f *fake) put(key string, state workspace.WorkerState, files map[string]string) {
+	f.workers.Put(key, workertest.Worker{State: state, Files: files})
+}
+
+// dir is the directory of the worker under key, nil when there is none.
+func (f *fake) dir(key string) map[string]string {
+	w, ok := f.workers.Get(key)
+	if !ok {
+		return nil
+	}
+	return w.Files
+}
+
+// has reports whether a worker is under key.
+func (f *fake) has(key string) bool {
+	_, ok := f.workers.Get(key)
+	return ok
 }
 
 // unbounded is a teardown no deadline cuts.
@@ -105,7 +143,7 @@ func unbounded() (context.Context, context.CancelFunc) {
 }
 
 func (f *fake) remote() workspace.Remote {
-	return workspace.Remote{Host: testHost, Home: testRemoteHome, Exec: f, Read: f}
+	return workspace.Remote{Host: testHost, Home: testRemoteHome, Exec: f, Read: f, Workers: f.workers}
 }
 
 func testLocal(t *testing.T) workspace.Local {
@@ -136,7 +174,7 @@ type play func(ctx context.Context, in io.Reader, out, errOut io.Writer) error
 func (f *fake) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
 	var p play
 	if args := cmd.Args; len(args) > 0 && args[0] == "ssh" {
-		p = f.onRemote(workertest.Words(args[len(args)-1]), forwarded(args))
+		p = f.onRemote(shelltest.Words(args[len(args)-1]), forwarded(args))
 	} else {
 		p = f.onLocal(args)
 	}
@@ -250,15 +288,9 @@ func (f *fake) list(rest []string, out, errOut io.Writer) error {
 func (f *fake) onRemote(words []string, port string) play {
 	switch {
 	case len(words) == 5 && words[0] == "sh" && words[2] == `exec "$SHELL" -lc "$1"`:
-		return f.oneShot(workertest.Words(words[4]))
+		return f.oneShot(shelltest.Words(words[4]))
 	}
-	switch c, isWorker := workertest.Read(words); {
-	case isWorker && c.Script == "act":
-		return f.act(c)
-	case isWorker && c.Script == "write":
-		return f.write(c.Args[0], c.Args[1:])
-	case isWorker && c.Script == "keep":
-		return f.keep(c)
+	switch {
 	case len(words) == 3 && words[0] == "sh" && strings.HasPrefix(words[2], "echo hermod-net-ready"):
 		return f.forward(port)
 	}
@@ -297,140 +329,31 @@ func (f *fake) forward(port string) play {
 	}
 }
 
-// write makes a staging directory of the files on stdin.
-func (f *fake) write(staging string, pairs []string) play {
-	return func(_ context.Context, in io.Reader, _, _ io.Writer) error {
-		b, _ := io.ReadAll(in)
+// joinStdio plays one command of a joined stdio: a terminal ends as the fake
+// was told, a line stream's feed marks the join, and its stderr log delivers
+// what its process wrote there.
+func (f *fake) joinStdio(ctx context.Context, j workertest.Join) error {
+	switch j.Stream {
+	case "attach":
 		f.mu.Lock()
-		defer f.mu.Unlock()
-		files := map[string]string{}
-		names := []string{"write"}
-		for i := 0; i+1 < len(pairs); i += 2 {
-			n, _ := strconv.Atoi(pairs[i+1])
-			files[pairs[i]], b = string(b[:n]), b[n:]
-			names = append(names, pairs[i])
-		}
-		f.dirs[staging] = files
-		f.record(names...)
-		return nil
-	}
-}
-
-// keep starts a worker as keep.sh does.
-func (f *fake) keep(c workertest.Command) play {
-	return func(_ context.Context, in io.Reader, _, _ io.Writer) error {
-		_, _ = io.Copy(io.Discard, in)
+		f.joins = append(f.joins, workspace.Terminal.String())
+		f.mu.Unlock()
+		return f.join(ctx)
+	case "err":
 		f.mu.Lock()
-		defer f.mu.Unlock()
-		name := c.Session
-		if _, ok := f.sessions[name]; ok {
-			return exitError(c.Refused)
-		}
-		f.sessions[name] = &tmuxSession{state: workspace.WorkerRunning, tags: c.Start.Tags}
-		f.dirs[c.Start.WorkerDir] = f.dirs[c.Start.Staging]
-		delete(f.dirs, c.Start.Staging)
-		f.forms[name] = c.Start.Form
-		f.record("start in", c.Start.Dir, name)
-		return nil
+		says := f.adapterSays
+		f.mu.Unlock()
+		_, _ = io.WriteString(j.Out, says)
 	}
-}
-
-// act plays one operation of act.sh.
-func (f *fake) act(c workertest.Command) play {
-	return func(ctx context.Context, _ io.Reader, out, _ io.Writer) error {
-		switch c.Op {
-		case "attach":
-			f.mu.Lock()
-			f.joins = append(f.joins, workspace.Terminal.String())
-			f.mu.Unlock()
-			return f.join(ctx)
-		case "feed", "log":
-			if c.Op == "log" && path.Base(c.Args[1]) == "err.log" {
-				f.mu.Lock()
-				says := f.adapterSays
-				f.mu.Unlock()
-				_, _ = io.WriteString(out, says)
-			}
-			return f.stream(ctx, c.Op)
-		}
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		switch c.Op {
-		case "list":
-			if f.workersFail {
-				return exitError(c.Failed)
-			}
-			var names []string
-			for name := range f.sessions {
-				names = append(names, name)
-			}
-			sort.Strings(names)
-			var listed []workertest.Listed
-			for _, name := range names {
-				s := f.sessions[name]
-				tags := s.tags
-				if tags == nil {
-					tags = map[string]string{}
-					for _, o := range c.Listed {
-						tags[o] = f.workspaceOf()
-					}
-				}
-				listed = append(listed, workertest.Listed{Name: name, Dead: s.state == workspace.WorkerExited, Tags: tags})
-			}
-			_, _ = io.WriteString(out, c.List(listed))
-		case "look":
-			state := "absent"
-			if s, ok := f.sessions[c.Session]; ok {
-				state = dead(s.state)
-			}
-			_, _ = fmt.Fprintf(out, "state %s\n", state)
-			for _, name := range c.Look.Files {
-				if content, ok := f.dirs[c.Look.WorkerDir][name]; ok {
-					_, _ = fmt.Fprintf(out, "file %s %d\n%s", name, len(content), content)
-				}
-			}
-			_, _ = fmt.Fprintln(out, "end")
-		case "port":
-			_, _ = fmt.Fprintln(out, c.Ports[0])
-		case "close":
-			name := c.Session
-			if s, ok := f.sessions[name]; ok && s.state == workspace.WorkerExited {
-				return exitError(c.Refused)
-			}
-			delete(f.sessions, name)
-			f.record("close", name)
-		case "remove":
-			name := c.Session
-			if s, ok := f.sessions[name]; ok && s.state == workspace.WorkerRunning {
-				return exitError(c.Refused)
-			}
-			delete(f.sessions, name)
-			f.record("remove", name)
-		}
-		return nil
-	}
-}
-
-// workspaceOf is the workspace of the FS relays there, which a worker a test
-// made without tags belongs to.
-func (f *fake) workspaceOf() string {
-	var names []string
-	for _, s := range f.syncs {
-		names = append(names, s.labels["hermod-workspace"])
-	}
-	sort.Strings(names)
-	if len(names) == 0 {
-		return "-"
-	}
-	return names[0]
+	return f.stream(ctx, j.Stream)
 }
 
 // stream is one command of a joined line stream: the feed of its FIFO, which
 // marks the join, or the read of one of its logs. Each ends at once, as for a
 // process that ended, unless the fake serves the stream until it is stopped.
-func (f *fake) stream(ctx context.Context, op string) error {
+func (f *fake) stream(ctx context.Context, stream string) error {
 	f.mu.Lock()
-	if op == "feed" {
+	if stream == "in" {
 		f.joins = append(f.joins, workspace.LineStream.String())
 	}
 	waits := f.streamWaits
@@ -450,9 +373,11 @@ func (f *fake) joined() []string {
 
 // startedForm is the form the worker of key was started in, "" for none.
 func (f *fake) startedForm(key string) string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.forms[key]
+	spec, ok := f.workers.Started(key)
+	if !ok {
+		return ""
+	}
+	return spec.Form.String()
 }
 
 // join is a joined terminal, ending as the fake was told.
@@ -476,18 +401,10 @@ func (f *fake) join(ctx context.Context) error {
 	return nil
 }
 
-func dead(s workspace.WorkerState) string {
-	if s == workspace.WorkerExited {
-		return "1"
-	}
-	return "0"
-}
-
-// fakeAgent answers from the conversations of its fake remote, and starts a
-// conversation by executing its arguments, mapped, on the executor it is
-// handed, with the variables named AGENT_*, after its hooks went through the
-// Launch's function and its files were placed, by name, through the Launch's
-// Place.
+// fakeAgent answers from the conversations of its fake remote, and says a
+// conversation's process is its arguments, mapped, with the variables named
+// AGENT_*, after its hooks went through the Launch's function and its files
+// were placed, by name, through the Launch's Place.
 type fakeAgent struct {
 	f          *fake
 	stateRoot  string       // where it keeps every directory's conversations
@@ -539,9 +456,9 @@ func (a fakeAgent) stateDir(dir string) string {
 	return path.Join(a.stateRoot, strings.ReplaceAll(dir, "/", "-"))
 }
 
-func (a fakeAgent) Start(ctx context.Context, ex shell.Executor, l agent.Launch) error {
+func (a fakeAgent) Process(l agent.Launch) (agent.Process, error) {
 	if a.startFails != nil {
-		return a.startFails
+		return agent.Process{}, a.startFails
 	}
 	var hooked []agent.Hook
 	for _, h := range a.hooks {
@@ -565,7 +482,7 @@ func (a fakeAgent) Start(ctx context.Context, ex shell.Executor, l agent.Launch)
 	a.f.hooked = append(a.f.hooked, hooked)
 	a.f.placed = append(a.f.placed, placed...)
 	a.f.mu.Unlock()
-	return a.run(ctx, ex, append(args, placed...), l)
+	return a.process(append(args, placed...), l), nil
 }
 
 type file struct{ name, content string }
@@ -577,15 +494,14 @@ func (a fakeAgent) Hooks(agent.Launch) ([]agent.Hook, error) {
 	return a.hooks, nil
 }
 
-func (a fakeAgent) Adapter(ctx context.Context, ex shell.Executor, l agent.Launch) error {
-	return a.run(ctx, ex, []string{"adapter"}, l)
+func (a fakeAgent) Adapter(l agent.Launch) (agent.Process, error) {
+	return a.process([]string{"adapter"}, l), nil
 }
 
-func (a fakeAgent) run(ctx context.Context, ex shell.Executor, args []string, l agent.Launch) error {
-	_, err := shell.RunText(ctx, ex, shell.Command{
+func (a fakeAgent) process(args []string, l agent.Launch) agent.Process {
+	return agent.Process{
 		Args: args,
 		Dir:  l.Dir,
 		Env:  l.Env.SelectKeys(func(key string) bool { return strings.HasPrefix(key, "AGENT_") }),
-	})
-	return err
+	}
 }

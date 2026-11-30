@@ -9,8 +9,6 @@ import (
 	"io"
 	"os"
 	"sync"
-
-	"github.com/zerlok/hermod/internal/adapters/shell"
 )
 
 // Stdio is how an IO relay reaches one remote process's stdio: a Terminal or
@@ -21,7 +19,7 @@ type Stdio interface{ isStdio() }
 // relay copies the local streams to and from that command both ways. A local
 // input that is a file, the caller's terminal, is the command's own stdin.
 type Terminal struct {
-	Attach shell.Command
+	Attach Command
 }
 
 // Lines is the stdio of a line-stream process, which reads a FIFO and appends
@@ -29,9 +27,28 @@ type Terminal struct {
 // their stdout until the process ends, or until their stdin, which the relay
 // holds open while it serves, ends.
 type Lines struct {
-	In  shell.Command
-	Out shell.Command
-	Err shell.Command
+	In  Command
+	Out Command
+	Err Command
+}
+
+// Command is one remote command of a stdio.
+type Command interface {
+	// Start runs the command with its stdout and stderr written to out and
+	// errOut, either of which may be nil to discard. Its stdin is tty when that
+	// is set, the caller's terminal; otherwise the Started's Stdin, which the
+	// relay writes and closes.
+	Start(ctx context.Context, tty *os.File, out, errOut io.Writer) Started
+}
+
+// Started is a started Command.
+type Started interface {
+	// Stdin is the command's input, nil when Start was given a tty.
+	Stdin() io.WriteCloser
+	// Done is closed once the command ended and its streams with it.
+	Done() <-chan struct{}
+	// Wait waits for Done and is nil when the command succeeded.
+	Wait() error
 }
 
 func (Terminal) isStdio() {}
@@ -49,20 +66,19 @@ type Streams struct {
 // remote stdio buffers while nothing is attached, so the relay has nothing to
 // make or settle, only copying to serve.
 type IO struct {
-	ex     shell.Executor
 	remote Stdio
 	local  Streams
 	input  *input
 	leases leases
 }
 
-// NewIO is the IO relay named name between the remote stdio, whose commands
-// run on ex, and the local streams; the lock files of its leases are in locks.
+// NewIO is the IO relay named name between the remote stdio and the local
+// streams; the lock files of its leases are in locks.
 // A line stream has a single reader, so a second lease on it is refused with
 // ErrInUse.
-func NewIO(ex shell.Executor, locks, name string, remote Stdio, local Streams) *IO {
+func NewIO(locks, name string, remote Stdio, local Streams) *IO {
 	_, lines := remote.(Lines)
-	r := &IO{ex: ex, remote: remote, local: local, input: newInput(local.In, lines)}
+	r := &IO{remote: remote, local: local, input: newInput(local.In, lines)}
 	r.leases = newLeases(name, locks, lines)
 	return r
 }
@@ -90,34 +106,24 @@ func (r *IO) serve(ctx context.Context) (*serving, error) {
 	// own command. A nil writer is the null device.
 	var errOut io.Writer
 	if r.local.Err != nil {
-		errOut = shell.Synced(r.local.Err)
+		errOut = synced(r.local.Err)
 	}
 	tty, isFile := r.local.In.(*os.File)
 	switch remote := r.remote.(type) {
 	case Terminal:
 		if isFile {
-			// ssh puts a terminal in raw mode, and gives the remote a pty and its
-			// size, only when its own stdin is that terminal: a local input that
+			// A remote command gives the process a terminal, its size and raw
+			// mode only when its own stdin is that terminal: a local input that
 			// is a file is the attach's own, never copied, and the attach ends
 			// when it leaves.
-			ex := r.ex.Exec(ctx, shell.NewCommand(
-				remote.Attach,
-				shell.WithStdinReader(tty),
-				shell.WithStdoutWriter(r.local.Out),
-				shell.WithStderrWriter(errOut),
-			))
+			ex := remote.Attach.Start(ctx, tty, r.local.Out, errOut)
 			srv.run(func() error { return ended(ex.Wait()) })
 			return srv, nil
 		}
 		// Any other input is fed from the relay's own reader, which outlives
 		// each serving.
 		r.input.start()
-		ex := r.ex.Exec(ctx, shell.NewCommand(
-			remote.Attach,
-			shell.WithStdinPipe(),
-			shell.WithStdoutWriter(r.local.Out),
-			shell.WithStderrWriter(errOut),
-		))
+		ex := remote.Attach.Start(ctx, nil, r.local.Out, errOut)
 		srv.run(func() error { return ended(ex.Wait()) })
 		srv.run(func() error {
 			left, _ := r.input.copyTo(ctx, ex.Stdin())
@@ -133,11 +139,11 @@ func (r *IO) serve(ctx context.Context) (*serving, error) {
 		})
 	case Lines:
 		r.input.start()
-		inEx := r.ex.Exec(ctx, shell.NewCommand(remote.In, shell.WithStdinPipe(), shell.WithStderrWriter(errOut)))
+		inEx := remote.In.Start(ctx, nil, nil, errOut)
 		// The tails' stdin is never written: its end, closed when the serving
 		// stops or with its connection, tells a tail its reader is gone.
-		outEx := r.ex.Exec(ctx, shell.NewCommand(remote.Out, shell.WithStdinPipe(), shell.WithStdoutWriter(r.local.Out), shell.WithStderrWriter(errOut)))
-		errEx := r.ex.Exec(ctx, shell.NewCommand(remote.Err, shell.WithStdinPipe(), shell.WithStdoutWriter(errOut), shell.WithStderrWriter(errOut)))
+		outEx := remote.Out.Start(ctx, nil, r.local.Out, errOut)
+		errEx := remote.Err.Start(ctx, nil, errOut, errOut)
 		srv.run(func() error { return ended(outEx.Wait()) })
 		srv.run(func() error { return ended(errEx.Wait()) })
 		srv.run(func() error {
@@ -158,7 +164,7 @@ func (r *IO) serve(ctx context.Context) (*serving, error) {
 // relay stopped: ErrLeft once the input ended and every complete line has
 // reached the remote, the In command's end or failure, a failed write, or nil
 // when the serving stopped first.
-func feed(ctx context.Context, src *input, in shell.Execution) error {
+func feed(ctx context.Context, src *input, in Started) error {
 	// The In command can end while no line is on its way, which a write would
 	// show only at the next line: its end stops the copy too.
 	copyCtx, cancel := context.WithCancel(ctx)

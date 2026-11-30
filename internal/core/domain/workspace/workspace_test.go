@@ -31,10 +31,7 @@ type rel struct {
 
 // The tmux user options tmux keeps the workspace's tags as, as the fake tmux
 // lists them.
-const (
-	optWorkspace = "@" + tagWorkspace
-	optOrigin    = "@" + tagOrigin
-)
+const ()
 
 func n(local, remote string) string {
 	return relayName(testHost, pathmap.Place{Local: local, Remote: remote})
@@ -64,7 +61,7 @@ func syncsOf(rels ...rel) map[string]*mutagenSession {
 }
 
 func tagged(workspace string, state worker.State) *tmuxSession {
-	return &tmuxSession{state: state, tags: map[string]string{optWorkspace: workspace}}
+	return &tmuxSession{state: state, tags: map[string]string{tagWorkspace: workspace}}
 }
 
 func key(t *testing.T, name string) worker.Key {
@@ -112,9 +109,10 @@ func TestMembersState(t *testing.T) {
 }
 
 func TestMembersWorker(t *testing.T) {
+	var remote workertest.Remote
 	members := Members{Workers: []worker.Listed{
-		{Worker: worker.New(worker.Remote{}, key(t, "hermod-a")), State: worker.Running},
-		{Worker: worker.New(worker.Remote{}, key(t, "hermod-b")), State: worker.Exited},
+		{Worker: remote.Of(key(t, "hermod-a")), State: worker.Running},
+		{Worker: remote.Of(key(t, "hermod-b")), State: worker.Exited},
 	}}
 	cases := []struct {
 		key  string
@@ -163,7 +161,7 @@ func TestStateDiagram(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if err := w.ws.Host(k, worker.Terminal, nil).Exec(ctx, shell.Command{Dir: apiR}).Wait(); err != nil {
+				if err := w.ws.Start(ctx, k, worker.Terminal, Process{Dir: apiR}, Record{}); err != nil {
 					return err
 				}
 				return w.ws.Detach(ctx)
@@ -181,9 +179,7 @@ func TestStateDiagram(t *testing.T) {
 		{
 			name: "the last lease is released, no worker",
 			do: func(ctx context.Context, w *world) error {
-				w.f.mu.Lock()
-				delete(w.f.sessions, worker1)
-				w.f.mu.Unlock()
+				w.f.workers.Drop(worker1)
 				return w.ws.Detach(ctx)
 			},
 			want: Empty,
@@ -576,8 +572,8 @@ func TestHostTags(t *testing.T) {
 		origin   string
 		wantTags map[string]string
 	}{
-		{"with an origin", "my laptop", map[string]string{optWorkspace: n(api, apiR), optOrigin: "my-laptop"}},
-		{"without one", "", map[string]string{optWorkspace: n(api, apiR)}},
+		{"with an origin", "my laptop", map[string]string{tagWorkspace: n(api, apiR), tagOrigin: "my-laptop"}},
+		{"without one", "", map[string]string{tagWorkspace: n(api, apiR)}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -594,11 +590,11 @@ func TestHostTags(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := w.Host(k, worker.LineStream, nil).Exec(ctx, shell.Command{Dir: apiR}).Wait(); err != nil {
-				t.Fatalf("Host: %v", err)
+			if err := w.Start(ctx, k, worker.LineStream, Process{Dir: apiR}, Record{}); err != nil {
+				t.Fatalf("Start: %v", err)
 			}
-			if got := f.sessions[k.String()].tags; !reflect.DeepEqual(got, tc.wantTags) {
-				t.Errorf("tags %v, want %v", got, tc.wantTags)
+			if got, _ := f.workers.Get(k.String()); !reflect.DeepEqual(got.Tags, tc.wantTags) {
+				t.Errorf("tags %v, want %v", got.Tags, tc.wantTags)
 			}
 		})
 	}
@@ -702,7 +698,7 @@ func TestDetach(t *testing.T) {
 				}
 			}
 			f.changes()
-			f.tmuxFails = tc.tmuxFails
+			f.workers.Fails = tc.tmuxFails
 			detachCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
 			if tc.ended {
@@ -760,7 +756,7 @@ func TestClose(t *testing.T) {
 		},
 		{
 			name:        "a worker that fails before the close reaches it is removed",
-			sessions:    map[string]*tmuxSession{"hermod-a": {state: worker.Running, tags: map[string]string{optWorkspace: ws}, diesOnClose: true}},
+			sessions:    map[string]*tmuxSession{"hermod-a": {state: worker.Running, tags: map[string]string{tagWorkspace: ws}, diesOnClose: true}},
 			key:         "hermod-a",
 			wantChanges: []string{"remove hermod-a", "flush " + ws, "terminate " + ws},
 		},
@@ -790,7 +786,7 @@ func TestClose(t *testing.T) {
 				t.Fatalf("Open: %v", err)
 			}
 			f.changes()
-			f.tmuxFails = tc.tmuxFails
+			f.workers.Fails = tc.tmuxFails
 			err = w.Close(ctx, key(t, tc.key), unbounded)
 			if (err != nil) != tc.wantErr {
 				t.Errorf("Close: %v, want error %v", err, tc.wantErr)
@@ -798,11 +794,7 @@ func TestClose(t *testing.T) {
 			if got := f.changes(); !reflect.DeepEqual(got, tc.wantChanges) {
 				t.Errorf("changes %q, want %q", got, tc.wantChanges)
 			}
-			var left []string
-			for name := range f.sessions {
-				left = append(left, name)
-			}
-			if !reflect.DeepEqual(left, tc.wantLeft) {
+			if left := f.workers.Keys(); !reflect.DeepEqual(left, tc.wantLeft) {
 				t.Errorf("sessions left %v, want %v", left, tc.wantLeft)
 			}
 		})
@@ -936,7 +928,8 @@ func TestAttach(t *testing.T) {
 		{"a line stream whose process ends", worker.LineStream, true, false, false, false, relay.ErrEnded, ioName(testHost, k)},
 		{"a second reader of a line stream", worker.LineStream, false, true, false, false, relay.ErrInUse, ""},
 		{"an FS relay terminated elsewhere", worker.LineStream, false, false, true, false, exitError(1), ws},
-		{"a dry run of a new workspace", worker.LineStream, false, false, false, true, relay.ErrEnded, ""},
+		// A dry run's joins print their commands and end at once.
+		{"a dry run of a new workspace", worker.LineStream, true, false, false, true, relay.ErrEnded, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -953,7 +946,7 @@ func TestAttach(t *testing.T) {
 				remote.Exec = shell.NewDryRun(io.Discard)
 			}
 			if tc.taken {
-				other := relay.NewIO(shell.NewSSH(f, testHost), local.Locks, ioName(testHost, k), relay.Lines{}, relay.Streams{})
+				other := relay.NewIO(local.Locks, ioName(testHost, k), f.lines(t, k), relay.Streams{})
 				lease, err := other.Connect(ctx)
 				if err != nil {
 					t.Fatal(err)
@@ -1112,7 +1105,7 @@ func TestJoin(t *testing.T) {
 			f.ioEnds = tc.ends
 			local := testLocal(t)
 			if tc.taken {
-				other := relay.NewIO(shell.NewSSH(f, testHost), local.Locks, ioName(testHost, k), relay.Lines{}, relay.Streams{})
+				other := relay.NewIO(local.Locks, ioName(testHost, k), f.lines(t, k), relay.Streams{})
 				lease, err := other.Connect(ctx)
 				if err != nil {
 					t.Fatal(err)
@@ -1189,18 +1182,14 @@ func TestEnd(t *testing.T) {
 			}
 			defer func() { _ = w.Detach(ctx) }()
 			f.changes()
-			f.tmuxFails = tc.tmuxFails
+			f.workers.Fails = tc.tmuxFails
 			if err := w.End(ctx, key(t, "hermod-a")); (err != nil) != tc.wantErr {
 				t.Errorf("End: %v, want error %v", err, tc.wantErr)
 			}
 			if got := f.changes(); !reflect.DeepEqual(got, tc.wantChanges) {
 				t.Errorf("changes %q, want %q", got, tc.wantChanges)
 			}
-			var left []string
-			for name := range f.sessions {
-				left = append(left, name)
-			}
-			if !reflect.DeepEqual(left, tc.wantLeft) {
+			if left := f.workers.Keys(); !reflect.DeepEqual(left, tc.wantLeft) {
 				t.Errorf("sessions left %v, want %v", left, tc.wantLeft)
 			}
 		})
@@ -1252,60 +1241,45 @@ func TestLookAndFreePort(t *testing.T) {
 // errRecord is a record that cannot be read.
 var errRecord = errors.New("no port free")
 
-// TestHost checks what a command executed on a Host starts: the worker under
-// the Host's key and form, in the command's directory, running its arguments,
-// with its variables and the record's in the worker's env and the record's
-// files beside it, none of them on a command line, and an Execution that has
-// ended once the worker runs.
-func TestHost(t *testing.T) {
+// TestStart checks what a start gives the worker under its key: its form,
+// the process's directory and arguments, the process's variables with the
+// record's after them, and the record's files.
+func TestStart(t *testing.T) {
 	const hidden = "SEKRIT"
 	cases := []struct {
 		name      string
 		form      worker.Form
-		cmd       shell.Command
+		process   Process
 		record    Record
-		recordErr error
 		present   bool // a worker runs under the key already
 		wantErr   error
-		want      *workertest.Start // nil starts nothing
-		wantFiles map[string]string
+		want      *Process // nil starts nothing
+		wantFiles []worker.File
 	}{
 		{
-			name: "a terminal worker with variables and a record",
-			form: worker.Terminal,
-			cmd: shell.Command{
-				Args: []string{"claude", "--resume", "c1"},
-				Dir:  apiR,
-				Env:  envs.New(envs.VarSecret("TOKEN", hidden)),
-			},
+			name:    "a terminal worker with variables and a record",
+			form:    worker.Terminal,
+			process: Process{Args: []string{"claude", "--resume", "c1"}, Dir: apiR, Vars: envs.New(envs.VarSecret("TOKEN", hidden))},
 			record: Record{
 				Files: []File{{Name: "hook-token", Content: secret.FromString(hidden)}},
 				Vars:  envs.New(envs.VarPlain("GIT_AUTHOR_NAME", "Me")),
 			},
-			want: &workertest.Start{Dir: apiR, Form: "terminal", Command: []string{"claude", "--resume", "c1"}},
-			wantFiles: map[string]string{
-				"env":        "export TOKEN=" + hidden + "\nexport GIT_AUTHOR_NAME=Me\n",
-				"hook-token": hidden,
+			want: &Process{
+				Args: []string{"claude", "--resume", "c1"}, Dir: apiR,
+				Vars: envs.New(envs.VarSecret("TOKEN", hidden), envs.VarPlain("GIT_AUTHOR_NAME", "Me")),
 			},
+			wantFiles: []worker.File{{Name: "hook-token", Content: []byte(hidden)}},
 		},
 		{
-			name:      "a line stream with no record",
-			form:      worker.LineStream,
-			cmd:       shell.Command{Args: []string{"adapter"}, Dir: apiR},
-			want:      &workertest.Start{Dir: apiR, Form: "stream", Command: []string{"adapter"}},
-			wantFiles: map[string]string{"env": ""},
-		},
-		{
-			name:      "a record that cannot be read starts nothing",
-			form:      worker.Terminal,
-			cmd:       shell.Command{Args: []string{"claude"}, Dir: apiR},
-			recordErr: errRecord,
-			wantErr:   errRecord,
+			name:    "a line stream with no record",
+			form:    worker.LineStream,
+			process: Process{Args: []string{"adapter"}, Dir: apiR},
+			want:    &Process{Args: []string{"adapter"}, Dir: apiR},
 		},
 		{
 			name:    "a worker already under the key",
 			form:    worker.Terminal,
-			cmd:     shell.Command{Args: []string{"claude"}, Dir: apiR},
+			process: Process{Args: []string{"claude"}, Dir: apiR},
 			present: true,
 			wantErr: worker.ErrPresent,
 		},
@@ -1321,32 +1295,27 @@ func TestHost(t *testing.T) {
 			defer func() { _ = w.Detach(ctx) }()
 			k := key(t, "hermod-c1")
 			if tc.present {
-				f.sessions[k.String()] = tagged(w.Name(), worker.Running)
+				f.workers.Put(k.String(), workertest.Worker{State: worker.Running, Tags: map[string]string{tagWorkspace: w.Name()}})
 			}
-			record := func() (Record, error) { return tc.record, tc.recordErr }
-			err = w.Host(k, tc.form, record).Exec(ctx, tc.cmd).Wait()
+			err = w.Start(ctx, k, tc.form, tc.process, tc.record)
 			if !errors.Is(err, tc.wantErr) || (err == nil) != (tc.wantErr == nil) {
-				t.Fatalf("Wait: %v, want %v", err, tc.wantErr)
+				t.Fatalf("Start: %v, want %v", err, tc.wantErr)
 			}
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			got, started := f.started[k.String()]
+			got, started := f.workers.Started(k.String())
 			if started != (tc.want != nil) {
 				t.Fatalf("started %v, want %v", started, tc.want != nil)
-			}
-			for _, line := range f.lines {
-				if strings.Contains(line, hidden) {
-					t.Errorf("a command line holds a secret: %q", line)
-				}
 			}
 			if tc.want == nil {
 				return
 			}
-			if got.Dir != tc.want.Dir || got.Form != tc.want.Form || !reflect.DeepEqual(got.Command, tc.want.Command) {
-				t.Errorf("started in %q as %q running %q, want in %q as %q running %q", got.Dir, got.Form, got.Command, tc.want.Dir, tc.want.Form, tc.want.Command)
+			if got.Form != tc.form || got.Process.Dir != tc.want.Dir || !reflect.DeepEqual(got.Process.Args, tc.want.Args) {
+				t.Errorf("started in %q as %s running %q, want in %q as %s running %q", got.Process.Dir, got.Form, got.Process.Args, tc.want.Dir, tc.form, tc.want.Args)
 			}
-			if files := f.written[got.Staging]; !reflect.DeepEqual(files, tc.wantFiles) {
-				t.Errorf("worker's directory %q, want %q", files, tc.wantFiles)
+			if vars, want := got.Process.Vars.ToSlice(envs.Value.Reveal), tc.want.Vars.ToSlice(envs.Value.Reveal); !reflect.DeepEqual(vars, want) {
+				t.Errorf("variables %q, want %q", vars, want)
+			}
+			if !reflect.DeepEqual(got.Files, tc.wantFiles) {
+				t.Errorf("files %v, want %v", got.Files, tc.wantFiles)
 			}
 		})
 	}

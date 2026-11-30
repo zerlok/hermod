@@ -85,97 +85,6 @@ func TestSSHRewrite(t *testing.T) {
 	}
 }
 
-func TestTmuxRewrite(t *testing.T) {
-	tags := []shell.SessionOption{{"@hermod-mode", "attach"}, {"@hermod-dir", "dev/my api"}}
-	cases := []struct {
-		name    string
-		sess    string
-		opts    []shell.TmuxOption
-		in      shell.Command
-		want    []string
-		wantErr bool
-	}{
-		{"default shell no command", "api", nil, shell.Command{}, []string{"tmux", "new-session", "-A", "-s", "api"}, false},
-		{"with dir", "api", nil, shell.Command{Dir: "/home/u/api"}, []string{"tmux", "new-session", "-A", "-s", "api", "-c", "/home/u/api"}, false},
-		{"a dir ending in ';' stays in its word", "api", nil, shell.Command{Dir: "dev/a;"}, []string{"tmux", "new-session", "-A", "-s", "api", "-c", `dev/a\;`}, false},
-		{"a '#' in the dir is no format", "api", nil, shell.Command{Dir: "dev/p#(id>T)C#"}, []string{"tmux", "new-session", "-A", "-s", "api", "-c", "dev/p##(id>T)C##"}, false},
-		{"with env", "api", nil, shell.Command{Env: envs.New(envs.VarPlain("GIT_AUTHOR_NAME", "Jane Doe"), envs.VarPlain("A", "1"))}, []string{"tmux", "new-session", "-A", "-s", "api", "-e", "GIT_AUTHOR_NAME=Jane Doe", "-e", "A=1"}, false},
-		{"a value ending in ';' stays in its word", "api", nil, shell.Command{Env: envs.New(envs.VarPlain("A", "x;"))}, []string{"tmux", "new-session", "-A", "-s", "api", "-e", `A=x\;`}, false},
-		{"command words after --", "api", nil, shell.Command{Dir: "/home/u/api", Args: []string{"claude", "--model", "opus"}}, []string{"tmux", "new-session", "-A", "-s", "api", "-c", "/home/u/api", "--", "claude", "--model", "opus"}, false},
-		{"words ending in ';' stay words", "api", nil, shell.Command{Args: []string{"sh", "-c", "a;", ";"}}, []string{"tmux", "new-session", "-A", "-s", "api", "--", "sh", "-c", `a\;`, `\;`}, false},
-		{"a lone word quoted for tmux's shell", "api", nil, shell.Command{Args: []string{"my prog;"}}, []string{"tmux", "new-session", "-A", "-s", "api", "--", "'my prog;'"}, false},
-		{"secret variable refused", "api", nil, shell.Command{Env: envs.New(envs.VarPlain("A", "1"), envs.VarSecret("ANTHROPIC_API_KEY", "sk-ant-secret"))}, nil, true},
-		{"key with a space refused", "api", nil, shell.Command{Env: envs.New(envs.VarPlain("A B", "1"))}, nil, true},
-		{"key with a '=' refused", "api", nil, shell.Command{Env: envs.New(envs.VarPlain("A=B", "1"))}, nil, true},
-		{
-			"session options follow the command",
-			"api", []shell.TmuxOption{shell.WithSessionOptions(tags...)},
-			shell.Command{Dir: "dev/api", Args: []string{"htop"}},
-			[]string{"tmux", "new-session", "-A", "-s", "api", "-c", "dev/api", "--", "htop", ";", "set-option", "-t", "=api:", "-qo", "@hermod-mode", "attach", ";", "set-option", "-t", "=api:", "-qo", "@hermod-dir", "dev/my api"},
-			false,
-		},
-		{
-			"detached start",
-			"hermod-x", []shell.TmuxOption{shell.Detached(), shell.WithSessionOptions(tags[0])},
-			shell.Command{Args: []string{"claude"}},
-			[]string{"tmux", "new-session", "-d", "-s", "hermod-x", "--", "claude", ";", "set-option", "-t", "=hermod-x:", "-qo", "@hermod-mode", "attach"},
-			false,
-		},
-		{
-			"an option value ending in ';' stays in its word",
-			"api", []shell.TmuxOption{shell.WithSessionOptions(shell.SessionOption{"@hermod-x", "v;"})},
-			shell.Command{},
-			[]string{"tmux", "new-session", "-A", "-s", "api", ";", "set-option", "-t", "=api:", "-qo", "@hermod-x", `v\;`},
-			false,
-		},
-		{
-			"an option value holding a tab refused",
-			"api", []shell.TmuxOption{shell.WithSessionOptions(shell.SessionOption{"@hermod-x", "a\tb"})},
-			shell.Command{},
-			nil,
-			true,
-		},
-		{
-			"an option value holding a newline refused",
-			"api", []shell.TmuxOption{shell.WithSessionOptions(shell.SessionOption{"@hermod-x", "a\nb"})},
-			shell.Command{},
-			nil,
-			true,
-		},
-		{
-			"an option that is no user option refused",
-			"api", []shell.TmuxOption{shell.WithSessionOptions(shell.SessionOption{"status", "off"})},
-			shell.Command{},
-			nil,
-			true,
-		},
-		{
-			"options target the name tmux stores",
-			"dev.api:2", []shell.TmuxOption{shell.WithSessionOptions(tags[0])},
-			shell.Command{},
-			[]string{"tmux", "new-session", "-A", "-s", "dev.api:2", ";", "set-option", "-t", "=dev_api_2:", "-qo", "@hermod-mode", "attach"},
-			false,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, calls, err := handIn(func(in shell.Executor) shell.Executor { return shell.NewTmux(in, tc.sess, tc.opts...) }, tc.in)
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("Wait() = %v, want an error: %v", err, tc.wantErr)
-			}
-			if tc.wantErr && calls != 0 {
-				t.Fatalf("refused command handed in: %q", got.Args)
-			}
-			if !reflect.DeepEqual(got.Args, tc.want) {
-				t.Errorf("args = %q, want %q", got.Args, tc.want)
-			}
-			if got.Dir != "" || got.Env.Len() != 0 {
-				t.Errorf("dir and env handed in as well: dir=%q env=%v", got.Dir, got.Env)
-			}
-		})
-	}
-}
-
 func TestLoginRewrite(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -217,36 +126,6 @@ func TestNesting(t *testing.T) {
 		wantErr bool
 	}{
 		{
-			"tmux over ssh, no command",
-			func(leaf shell.Executor) shell.Executor {
-				return shell.NewTmux(shell.NewSSH(leaf, "prod", shell.WithTty()), "api")
-			},
-			shell.Command{Dir: "/home/u/api"},
-			[]string{"ssh", "-t", "prod", "tmux new-session -A -s api -c /home/u/api"},
-			"ssh -t prod 'tmux new-session -A -s api -c /home/u/api'\n",
-			false,
-		},
-		{
-			"tmux over ssh with identity",
-			func(leaf shell.Executor) shell.Executor {
-				return shell.NewTmux(shell.NewSSH(leaf, "prod", shell.WithTty()), "api")
-			},
-			shell.Command{Dir: "/home/u/api", Env: envs.New(envs.VarPlain("GIT_AUTHOR_NAME", "Jane Doe")), Args: []string{"claude", "--model", "opus"}},
-			[]string{"ssh", "-t", "prod", "tmux new-session -A -s api -c /home/u/api -e 'GIT_AUTHOR_NAME=Jane Doe' -- claude --model opus"},
-			`ssh -t prod 'tmux new-session -A -s api -c /home/u/api -e '\''GIT_AUTHOR_NAME=Jane Doe'\'' -- claude --model opus'` + "\n",
-			false,
-		},
-		{
-			"login over tmux over ssh",
-			func(leaf shell.Executor) shell.Executor {
-				return shell.NewLogin(shell.NewTmux(shell.NewSSH(leaf, "prod"), "api", shell.Detached()))
-			},
-			shell.Command{Args: []string{"claude"}},
-			[]string{"ssh", "prod", `tmux new-session -d -s api -- sh -c 'exec "$SHELL" -lc "$1"' sh claude`},
-			`ssh prod 'tmux new-session -d -s api -- sh -c '\''exec "$SHELL" -lc "$1"'\'' sh claude'` + "\n",
-			false,
-		},
-		{
 			"login over ssh",
 			func(leaf shell.Executor) shell.Executor { return shell.NewLogin(shell.NewSSH(leaf, "prod")) },
 			shell.Command{Args: []string{"true"}},
@@ -271,16 +150,6 @@ func TestNesting(t *testing.T) {
 			false,
 		},
 		{
-			"tmux over ssh refuses a secret",
-			func(leaf shell.Executor) shell.Executor {
-				return shell.NewTmux(shell.NewSSH(leaf, "prod", shell.WithTty()), "api")
-			},
-			shell.Command{Env: envs.New(envs.VarSecret("ANTHROPIC_API_KEY", "sk-ant-secret")), Args: []string{"claude"}},
-			nil,
-			"",
-			true,
-		},
-		{
 			"login over ssh with dir, no command",
 			func(leaf shell.Executor) shell.Executor { return shell.NewLogin(shell.NewSSH(leaf, "prod")) },
 			shell.Command{Dir: "/srv"},
@@ -292,14 +161,6 @@ func TestNesting(t *testing.T) {
 			"login over ssh refuses a bad key",
 			func(leaf shell.Executor) shell.Executor { return shell.NewLogin(shell.NewSSH(leaf, "prod")) },
 			shell.Command{Env: envs.New(envs.VarPlain("A;B", "1")), Args: []string{"ls"}},
-			nil,
-			"",
-			true,
-		},
-		{
-			"tmux over ssh refuses a bad key",
-			func(leaf shell.Executor) shell.Executor { return shell.NewTmux(shell.NewSSH(leaf, "prod"), "api") },
-			shell.Command{Env: envs.New(envs.VarPlain("A B", "1"))},
 			nil,
 			"",
 			true,
@@ -342,12 +203,8 @@ func TestWrappersCarryStreams(t *testing.T) {
 		stack func(inner shell.Executor) shell.Executor
 	}{
 		{"ssh", func(in shell.Executor) shell.Executor { return shell.NewSSH(in, "prod") }},
-		{"tmux", func(in shell.Executor) shell.Executor { return shell.NewTmux(in, "api") }},
 		{"login", func(in shell.Executor) shell.Executor { return shell.NewLogin(in) }},
 		{"login over ssh", func(in shell.Executor) shell.Executor { return shell.NewLogin(shell.NewSSH(in, "prod")) }},
-		{"full attach stack", func(in shell.Executor) shell.Executor {
-			return shell.NewLogin(shell.NewTmux(shell.NewSSH(in, "prod", shell.WithTty()), "api"))
-		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

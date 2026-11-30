@@ -12,6 +12,7 @@ import (
 
 	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/adapters/shell/shelltest"
+	"github.com/zerlok/hermod/internal/core/domain/relay"
 	"github.com/zerlok/hermod/internal/core/domain/relay/relaytest"
 	"github.com/zerlok/hermod/internal/core/domain/worker"
 	"github.com/zerlok/hermod/internal/core/domain/worker/workertest"
@@ -36,37 +37,53 @@ type mutagenSession struct {
 	labels      map[string]string
 }
 
-// tmuxSession is one tmux session on the fake remote.
+// tmuxSession is one worker on the fake remote.
 type tmuxSession struct {
 	state       worker.State
 	tags        map[string]string
 	diesOnClose bool // its process fails just before a close reaches it
 }
 
-// fake plays the local workstation's Mutagen and, over ssh, the remote's tmux
-// as the worker scripts drive it. It records every command that changes a
+// fake plays the local workstation's Mutagen and, over ssh, the remote's
+// forwards, and holds the remote's workers. It records every change of a
 // state as one line.
 type fake struct {
-	mu        sync.Mutex
-	syncs     map[string]*mutagenSession
-	sessions  map[string]*tmuxSession
-	tmuxFails bool // tmux cannot tell which sessions exist
-	ioEnds    bool // a joined stdio ends at once, as for a process that ended
-	ran       []string
-	lines     []string                     // every command line run over ssh
-	written   map[string]map[string]string // the files each write put in a staging directory
-	started   map[string]workertest.Start  // what each worker was started with, by session
-	monitors  relaytest.Monitors
+	mu       sync.Mutex
+	syncs    map[string]*mutagenSession
+	workers  *workertest.Remote
+	ioEnds   bool // a joined stdio ends at once, as for a process that ended
+	ran      []string
+	monitors relaytest.Monitors
 }
 
 func newFake(syncs map[string]*mutagenSession, sessions map[string]*tmuxSession) *fake {
 	if syncs == nil {
 		syncs = map[string]*mutagenSession{}
 	}
-	if sessions == nil {
-		sessions = map[string]*tmuxSession{}
+	f := &fake{syncs: syncs, workers: &workertest.Remote{}}
+	for name, s := range sessions {
+		f.workers.Put(name, workertest.Worker{State: s.state, Tags: s.tags, DiesOnClose: s.diesOnClose})
 	}
-	return &fake{syncs: syncs, sessions: sessions, written: map[string]map[string]string{}, started: map[string]workertest.Start{}}
+	f.workers.Changed = func(c workertest.Change) { f.record(c.Op, c.Key) }
+	f.workers.Joined = f.join
+	return f
+}
+
+// join plays a joined stdio: a terminal or a log runs until the relay stops
+// it, unless the fake ends it at once, and a line stream's input is read to
+// its end.
+func (f *fake) join(ctx context.Context, j workertest.Join) error {
+	if j.Stream == "in" {
+		_, err := io.Copy(io.Discard, j.In)
+		return err
+	}
+	f.mu.Lock()
+	ends := f.ioEnds
+	f.mu.Unlock()
+	if !ends {
+		<-ctx.Done()
+	}
+	return nil
 }
 
 // unbounded is a teardown no deadline cuts.
@@ -76,7 +93,7 @@ func unbounded() (context.Context, context.CancelFunc) {
 
 // remote is the fake as a workspace's Remote.
 func (f *fake) remote() Remote {
-	return Remote{Host: testHost, Home: testRemoteHome, Exec: f, Read: f}
+	return Remote{Host: testHost, Home: testRemoteHome, Exec: f, Read: f, Workers: f.workers}
 }
 
 func testLocal(t *testing.T) Local {
@@ -114,10 +131,7 @@ func (f *fake) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
 	args := cmd.Args
 	remote := false
 	if len(args) > 0 && args[0] == "ssh" {
-		f.mu.Lock()
-		f.lines = append(f.lines, args[len(args)-1])
-		f.mu.Unlock()
-		args, remote = remoteWords(args), true
+		args, remote = shelltest.Words(args[len(args)-1]), true
 	}
 	var p play
 	if remote {
@@ -219,22 +233,8 @@ func (f *fake) list(rest []string, out, errOut io.Writer) error {
 	return nil
 }
 
-// remoteWords is the command an ssh command line runs on the remote, split
-// back into its words.
-func remoteWords(args []string) []string {
-	return workertest.Words(args[len(args)-1])
-}
-
 func (f *fake) onRemote(words []string) play {
-	c, isWorker := workertest.Read(words)
-	switch {
-	case isWorker && c.Script == "act":
-		return f.act(c)
-	case isWorker && c.Script == "keep":
-		return f.keep(c)
-	case isWorker && c.Script == "write":
-		return f.write(c.Args[0], c.Args[1:])
-	case len(words) == 3 && words[0] == "sh" && words[1] == "-c" && strings.HasPrefix(words[2], "echo hermod-net-ready"):
+	if len(words) == 3 && words[0] == "sh" && words[1] == "-c" && strings.HasPrefix(words[2], "echo hermod-net-ready") {
 		return f.forward
 	}
 	return func(_ context.Context, in io.Reader, _, _ io.Writer) error {
@@ -251,96 +251,14 @@ func (f *fake) forward(ctx context.Context, _ io.Reader, out, _ io.Writer) error
 	return nil
 }
 
-// keep starts a worker as keep.sh does.
-func (f *fake) keep(c workertest.Command) play {
-	return func(_ context.Context, in io.Reader, _, _ io.Writer) error {
-		_, _ = io.Copy(io.Discard, in)
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if _, ok := f.sessions[c.Session]; ok {
-			return exitError(c.Refused)
-		}
-		f.sessions[c.Session] = &tmuxSession{state: worker.Running, tags: c.Start.Tags}
-		f.started[c.Session] = c.Start
-		f.ran = append(f.ran, "start "+c.Session)
-		return nil
+// lines is the line stream of the worker under k, as another reader's IO
+// relay reads it.
+func (f *fake) lines(t *testing.T, k Key) relay.Lines {
+	t.Helper()
+	stdio, err := f.workers.Of(k).Stdio(worker.LineStream)
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-// write reads the files a start writes into its staging directory: pairs of
-// a name and a length, the contents on stdin.
-func (f *fake) write(staging string, pairs []string) play {
-	return func(_ context.Context, in io.Reader, _, _ io.Writer) error {
-		b, _ := io.ReadAll(in)
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		files := map[string]string{}
-		for i := 0; i+1 < len(pairs); i += 2 {
-			n, _ := strconv.Atoi(pairs[i+1])
-			files[pairs[i]], b = string(b[:n]), b[n:]
-		}
-		f.written[staging] = files
-		return nil
-	}
-}
-
-// act plays one operation of act.sh.
-func (f *fake) act(c workertest.Command) play {
-	return func(ctx context.Context, in io.Reader, out, _ io.Writer) error {
-		switch c.Op {
-		case "attach", "log":
-			if !f.ioEnds {
-				<-ctx.Done()
-			}
-			return nil
-		case "feed":
-			_, err := io.Copy(io.Discard, in)
-			return err
-		}
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if f.tmuxFails {
-			return exitError(c.Failed)
-		}
-		switch c.Op {
-		case "list":
-			var names []string
-			for name := range f.sessions {
-				names = append(names, name)
-			}
-			sort.Strings(names)
-			var listed []workertest.Listed
-			for _, name := range names {
-				s := f.sessions[name]
-				listed = append(listed, workertest.Listed{Name: name, Dead: s.state == worker.Exited, Tags: s.tags})
-			}
-			_, _ = io.WriteString(out, c.List(listed))
-		case "close":
-			name := c.Session
-			if s, ok := f.sessions[name]; ok && s.diesOnClose {
-				s.state = worker.Exited
-			}
-			if s, ok := f.sessions[name]; ok && s.state == worker.Exited {
-				return exitError(c.Refused)
-			}
-			delete(f.sessions, name)
-			f.ran = append(f.ran, "close "+name)
-		case "look":
-			state := "absent"
-			if s, ok := f.sessions[c.Session]; ok {
-				state = map[worker.State]string{worker.Running: "0", worker.Exited: "1"}[s.state]
-			}
-			_, _ = fmt.Fprintf(out, "state %s\nend\n", state)
-		case "port":
-			_, _ = fmt.Fprintln(out, c.Ports[0])
-		case "remove":
-			name := c.Session
-			if s, ok := f.sessions[name]; ok && s.state == worker.Running {
-				return exitError(c.Refused)
-			}
-			delete(f.sessions, name)
-			f.ran = append(f.ran, "remove "+name)
-		}
-		return nil
-	}
+	l := stdio.(worker.Lines)
+	return relay.Lines{In: stdioCommand{l.In}, Out: stdioCommand{l.Out}, Err: stdioCommand{l.Err}}
 }

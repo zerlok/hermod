@@ -286,11 +286,11 @@ func WithWaitTimeout(timeout time.Duration) CommandOption {
 	return commandOptionFunc(func(cmd *Command) { cmd.WaitTimeout = timeout })
 }
 
-// refuseSecrets is the error of a wrapper that would fold a secret variable of
+// RefuseSecrets is the error of a wrapper that would fold a secret variable of
 // cmd into a command line, nil when cmd has none. A command line is readable
 // in the process list of both machines, so a credential must reach a remote
 // program through a file or its stdin instead.
-func refuseSecrets(wrapper string, cmd Command) error {
+func RefuseSecrets(wrapper string, cmd Command) error {
 	for v := range cmd.Env.Items() {
 		if v.IsSecret() {
 			return fmt.Errorf("shell: %s cannot put the secret variable %s on a command line", wrapper, v)
@@ -299,11 +299,11 @@ func refuseSecrets(wrapper string, cmd Command) error {
 	return nil
 }
 
-// refuseBadKeys is the error of a wrapper that would write a variable of cmd
+// RefuseBadKeys is the error of a wrapper that would write a variable of cmd
 // whose key is not a shell name, nil when every key is one. The key is written
 // unquoted on a line a shell parses, so any other key runs as something else:
 // `A;B=1 ls` runs A, and `FOO.BAR=1 ls` runs a program of that name.
-func refuseBadKeys(wrapper string, cmd Command) error {
+func RefuseBadKeys(wrapper string, cmd Command) error {
 	for v := range cmd.Env.Items() {
 		if !IsName(v.Key) {
 			return fmt.Errorf("shell: %s cannot put the variable %q on a command line: %w", wrapper, v, errNotAName)

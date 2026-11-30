@@ -1,4 +1,4 @@
-package shell
+package tmux
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/core/foundation/envs"
 )
 
@@ -16,48 +17,48 @@ import (
 // command's directory and variables become tmux's own -c and -e flags, which
 // take effect only when the session is created. A command with no arguments
 // starts the default shell.
-type tmux struct {
-	inner    Executor
-	session  TmuxSession
+type wrapper struct {
+	inner    shell.Executor
+	session  session
 	detached bool
-	options  []SessionOption
+	options  []sessionOption
 }
 
-// SessionOption is a tmux session option, such as a user option `@name`, set on
+// sessionOption is a tmux session option, such as a user option `@name`, set on
 // the session when it is created.
-type SessionOption struct {
+type sessionOption struct {
 	Name  string
 	Value string
 }
 
-func (s SessionOption) apply(t *tmux) { t.options = append(t.options, s) }
+func (s sessionOption) apply(t *wrapper) { t.options = append(t.options, s) }
 
-// TmuxOption configures a tmux wrapper at construction.
-type TmuxOption interface {
-	apply(*tmux)
+// wrapOption configures a tmux wrapper at construction.
+type wrapOption interface {
+	apply(*wrapper)
 }
 
-type tmuxOptionFunc func(*tmux)
+type wrapOptionFunc func(*wrapper)
 
-func (fn tmuxOptionFunc) apply(t *tmux) { fn(t) }
+func (fn wrapOptionFunc) apply(t *wrapper) { fn(t) }
 
-// Detached creates the session without attaching to it (`new-session -d`), for
+// detached creates the session without attaching to it (`new-session -d`), for
 // a session started by one connection and joined by another. A session that
 // already exists is left as it is, its command not run again.
-func Detached() TmuxOption {
-	return tmuxOptionFunc(func(t *tmux) { t.detached = true })
+func detached() wrapOption {
+	return wrapOptionFunc(func(t *wrapper) { t.detached = true })
 }
 
-// WithSessionOptions sets options on the session. Each is set only where it is
+// withSessionOptions sets options on the session. Each is set only where it is
 // not set yet (`set-option -qo`), so the session keeps the values it was created
 // with when a later attach joins it.
-func WithSessionOptions(opts ...SessionOption) TmuxOption {
-	return tmuxOptionFunc(func(t *tmux) { t.options = append(t.options, opts...) })
+func withSessionOptions(opts ...sessionOption) wrapOption {
+	return wrapOptionFunc(func(t *wrapper) { t.options = append(t.options, opts...) })
 }
 
-// NewTmux wraps inner so its command runs in the named tmux session.
-func NewTmux(inner Executor, session string, opts ...TmuxOption) Executor {
-	t := tmux{inner: inner, session: NewTmuxSession(session)}
+// newWrapper wraps inner so its command runs in the named tmux session.
+func newWrapper(inner shell.Executor, name string, opts ...wrapOption) shell.Executor {
+	t := wrapper{inner: inner, session: newSession(name)}
 	for _, opt := range opts {
 		opt.apply(&t)
 	}
@@ -66,27 +67,27 @@ func NewTmux(inner Executor, session string, opts ...TmuxOption) Executor {
 
 // Exec hands the command inward as the tmux command line that makes its
 // session.
-func (t tmux) Exec(ctx context.Context, cmd Command) Execution {
+func (t wrapper) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
 	opts, err := t.newSession(cmd)
 	if err != nil {
-		return NewExecError(ctx, cmd, err)
+		return shell.NewExecError(ctx, cmd, err)
 	}
-	return t.inner.Exec(ctx, NewCommand(opts...))
+	return t.inner.Exec(ctx, shell.NewCommand(opts...))
 }
 
 // newSession is the tmux command line that makes the session running cmd. A
 // variable's value is on that line, so a secret one is refused.
-func (t tmux) newSession(cmd Command) ([]CommandOption, error) {
-	if err := refuseSecrets("tmux", cmd); err != nil {
+func (t wrapper) newSession(cmd shell.Command) ([]shell.CommandOption, error) {
+	if err := shell.RefuseSecrets("tmux", cmd); err != nil {
 		return nil, err
 	}
 	// tmux splits each -e entry at its first '=', so a key holding one would
 	// set another variable, and the session's shell reads only shell names.
-	if err := refuseBadKeys("tmux", cmd); err != nil {
+	if err := shell.RefuseBadKeys("tmux", cmd); err != nil {
 		return nil, err
 	}
 	for _, o := range t.options {
-		if err := CheckSessionOption(o); err != nil {
+		if err := checkSessionOption(o); err != nil {
 			return nil, err
 		}
 	}
@@ -112,19 +113,19 @@ func (t tmux) newSession(cmd Command) ([]CommandOption, error) {
 	for _, o := range t.options {
 		args = append(args, ";", "set-option", "-t", t.session.target(), "-qo", o.Name, tmuxWord(o.Value))
 	}
-	return []CommandOption{WithRewrapped(cmd), WithArgs(args...)}, nil
+	return []shell.CommandOption{shell.WithRewrapped(cmd), shell.WithArgs(args...)}, nil
 }
 
-// CheckSessionOption checks an option before any session is made with it: its
+// checkSessionOption checks an option before any session is made with it: its
 // name a user option a listing can name, and its value free of control
 // characters, since a listing prints the value as it is, one session per line
 // and its fields apart by a tab.
-func CheckSessionOption(o SessionOption) error {
+func checkSessionOption(o sessionOption) error {
 	if !isUserOption(o.Name) {
-		return fmt.Errorf("shell: %q is no tmux user option", o.Name)
+		return fmt.Errorf("tmux: %q is no user option", o.Name)
 	}
 	if strings.ContainsFunc(o.Value, unicode.IsControl) {
-		return fmt.Errorf("shell: the value %q of tmux option %s holds a control character", o.Value, o.Name)
+		return fmt.Errorf("tmux: the value %q of option %s holds a control character", o.Value, o.Name)
 	}
 	return nil
 }
@@ -138,7 +139,7 @@ func commandWords(args []string) []string {
 	case 0:
 		return nil
 	case 1:
-		return []string{"--", tmuxWord(QuoteWord(args[0]))}
+		return []string{"--", tmuxWord(shell.QuoteWord(args[0]))}
 	}
 	words := []string{"--"}
 	for _, a := range args {
@@ -163,18 +164,18 @@ func tmuxWord(word string) string {
 // '#'.
 func formatLiteral(s string) string { return strings.ReplaceAll(s, "#", "##") }
 
-// TmuxSession is a tmux session by its name, and the tmux commands that read
+// session is a tmux session by its name, and the tmux commands that read
 // and act on it. Each is the program and its arguments, for a caller that runs
 // it or hands it to a script as one JoinArgs.
-type TmuxSession struct{ name string }
+type session struct{ name string }
 
-// NewTmuxSession is the session of the given name.
-func NewTmuxSession(name string) TmuxSession { return TmuxSession{name: name} }
+// newSession is the session of the given name.
+func newSession(name string) session { return session{name: name} }
 
 // target names the session exactly (`=name:`): tmux stores a session name with
 // '.' and ':' replaced by '_', and without '=' a name also matches any session
 // it is the prefix of.
-func (s TmuxSession) target() string {
+func (s session) target() string {
 	return "=" + strings.NewReplacer(".", "_", ":", "_").Replace(s.name) + ":"
 }
 
@@ -182,8 +183,8 @@ func (s TmuxSession) target() string {
 // than 0: tmux's own exit status tells no missing session from a tmux that
 // could not answer, so the commands tell them apart by what tmux says.
 const (
-	TmuxAbsent     = 1 // no session of that name, or no tmux server at all
-	TmuxUnreadable = 2 // tmux could not tell; what it said is on stderr
+	absentStatus     = 1 // no session of that name, or no tmux server at all
+	unreadableStatus = 2 // tmux could not tell; what it said is on stderr
 )
 
 // classifyScript runs a tmux command, passing its stdout through, and exits
@@ -204,51 +205,51 @@ exit "$u"`
 // classified is args run by classifyScript, exiting absent for a missing
 // session or server.
 func classified(absent int, args ...string) []string {
-	return append([]string{"sh", "-c", classifyScript, "tmux", strconv.Itoa(absent), strconv.Itoa(TmuxUnreadable)}, args...)
+	return append([]string{"sh", "-c", classifyScript, "tmux", strconv.Itoa(absent), strconv.Itoa(unreadableStatus)}, args...)
 }
 
-// Has exits 0 when the session exists, TmuxAbsent when it does not, and
-// TmuxUnreadable when tmux cannot tell.
-func (s TmuxSession) Has() []string {
-	return classified(TmuxAbsent, "tmux", "has-session", "-t", s.target())
+// has exits 0 when the session exists, absentStatus when it does not, and
+// unreadableStatus when tmux cannot tell.
+func (s session) has() []string {
+	return classified(absentStatus, "tmux", "has-session", "-t", s.target())
 }
 
-// PaneDead prints 1 when the session's pane is kept after its process ended,
-// and 0 while the process runs; it exits as Has does. has-session comes first
+// paneDead prints 1 when the session's pane is kept after its process ended,
+// and 0 while the process runs; it exits as has does. has-session comes first
 // in the same tmux call, since display-message prints an empty line for a
 // missing session and succeeds.
-func (s TmuxSession) PaneDead() []string {
-	return classified(TmuxAbsent, "tmux", "has-session", "-t", s.target(), ";",
+func (s session) paneDead() []string {
+	return classified(absentStatus, "tmux", "has-session", "-t", s.target(), ";",
 		"display-message", "-p", "-t", s.target(), "#{pane_dead}")
 }
 
-// Kill ends the session, hanging up on its process.
-func (s TmuxSession) Kill() []string { return []string{"tmux", "kill-session", "-t", s.target()} }
+// kill ends the session, hanging up on its process.
+func (s session) kill() []string { return []string{"tmux", "kill-session", "-t", s.target()} }
 
-// Attach joins the session on the caller's tty; it creates nothing.
-func (s TmuxSession) Attach() []string { return []string{"tmux", "attach-session", "-t", s.target()} }
+// attach joins the session on the caller's tty; it creates nothing.
+func (s session) attach() []string { return []string{"tmux", "attach-session", "-t", s.target()} }
 
-// KeepFailedPane keeps the session's pane when its process fails, so whoever
+// keepFailedPane keeps the session's pane when its process fails, so whoever
 // joins it sees the error and exit status. A tmux older than 3.2 lacks the
 // value and refuses it.
-func (s TmuxSession) KeepFailedPane() []string {
+func (s session) keepFailedPane() []string {
 	return []string{"tmux", "set-option", "-w", "-t", s.target(), "remain-on-exit", "failed"}
 }
 
-// TmuxListing lists every tmux session with its pane's state and the values of
+// listing lists every tmux session with its pane's state and the values of
 // the session options it names, one session per line.
-type TmuxListing struct{ options []string }
+type listing struct{ options []string }
 
-// NewTmuxListing is the listing of the named options, each a user option
+// newListing is the listing of the named options, each a user option
 // `@name` of letters, digits, '-' and '_', which is all a format can name
 // without reading as format syntax.
-func NewTmuxListing(options ...string) (TmuxListing, error) {
+func newListing(options ...string) (listing, error) {
 	for _, o := range options {
 		if !isUserOption(o) {
-			return TmuxListing{}, fmt.Errorf("shell: %q is no tmux user option", o)
+			return listing{}, fmt.Errorf("tmux: %q is no user option", o)
 		}
 	}
-	return TmuxListing{options: append([]string(nil), options...)}, nil
+	return listing{options: append([]string(nil), options...)}, nil
 }
 
 func isUserOption(name string) bool {
@@ -267,10 +268,10 @@ func isUserOption(name string) bool {
 // name holding one is still read whole.
 const listSep = "\t"
 
-// Command lists the sessions. With no tmux server it prints nothing and
-// succeeds, since no session exists; it exits TmuxUnreadable when tmux cannot
+// command lists the sessions. With no tmux server it prints nothing and
+// succeeds, since no session exists; it exits unreadableStatus when tmux cannot
 // tell.
-func (l TmuxListing) Command() []string {
+func (l listing) command() []string {
 	fields := []string{"#{pane_dead}"}
 	for _, o := range l.options {
 		fields = append(fields, "#{"+o+"}")
@@ -279,24 +280,24 @@ func (l TmuxListing) Command() []string {
 	return classified(0, "tmux", "list-sessions", "-F", strings.Join(fields, listSep))
 }
 
-// TmuxListed is one session a listing found.
-type TmuxListed struct {
+// listed is one session a listing found.
+type listed struct {
 	Name    string
 	Dead    bool              // the pane is kept after its process ended
 	Options map[string]string // the value of each option listed; "" for one the session lacks
 }
 
-var errUnreadableListing = errors.New("shell: unreadable tmux listing")
+var errUnreadableListing = errors.New("tmux: unreadable listing")
 
-// Parse reads what Command printed.
-func (l TmuxListing) Parse(out string) ([]TmuxListed, error) {
-	var sessions []TmuxListed
+// parse reads what command printed.
+func (l listing) parse(out string) ([]listed, error) {
+	var sessions []listed
 	for line := range strings.Lines(out) {
 		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), listSep, len(l.options)+2)
 		if len(fields) != len(l.options)+2 {
 			return nil, fmt.Errorf("%w: line %q", errUnreadableListing, line)
 		}
-		s := TmuxListed{Name: fields[len(fields)-1], Options: map[string]string{}}
+		s := listed{Name: fields[len(fields)-1], Options: map[string]string{}}
 		switch fields[0] {
 		case "0":
 		case "1":

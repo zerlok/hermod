@@ -9,8 +9,6 @@ import (
 	"reflect"
 	"testing"
 	"time"
-
-	"github.com/zerlok/hermod/internal/adapters/shell"
 )
 
 // step is one move of a relay's holders, and what it leaves.
@@ -76,7 +74,7 @@ func ioSubject(t *testing.T, locks string) subject {
 	ex := &fakeExec{answer: func([]string) script { return droppable("", drop) }}
 	return subject{
 		drop:    func() { drop <- struct{}{} },
-		relay:   NewIO(ex, locks, "hermod-io", Terminal{Attach: shell.Command{Args: []string{"tmux", "attach", "-t", "=hermod-w"}}}, Streams{}),
+		relay:   NewIO(locks, "hermod-io", Terminal{Attach: ex.command("tmux", "attach", "-t", "=hermod-w")}, Streams{}),
 		changes: ex.commands,
 		state: func(t *testing.T) State {
 			held, err := leased(locks, "hermod-io")

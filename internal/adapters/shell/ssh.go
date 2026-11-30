@@ -71,10 +71,10 @@ func NewSSH(inner Executor, host string, opts ...SSHOption) Executor {
 // variables are the remote's, so they go into the remote line rather than to
 // the local ssh process.
 func (s ssh) Exec(ctx context.Context, cmd Command) Execution {
-	if err := refuseSecrets("ssh", cmd); err != nil {
+	if err := RefuseSecrets("ssh", cmd); err != nil {
 		return NewExecError(ctx, cmd, err)
 	}
-	if err := refuseBadKeys("ssh", cmd); err != nil {
+	if err := RefuseBadKeys("ssh", cmd); err != nil {
 		return NewExecError(ctx, cmd, err)
 	}
 	opts := []CommandOption{WithRewrapped(cmd), WithArgs("ssh")}

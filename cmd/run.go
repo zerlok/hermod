@@ -17,6 +17,7 @@ import (
 	"github.com/zerlok/hermod/internal/adapters/claude"
 	"github.com/zerlok/hermod/internal/adapters/git"
 	"github.com/zerlok/hermod/internal/adapters/shell"
+	"github.com/zerlok/hermod/internal/adapters/tmux"
 	"github.com/zerlok/hermod/internal/core/application/proxy"
 	"github.com/zerlok/hermod/internal/core/application/session"
 	"github.com/zerlok/hermod/internal/core/domain/workspace"
@@ -296,5 +297,5 @@ func (a app) readRemote(ctx context.Context, host string, exec shell.Executor) (
 	if !path.IsAbs(home) {
 		return workspace.Remote{}, fmt.Errorf("read the home on %s: unexpected answer %q", host, lines)
 	}
-	return workspace.Remote{Host: host, Home: home, Exec: exec, Read: a.local}, nil
+	return workspace.Remote{Host: host, Home: home, Exec: exec, Read: a.local, Workers: tmux.New(exec, a.local, host)}, nil
 }

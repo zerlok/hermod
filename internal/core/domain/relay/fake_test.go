@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"io"
+	"os"
 	"regexp"
 	"sync"
 
@@ -47,6 +48,73 @@ func (f *fakeExec) Exec(ctx context.Context, cmd shell.Command) shell.Execution 
 		}()
 		return play(ctx, ec.Stdin, ec.Stdout, ec.Stderr)
 	}).Exec(ctx, cmd)
+}
+
+// command is a remote command of a stdio that f plays, as it plays what it
+// executes.
+func (f *fakeExec) command(args ...string) Command { return fakeCommand{f: f, args: args} }
+
+type fakeCommand struct {
+	f    *fakeExec
+	args []string
+}
+
+func (c fakeCommand) Start(ctx context.Context, tty *os.File, out, errOut io.Writer) Started {
+	f := c.f
+	f.mu.Lock()
+	f.ran = append(f.ran, c.args)
+	f.live++
+	f.mu.Unlock()
+	s := &fakeStarted{done: make(chan struct{})}
+	var in io.Reader = tty
+	var pr *os.File
+	if tty == nil {
+		// An operating system pipe, as a process's stdin is, so a write after
+		// the command ended fails as it would there.
+		var err error
+		if pr, s.stdin, err = os.Pipe(); err != nil {
+			panic(err)
+		}
+		in = pr
+	}
+	if out == nil {
+		out = io.Discard
+	}
+	if errOut == nil {
+		errOut = io.Discard
+	}
+	play := f.answer(c.args)
+	go func() {
+		defer close(s.done)
+		s.err = play(ctx, in, out, errOut)
+		if pr != nil {
+			_ = pr.Close()
+		}
+		f.mu.Lock()
+		f.live--
+		f.mu.Unlock()
+	}()
+	return s
+}
+
+type fakeStarted struct {
+	stdin *os.File
+	done  chan struct{}
+	err   error
+}
+
+func (s *fakeStarted) Stdin() io.WriteCloser {
+	if s.stdin == nil {
+		return nil
+	}
+	return s.stdin
+}
+
+func (s *fakeStarted) Done() <-chan struct{} { return s.done }
+
+func (s *fakeStarted) Wait() error {
+	<-s.done
+	return s.err
 }
 
 // commands is what f ran since the last call, and forgets it.

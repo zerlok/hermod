@@ -35,6 +35,9 @@ const (
 	WorkerExited  = worker.Exited
 )
 
+// Process is what a worker runs.
+type Process = worker.Process
+
 // Look is a worker's state with the files its directory records, as Look
 // reads them in one call.
 type Look = worker.Look

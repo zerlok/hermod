@@ -67,7 +67,7 @@ func NewDryRun(plan io.Writer) Executor { return dryRun{plan: plan} }
 func (d dryRun) Exec(ctx context.Context, cmd Command) Execution {
 	// A plan line that a shell would parse differently is refused rather than
 	// printed as one that can be pasted.
-	if err := refuseBadKeys("dry-run", cmd); err != nil {
+	if err := RefuseBadKeys("dry-run", cmd); err != nil {
 		return NewExecError(ctx, cmd, err)
 	}
 	if _, err := fmt.Fprintln(d.plan, cmd.plan()); err != nil {

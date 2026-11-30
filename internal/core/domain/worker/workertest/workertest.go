@@ -1,225 +1,342 @@
-// Package workertest reads back the commands package worker sends a remote,
-// for a fake remote in tests: which script runs, with what, on which tmux
-// session, and what a start makes. A fake keeps its own state and answers from
-// it; how worker's scripts and shell's tmux commands lay their arguments out
-// is read here alone.
+// Package workertest is a fake worker.Remote for tests: it keeps its workers
+// in memory and answers each operation from them as the contract says, so a
+// test drives the workers of the code under test and reads back what it
+// started, without a remote or its commands.
 package workertest
 
 import (
-	"regexp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
 	"slices"
-	"strconv"
-	"strings"
+	"sync"
+
+	"github.com/zerlok/hermod/internal/core/domain/worker"
 )
 
-// Command is one command worker sends the remote.
-type Command struct {
-	Script  string   // "write", "stream", "keep" or "act"
-	Op      string   // act's operation
-	Args    []string // act's arguments after its operation; the other scripts' arguments
-	Refused int      // the status act and keep exit with for a refused operation
-	Lingers int      // act's status for a closed process that outlived the wait
-	Failed  int      // act's status for a tmux that could not tell which sessions exist
-	Session string   // the session an act operation's tmux command names, or keep makes
-	Format  string   // the format a list's tmux command prints each session in
-	Listed  []string // the options a list asks for
-	Look    Look     // what a look reads
-	Ports   []string // the candidates a port operation picks from
-	Start   Start    // what keep starts
+// ErrUnreadable is the failure of a remote that cannot tell which workers
+// exist.
+var ErrUnreadable = errors.New("workertest: the remote cannot tell which workers exist")
+
+// Worker is one worker the fake holds.
+type Worker struct {
+	State worker.State
+	// Tags are the worker's tags by name. A worker put with none carries every
+	// tag a listing asks for, as a worker of whatever workspace reads it.
+	Tags map[string]string
+	// Files are its directory's files by name.
+	Files map[string]string
+	// DiesOnClose has its process fail just before a close reaches it.
+	DiesOnClose bool
 }
 
-// Look is what a look reads beside the worker's state.
-type Look struct {
-	WorkerDir string   // under the home
-	Files     []string // the files of the worker's directory it reads
+// Change is one change the fake made: a start, a close or a remove.
+type Change struct {
+	Op   string // "start", "close" or "remove"
+	Key  string
+	Spec worker.Spec // what a start was given
 }
 
-// Start is what keep starts: the session's tags and its process.
-type Start struct {
-	WorkerDir string            // under the home
-	Staging   string            // under the home
-	Tags      map[string]string // by option name
-	Dir       string            // where the process starts
-	Form      string            // "terminal" or "stream"
-	Command   []string          // the process; none for the login shell
+// Join is one command of a worker's stdio being played: Stream is "attach"
+// for a terminal, and "in", "out" or "err" for a line stream. In is what the
+// joiner writes to the command, Out its stdout.
+type Join struct {
+	Key    string
+	Stream string
+	In     io.Reader
+	Out    io.Writer
 }
 
-// Read is the command words run on the remote; ok is false for a command that
-// is none of worker's.
-func Read(words []string) (c Command, ok bool) {
-	switch {
-	case len(words) > 3 && words[0] == "sh" && words[1] == "-s" && words[2] == "--":
-		args := words[3:]
-		if len(args) > 4 && args[4] == "tmux" {
-			return readKeep(args)
-		}
-		return Command{Script: "stream", Args: args}, true
-	case len(words) > 3 && words[0] == "sh" && words[1] == "-c" && words[3] == "write":
-		return Command{Script: "write", Args: words[4:]}, true
-	case len(words) > 8 && words[0] == "sh" && words[1] == "-c" && words[3] == "act":
-		return readAct(words[4:])
-	}
-	return Command{}, false
+// Remote is a fake worker.Remote. Set its fields before use; it is safe for
+// concurrent use after that.
+type Remote struct {
+	// Fails makes every read and change fail with ErrUnreadable.
+	Fails bool
+	// Changed, when set, is told of each change once it is made.
+	Changed func(Change)
+	// Joined, when set, plays each stdio command until it ends, with its
+	// result; unset, an "in" command reads its input to the end and any other
+	// ends at once.
+	Joined func(ctx context.Context, j Join) error
+
+	mu      sync.Mutex
+	workers map[string]*Worker
+	started map[string]worker.Spec
 }
 
-// readAct reads act.sh's arguments: REFUSED LINGERS UNREADABLE ABSENT OP ARG...
-func readAct(args []string) (Command, bool) {
-	c := Command{Script: "act", Op: args[4], Args: args[5:]}
-	var err error
-	if c.Refused, err = strconv.Atoi(args[0]); err != nil {
-		return Command{}, false
+var _ worker.Remote = (*Remote)(nil)
+
+// Put puts a worker under key, as one started before the test.
+func (r *Remote) Put(key string, w Worker) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.workers == nil {
+		r.workers = map[string]*Worker{}
 	}
-	if c.Lingers, err = strconv.Atoi(args[1]); err != nil {
-		return Command{}, false
-	}
-	if c.Failed, err = strconv.Atoi(args[2]); err != nil {
-		return Command{}, false
-	}
-	switch c.Op {
-	case "list":
-		words := Words(c.Args[0])
-		c.Format = words[slices.Index(words, "-F")+1]
-		for _, m := range field.FindAllStringSubmatch(c.Format, -1) {
-			if strings.HasPrefix(m[1], "@") {
-				c.Listed = append(c.Listed, m[1])
-			}
-		}
-	case "close", "remove", "attach", "log":
-		c.Session = target(c.Args[0])
-	case "look":
-		c.Session = target(c.Args[0])
-		c.Look = Look{WorkerDir: c.Args[1], Files: c.Args[2:]}
-	case "port":
-		c.Ports = c.Args[3:]
-	}
-	return c, true
+	r.workers[key] = &w
 }
 
-// target is the session a tmux command line names with `-t =name:`.
-func target(line string) string {
-	words := Words(line)
-	t := words[slices.Index(words, "-t")+1]
-	return strings.TrimSuffix(strings.TrimPrefix(t, "="), ":")
+// Drop takes the worker under key away, as for a process that exited
+// cleanly: no change is told of.
+func (r *Remote) Drop(key string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.workers, key)
 }
 
-// readKeep reads keep.sh's arguments, WDIR STAGING REFUSED HAS, then the tmux
-// command that makes the session: the session's command after `--`, then a
-// `set-option -t T -qo NAME VALUE` after each lone ";". The command is
-// pane.sh under the login shell, whose line is its last word.
-func readKeep(args []string) (Command, bool) {
-	refused, err := strconv.Atoi(args[2])
-	if err != nil {
-		return Command{}, false
+// Get is the worker under key, ok false when there is none.
+func (r *Remote) Get(key string) (w Worker, ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.workers[key]
+	if !ok {
+		return Worker{}, false
 	}
-	tmux := args[4:]
-	c := Command{Script: "keep", Args: args, Refused: refused, Session: tmux[slices.Index(tmux, "-s")+1]}
-	c.Start = Start{WorkerDir: args[0], Staging: args[1], Tags: map[string]string{}}
-	parts := split(tmux, ";")
-	for _, p := range parts[1:] {
-		if i := slices.Index(p, "-qo"); i >= 0 && i+2 < len(p) {
-			c.Start.Tags[p[i+1]] = tmuxWord(p[i+2])
-		}
-	}
-	session := parts[0]
-	login := session[slices.Index(session, "--")+1:]
-	pane := Words(tmuxWord(login[len(login)-1]))
-	// sh -c SCRIPT pane WDIR STAGING DIR MARK PID ENV FORM IN OUT ERR KEEP COMMAND...
-	if len(pane) < 15 {
-		return Command{}, false
-	}
-	c.Start.Dir, c.Start.Form, c.Start.Command = pane[6], pane[10], pane[15:]
-	return c, true
+	return *p, true
 }
 
-// split cuts words at each word sep.
-func split(words []string, sep string) [][]string {
-	parts := [][]string{nil}
-	for _, w := range words {
-		if w == sep {
-			parts = append(parts, nil)
+// Keys are the keys of the workers the fake holds, sorted.
+func (r *Remote) Keys() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var keys []string
+	for k := range r.workers {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// Started is the spec of the last start under key, ok false when none was
+// started.
+func (r *Remote) Started(key string) (spec worker.Spec, ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	spec, ok = r.started[key]
+	return spec, ok
+}
+
+func (r *Remote) changed(c Change) {
+	if r.Changed != nil {
+		r.Changed(c)
+	}
+}
+
+// Start starts a Running worker of spec, with its tags and files.
+func (r *Remote) Start(_ context.Context, spec worker.Spec) (worker.Worker, error) {
+	if err := spec.Check(); err != nil {
+		return nil, err
+	}
+	key := spec.Key.String()
+	r.mu.Lock()
+	if r.Fails {
+		r.mu.Unlock()
+		return nil, ErrUnreadable
+	}
+	if _, ok := r.workers[key]; ok {
+		r.mu.Unlock()
+		return nil, fmt.Errorf("start %s: %w", key, worker.ErrPresent)
+	}
+	w := &Worker{State: worker.Running, Tags: map[string]string{}, Files: map[string]string{}}
+	for _, t := range spec.Tags {
+		w.Tags[t.Name()] = t.Value()
+	}
+	for _, f := range spec.Files {
+		w.Files[f.Name] = string(f.Content)
+	}
+	if r.workers == nil {
+		r.workers = map[string]*Worker{}
+	}
+	if r.started == nil {
+		r.started = map[string]worker.Spec{}
+	}
+	r.workers[key] = w
+	r.started[key] = spec
+	r.mu.Unlock()
+	r.changed(Change{Op: "start", Key: key, Spec: spec})
+	return r.Of(spec.Key), nil
+}
+
+// List is the workers that carry tag, by key.
+func (r *Remote) List(_ context.Context, tag worker.Tag) ([]worker.Listed, error) {
+	if tag.IsZero() {
+		return nil, errors.New("workertest: list needs a tag")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.Fails {
+		return nil, ErrUnreadable
+	}
+	var keys []string
+	for k := range r.workers {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var found []worker.Listed
+	for _, k := range keys {
+		w := r.workers[k]
+		if len(w.Tags) > 0 && w.Tags[tag.Name()] != tag.Value() {
 			continue
 		}
-		parts[len(parts)-1] = append(parts[len(parts)-1], w)
+		key, err := worker.NewKey(k)
+		if err != nil {
+			continue
+		}
+		found = append(found, worker.Listed{Worker: r.Of(key), State: w.State})
 	}
-	return parts
+	return found, nil
 }
 
-// tmuxWord is a word of tmux's command line as tmux reads it: `\;` at its
-// end is a literal ';'.
-func tmuxWord(w string) string {
-	if s, ok := strings.CutSuffix(w, `\;`); ok {
-		return s + ";"
+// Of is the worker under key.
+func (r *Remote) Of(key worker.Key) worker.Worker { return fakeWorker{r: r, key: key} }
+
+// FreePort picks the first candidate.
+func (r *Remote) FreePort(_ context.Context, record string, candidates []int) (int, error) {
+	if err := worker.CheckFileName(record); err != nil {
+		return 0, err
 	}
-	return w
-}
-
-// Listed is one session a fake remote holds, as a listing prints it.
-type Listed struct {
-	Name string
-	Dead bool
-	Tags map[string]string // by option name
-}
-
-var field = regexp.MustCompile(`#\{([^}]*)\}`)
-
-// List is what act's list prints for the sessions, each in the list command's
-// format, then the line that ends a complete listing.
-func (c Command) List(sessions []Listed) string {
-	var b strings.Builder
-	for _, s := range sessions {
-		b.WriteString(field.ReplaceAllStringFunc(c.Format, func(f string) string {
-			switch name := field.FindStringSubmatch(f)[1]; name {
-			case "pane_dead":
-				if s.Dead {
-					return "1"
-				}
-				return "0"
-			case "session_name":
-				return s.Name
-			default:
-				return s.Tags[name]
-			}
-		}) + "\n")
+	if len(candidates) == 0 {
+		return 0, worker.ErrNoPort
 	}
-	b.WriteString("end\n")
-	return b.String()
+	return candidates[0], nil
 }
 
-// Words splits a line the way a POSIX shell splits the words shell quotes:
-// bare words, single-quoted parts and backslash escapes.
-func Words(line string) []string {
-	var (
-		words  []string
-		cur    strings.Builder
-		inWord bool
-		quoted bool
-	)
-	for i := 0; i < len(line); i++ {
-		c := line[i]
-		switch {
-		case quoted && c == '\'':
-			quoted = false
-		case quoted:
-			cur.WriteByte(c)
-		case c == '\'':
-			quoted, inWord = true, true
-		case c == '\\' && i+1 < len(line):
-			i++
-			cur.WriteByte(line[i])
-			inWord = true
-		case c == ' ':
-			if inWord {
-				words = append(words, cur.String())
-				cur.Reset()
-				inWord = false
-			}
-		default:
-			cur.WriteByte(c)
-			inWord = true
+type fakeWorker struct {
+	r   *Remote
+	key worker.Key
+}
+
+func (w fakeWorker) Key() worker.Key { return w.key }
+
+func (w fakeWorker) Look(_ context.Context, files ...string) (worker.Look, error) {
+	w.r.mu.Lock()
+	defer w.r.mu.Unlock()
+	if w.r.Fails {
+		return worker.Look{}, ErrUnreadable
+	}
+	p, ok := w.r.workers[w.key.String()]
+	if !ok {
+		return worker.Look{State: worker.Absent}, nil
+	}
+	look := worker.Look{State: p.State}
+	for _, name := range files {
+		if content, ok := p.Files[name]; ok {
+			look.Files = append(look.Files, worker.File{Name: name, Content: []byte(content)})
 		}
 	}
-	if inWord {
-		words = append(words, cur.String())
+	return look, nil
+}
+
+func (w fakeWorker) Close(context.Context) error {
+	key := w.key.String()
+	w.r.mu.Lock()
+	if w.r.Fails {
+		w.r.mu.Unlock()
+		return ErrUnreadable
 	}
-	return words
+	p, ok := w.r.workers[key]
+	if ok && p.DiesOnClose {
+		p.State = worker.Exited
+	}
+	switch {
+	case !ok:
+		w.r.mu.Unlock()
+		return nil
+	case p.State == worker.Exited:
+		w.r.mu.Unlock()
+		return fmt.Errorf("close %s: %w", key, worker.ErrExited)
+	}
+	delete(w.r.workers, key)
+	w.r.mu.Unlock()
+	w.r.changed(Change{Op: "close", Key: key})
+	return nil
+}
+
+func (w fakeWorker) Remove(context.Context) error {
+	key := w.key.String()
+	w.r.mu.Lock()
+	if w.r.Fails {
+		w.r.mu.Unlock()
+		return ErrUnreadable
+	}
+	p, ok := w.r.workers[key]
+	switch {
+	case !ok:
+		w.r.mu.Unlock()
+		return nil
+	case p.State == worker.Running:
+		w.r.mu.Unlock()
+		return fmt.Errorf("remove %s: %w", key, worker.ErrRunning)
+	}
+	delete(w.r.workers, key)
+	w.r.mu.Unlock()
+	w.r.changed(Change{Op: "remove", Key: key})
+	return nil
+}
+
+func (w fakeWorker) Stdio(form worker.Form) (worker.Stdio, error) {
+	cmd := func(stream string) worker.Command { return command{r: w.r, key: w.key.String(), stream: stream} }
+	switch form {
+	case worker.Terminal:
+		return worker.Attach{Command: cmd("attach")}, nil
+	case worker.LineStream:
+		return worker.Lines{In: cmd("in"), Out: cmd("out"), Err: cmd("err")}, nil
+	}
+	return nil, worker.UnknownForm(form)
+}
+
+// command is one stdio command, played by the Remote's Joined.
+type command struct {
+	r      *Remote
+	key    string
+	stream string
+}
+
+func (c command) Start(ctx context.Context, tty *os.File, out, _ io.Writer) worker.Started {
+	s := &started{done: make(chan struct{})}
+	var in io.Reader = tty
+	var pr *io.PipeReader
+	if tty == nil {
+		pr, s.stdin = io.Pipe()
+		in = pr
+	}
+	if out == nil {
+		out = io.Discard
+	}
+	go func() {
+		defer close(s.done)
+		j := Join{Key: c.key, Stream: c.stream, In: in, Out: out}
+		switch {
+		case c.r.Joined != nil:
+			s.err = c.r.Joined(ctx, j)
+		case c.stream == "in":
+			_, s.err = io.Copy(io.Discard, in)
+		}
+		if pr != nil {
+			_ = pr.Close()
+		}
+	}()
+	return s
+}
+
+type started struct {
+	stdin *io.PipeWriter
+	done  chan struct{}
+	err   error
+}
+
+func (s *started) Stdin() io.WriteCloser {
+	if s.stdin == nil {
+		return nil
+	}
+	return s.stdin
+}
+
+func (s *started) Done() <-chan struct{} { return s.done }
+
+func (s *started) Wait() error {
+	<-s.done
+	return s.err
 }
