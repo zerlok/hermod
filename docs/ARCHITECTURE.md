@@ -47,6 +47,49 @@ flowchart LR
 From the one that drives a command down to what everything runs on. Each component is described in its own terms
 and in terms of the components below it, never of those above, and one package represents it.
 
+### Proxy
+
+A proxy stands between an ACP client and an agent: to the client it is the agent, and to the agent it is the
+client. It is how Hermod serves its features over ACP: it routes each chat to the connection of the agent it is
+handed, which runs the chat in a [session](#session) of the chat's project, and holds what the client sees of each
+chat. Nothing records it, and it lasts as long as the client's connection.
+
+- **It routes by meaning alone.** It gives each message one of a few meanings (start the connection, list the
+  chats, open, suspend or close a chat, or pass through) and routes by that. Which method has which meaning is the
+  wire format's.
+- **It knows no project and no path.** Where a chat runs, and how its paths map, is the agent's connection's,
+  through its sessions.
+- **Each chat has a state**, which decides what of the agent's output for it reaches the client:
+
+| State     | The client waits on it | The agent's output for the chat                                                       |
+|-----------|------------------------|---------------------------------------------------------------------------------------|
+| Unopened  | no                     | dropped: the adapter replays it when the chat is opened                               |
+| Opening   | yes                    | sent to the client                                                                    |
+| Open      | yes                    | sent to the client                                                                    |
+| Suspended | no                     | a question is held until the chat is opened again; anything else is dropped, and replayed then |
+| Closed    | no                     | none: the proxy no longer holds the chat                                              |
+
+```mermaid
+stateDiagram-v2
+    [*] --> Unopened: a chat the connection found
+    Unopened --> Opening: open
+    Unopened --> Unopened: suspend
+    Opening --> Open: the open is answered
+    Opening --> Opening: open
+    Open --> Opening: open
+    Opening --> Suspended: suspend
+    Open --> Suspended: suspend
+    Suspended --> Suspended: suspend
+    Suspended --> Opening: open
+    Unopened --> Closed: close
+    Opening --> Closed: close
+    Open --> Closed: close
+    Suspended --> Closed: close
+    Closed --> [*]
+```
+
+Any other event is an error, which ends the serving.
+
 ### Session
 
 A session is one attachment of a client: a local Hermod process that holds the relays of one workspace connected
@@ -106,8 +149,8 @@ set of states:
 | Kind | Carries                                                       | Mechanism                         | What Disconnected buffers, and where          |
 |------|---------------------------------------------------------------|-----------------------------------|-----------------------------------------------|
 | FS   | files between two directories                                 | a Mutagen session, `two-way-safe` | file changes, on each side's disk             |
-| IO   | the stdin, stdout and stderr of one process on the remote     | copies over ssh                   | what the process writes, at the remote stdio  |
-| Net  | calls from a remote port to a local address, optionally filtered | `ssh -R` to a local listener   | nothing: a Net relay goes from Connected to Absent |
+| IO   | the stdin, stdout and stderr of one process on the remote     | copies over ssh                   | what the process writes, in its [worker](#worker) |
+| Net  | calls from a remote port to a local address, optionally filtered | `ssh -R` to a local listener   | nothing ([Leases](#leases))                   |
 
 | State        | Meaning                                                                                    |
 |--------------|--------------------------------------------------------------------------------------------|
@@ -245,7 +288,7 @@ which holds what its process was started with ([A worker's directory](#a-workers
 | `air`       | JetBrains Air's own facts: `acp.json`, the stand-in link, its hook endpoint, its own ACP messages |
 | `claude`    | Claude Code: its command line, files, settings and ACP adapter                              |
 | `session`   | [Session](#session): decides from the agent's and the worker's states                       |
-| `proxy`     | a chat client's one connection: routes each chat between the client and the agent           |
+| `proxy`     | [Proxy](#proxy): between an ACP client and an agent, routing each chat                       |
 | `workspace` | [Workspace](#workspace): the only package that puts relays and workers together, and names them |
 | `relay`     | [Relay](#relay) and its [leases](#leases)                                                   |
 | `worker`    | [Worker](#worker): a tmux session's lifecycle                                               |
@@ -395,9 +438,9 @@ leased: the workspace is only looked up.
 
 ### Detach
 
-Detaching gives up every lease the process holds on the workspace's relays, suspending them while a worker of the
-workspace remains, or when the workers cannot be read, and releasing them when none does. Every error met is
-reported, and the other leases are given up all the same.
+Detaching gives up every lease the process holds on the workspace's relays, suspending or releasing them as the
+[workspace's workers](#workspace) decide. Every error met is reported, and the other leases are given up all the
+same.
 
 Relays left Disconnected stay so when their last worker then exits on its own, since only a lease given up settles
 a relay. The next session that attaches the workspace and detaches finds no worker, and releases them.
@@ -429,20 +472,18 @@ sequenceDiagram
 
 A chat client holds one ACP connection for every chat of every project. `hermod air acp` serves it for one remote:
 each project's chats run in one ACP adapter on the remote, a line-stream worker of the project's workspace, and
-Hermod routes the client's connection between them. To the client it is the adapter; to each adapter it is the
-client. It translates nothing: the adapter speaks to Claude.
+Hermod routes the client's connection between them through a [proxy](#proxy). It translates nothing: the adapter
+speaks to Claude.
 
 #### Proxy, connection and chats
 
 | Level      | Is                                                         | Decides                                                       |
 |------------|------------------------------------------------------------|---------------------------------------------------------------|
-| proxy      | the one client connection                                  | which side a message goes to, and what of a chat's output reaches the client |
+| proxy      | the one client connection                                  | [Proxy](#proxy)                                               |
 | connection | the agent's: an adapter in the remote's home, and the projects | which adapter answers a list or runs a chat, and when a project is attached, given up, or its adapter ended |
 | chat       | one conversation, in its project's adapter                 | nothing: its adapter runs it                                  |
 
-The proxy knows nothing of a project or a path, and the connection nothing of what the client shows. The proxy
-gives each message one of a few meanings (start the connection, list the chats, open, suspend or close a chat, or
-pass through) and routes by that alone; which ACP or Air method has which meaning is the wire format's.
+The connection knows nothing of what the client shows.
 
 ```mermaid
 flowchart LR
@@ -479,39 +520,6 @@ flowchart LR
   project is attached only when the client then acts on the chat, which is first resumed in the project's
   adapter. A chat never runs in two adapters.
 
-#### Chat states
-
-What the client sees of a chat, as the proxy holds it:
-
-| State     | The client waits on it | The agent's output for the chat                                                       |
-|-----------|------------------------|---------------------------------------------------------------------------------------|
-| Unopened  | no                     | dropped: the adapter replays it when the chat is opened                               |
-| Opening   | yes                    | sent to the client                                                                    |
-| Open      | yes                    | sent to the client                                                                    |
-| Suspended | no                     | a question is held until the chat is opened again; anything else is dropped, and replayed then |
-| Closed    | no                     | none: the proxy no longer holds the chat                                              |
-
-```mermaid
-stateDiagram-v2
-    [*] --> Unopened: a chat the connection found
-    Unopened --> Opening: open
-    Unopened --> Unopened: suspend
-    Opening --> Open: the open is answered
-    Opening --> Opening: open
-    Open --> Opening: open
-    Opening --> Suspended: suspend
-    Open --> Suspended: suspend
-    Suspended --> Suspended: suspend
-    Suspended --> Opening: open
-    Unopened --> Closed: close
-    Opening --> Closed: close
-    Open --> Closed: close
-    Suspended --> Closed: close
-    Closed --> [*]
-```
-
-Any other event is an error, which ends the serving.
-
 #### The client's connection
 
 ```mermaid
@@ -524,23 +532,24 @@ sequenceDiagram
     participant adapter as a project's adapter
     Air ->> proxy: initialize
     proxy ->> conn: connect
-    conn ->> home: start; initialize, without fs and terminal
+    conn ->> home: start, then initialize without fs and terminal
     home -->> Air: its handshake
     Air ->> proxy: session/list (a directory)
+    proxy ->> conn: the list
     conn ->> home: session/list, the directory mapped to the remote
     home -->> Air: the chats, mapped back
     Air ->> proxy: session/new (a directory)
     proxy ->> conn: the chat's project
     conn ->> session: attach the project's adapter worker
     opt the attach started it
-        conn ->> adapter: initialize; it must offer what Air was told
+        conn ->> adapter: initialize, which must offer what Air was told
     end
     proxy ->> adapter: session/new, paths mapped to the remote
     adapter -->> Air: answers and updates, paths mapped back
     Air ->> proxy: session/close (a hidden tab)
     proxy -->> Air: answered, not passed to the adapter
     opt the project shows no chat
-        conn ->> session: detach; the adapter runs on
+        conn ->> session: detach, the adapter runs on
     end
     Air ->> proxy: _session/archive (mark done)
     proxy ->> adapter: the adapter ends the chat
@@ -648,25 +657,6 @@ paths in their bodies, and forwards them with the client's current token.
   there.
 - **Hooks reach the client only while attached.** A hidden agent's hook calls fail, which Air's hooks treat as
   passing.
-
-### Data between the client and the agent
-
-```
-LOCAL                                                              REMOTE
-
- chat
- requests   Air ──ACP──► air acp: route, map paths ──► IO relay ═══►  adapter stdin ──► claude, one per chat
- responses  Air ◄──ACP── air acp: map paths, own IDs ◄─ IO relay ◄═══  adapter stdout
- errors     log ◄───────────────────────────────────── IO relay ◄═══  adapter stderr
-
- terminal
- screen     tty ◄──────────────────────────────────── IO relay ◄═══►  claude in tmux
- history    ~/.claude ◄─────────────────────────────── FS relay ◄═══►  transcripts
-
- both
- hooks      Air URL ◄─ filter (token, routes, paths) ◄─ Net relay ◄═══  POST to the remote port
- files      project ◄───────────────────────────────── FS relay ◄═══►  project
-```
 
 ## The command-line seam
 
