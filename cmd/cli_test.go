@@ -519,7 +519,7 @@ func TestReadRemote(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a, r := newApp(t, setup{})
 			r.local.remoteOut, r.local.remoteErr, r.local.remoteEnv = tc.out, tc.err, tc.remoteEnv
-			remote, err := a.readRemote(context.Background(), "prod-box", r.local)
+			remote, err := a.readRemote(context.Background(), "prod-box", r.local, nil)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("readRemote: %v, want error %v", err, tc.wantErr)
 			}

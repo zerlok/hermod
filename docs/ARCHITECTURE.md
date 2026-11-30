@@ -292,10 +292,11 @@ Each group of the [dependencies](#package-dependencies) is a directory: `cmd/`, 
 | `claude`    | adapters    | Claude Code: its command line, files, settings and ACP adapter                   |
 | `shell`     | adapters    | [Workstation](#workstation): where a command runs (local, ssh, login) and how (real or dry run); the only package that starts a process |
 | `tmux`      | adapters    | the remote's workers as tmux sessions, reached over ssh, and the scripts each runs there |
+| `mutagen`   | adapters    | the FS relays' syncs as Mutagen sessions of the local daemon                     |
 | `session`   | application | [Session](#session): decides from the agent's and the worker's states            |
 | `proxy`     | application | [Proxy](#proxy): between an ACP client and an agent, routing each chat           |
 | `workspace` | domain      | [Workspace](#workspace): the only package that puts relays and workers together, and names them |
-| `relay`     | domain      | [Relay](#relay) and its [leases](#leases)                                        |
+| `relay`     | domain      | [Relay](#relay) and its [leases](#leases); the syncs an FS relay needs as the `Syncs` port |
 | `worker`    | domain      | [Worker](#worker): its model, and the remote it needs as the `Remote` port       |
 | `agent`     | domain      | [Agent](#agent): the contract an agent program offers                            |
 | `pathmap`   | foundation  | the map between local and remote paths, on strings and JSON                      |
@@ -322,6 +323,7 @@ flowchart TD
         claude
         sshconfig
         tmux
+        mutagen
         shell
     end
     subgraph core["Core"]
@@ -349,6 +351,7 @@ flowchart TD
     cmd --> claude
     cmd --> sshconfig
     cmd --> tmux
+    cmd --> mutagen
     cmd --> session
     cmd --> proxy
     acp --> proxy
@@ -366,6 +369,8 @@ flowchart TD
     relay --> shell
     tmux --> worker
     tmux --> shell
+    mutagen --> relay
+    mutagen --> shell
     domain --> foundation
 ```
 

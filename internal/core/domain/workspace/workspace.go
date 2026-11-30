@@ -51,8 +51,8 @@ func (s State) String() string {
 }
 
 // Members is what a workspace holds, as one read returns it: its FS relays
-// with their ends and states, read from Mutagen, and its workers with their
-// states, read from tmux.
+// with their ends and states, read from its syncs, and its workers with their
+// states, read from where they live.
 type Members struct {
 	Relays  []relay.Listed
 	Workers []worker.Listed
@@ -85,14 +85,14 @@ func (m Members) Worker(key Key) WorkerState {
 }
 
 // Remote is the remote workstation as a workspace reaches it. The executors
-// are local leaves: the workspace runs Mutagen on them and wraps them in ssh
-// to reach the remote.
+// are local leaves, which the workspace wraps in ssh to reach the remote.
 type Remote struct {
 	Host    string         // the ssh alias
 	Home    string         // the remote user's home, absolute
 	Exec    shell.Executor // changes a state; the dry-run leaf in a dry run
 	Read    shell.Executor // only reads a state; always a real leaf
 	Workers worker.Remote  // where the workspace's workers live
+	Syncs   relay.Syncs    // what keeps the FS relays to the remote
 }
 
 // Worktree is the linked git worktree a directory lies in, as git reports it.
@@ -113,9 +113,6 @@ type Local struct {
 	Home   string // the local user's home, absolute
 	Locks  string // the directory of the relays' lock files
 	Origin string // the machine sessions are started from; "" leaves its tag out
-	// Output also gets what the FS relays' Mutagen commands that change a
-	// state print; nil keeps it only for a failure's message.
-	Output io.Writer
 }
 
 // Workspace is one project on one remote, as this process holds it: the
@@ -219,7 +216,7 @@ type held struct {
 	lease relay.Lease
 }
 
-// found is one FS relay of the remote as Mutagen lists it, its remote end made
+// found is one FS relay of the remote as its syncs list it, its remote end made
 // absolute for comparing roots, and the ends as listed kept for leasing it,
 // since a relay checks the end it finds against the one it is given.
 type found struct {
@@ -281,7 +278,7 @@ func absolute(paths ...string) error {
 // list reads every FS relay of the remote. Two aliases can reduce to one
 // label value, so a relay of another alias is left out by its ends.
 func list(ctx context.Context, remote Remote, local Local) ([]found, error) {
-	listed, err := relay.List(ctx, remote.Read, local.Locks, remoteLabel(remote.Host))
+	listed, err := relay.List(ctx, remote.Syncs, local.Locks, remoteLabel(remote.Host))
 	if err != nil {
 		return nil, err
 	}
@@ -476,7 +473,7 @@ func (o openOptions) refuseClash(all []found, f found) error {
 }
 
 // Map is the path map of every workspace on remote: the ends of every FS
-// relay Mutagen lists for it. A directory that no relay holds is mapped where
+// relay its syncs list for it. A directory that no relay holds is mapped where
 // a new workspace would join it, in either direction, so a project never
 // attached here still has its remote path. Below the local home that is a
 // prefix of the remote home. The home itself and a directory outside it are
@@ -545,8 +542,8 @@ func (w *Workspace) Nested() []pathmap.Place { return append([]pathmap.Place(nil
 // for this workspace.
 func (w *Workspace) AdapterKey() (Key, error) { return adapterKey(w.name) }
 
-// State reads the workspace's members: its FS relays from Mutagen and its
-// workers from tmux.
+// State reads the workspace's members: its FS relays from its syncs and its
+// workers from the remote.
 func (w *Workspace) State(ctx context.Context) (Members, error) {
 	relays, err := w.relays(ctx)
 	if err != nil {
@@ -612,7 +609,7 @@ func (w *Workspace) addFS(ctx context.Context, name, owner string, roots relay.R
 // leaseFS connects the workspace's FS relay name between roots and keeps its
 // lease, owned by the workspace owner.
 func (w *Workspace) leaseFS(ctx context.Context, name, owner string, roots relay.Roots) (*relay.FS, error) {
-	fs := relay.NewFS(w.remote.Exec, w.remote.Read, w.local.Locks, roots, name, w.local.Output, fsLabels(w.remote.Host, w.name)...)
+	fs := relay.NewFS(w.remote.Syncs, w.local.Locks, roots, name, fsLabels(w.remote.Host, w.name)...)
 	lease, err := fs.Connect(ctx)
 	if err != nil {
 		return nil, err
@@ -621,9 +618,9 @@ func (w *Workspace) leaseFS(ctx context.Context, name, owner string, roots relay
 	return fs, nil
 }
 
-// relays lists the workspace's FS relays, from Mutagen.
+// relays lists the workspace's FS relays, from its syncs.
 func (w *Workspace) relays(ctx context.Context) ([]relay.Listed, error) {
-	return relay.List(ctx, w.remote.Read, w.local.Locks, workspaceLabel(w.name))
+	return relay.List(ctx, w.remote.Syncs, w.local.Locks, workspaceLabel(w.name))
 }
 
 // AddNet adds the Net relay from port on the remote to the local address

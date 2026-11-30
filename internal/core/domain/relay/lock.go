@@ -94,7 +94,7 @@ func (l *lock) close() error { return l.f.Close() }
 // A holder giving its lease up converts its lock, which Linux does by dropping
 // it first; a read in that instant takes the relay for unleased, and the holder
 // then for not the last, so it skips the settle and leaves the relay as a
-// holder that died would: an FS relay's Mutagen session is neither paused nor
+// holder that died would: an FS relay's sync is neither paused nor
 // terminated and keeps syncing with no lease on it, which List reads as
 // Disconnected, until the next lease taken on it is given up. Reading
 // /proc/locks or OFD locks would avoid the collision but exist on Linux alone,

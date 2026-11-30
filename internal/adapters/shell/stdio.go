@@ -278,6 +278,27 @@ func (w *lineWriter[T]) finish() error {
 	return w.send(w.buf)
 }
 
+// Synced is w safe for several executions to write at once: a writer each
+// gives as its output is written from one goroutine per execution. An *os.File
+// is returned as it is, since it is safe already and must stay a file.
+func Synced(w io.Writer) io.Writer {
+	if _, ok := w.(*os.File); ok {
+		return w
+	}
+	return &synced{w: w}
+}
+
+type synced struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *synced) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
 // Stdio is a command's streams opened for one run: what the process reads and
 // writes, nil for the null device, and the caller's ends of the pipes it
 // asked for. An Executor opens it before the process starts and closes it once

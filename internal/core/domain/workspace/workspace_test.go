@@ -3,14 +3,13 @@ package workspace
 import (
 	"context"
 	"errors"
-	"io"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/core/domain/relay"
+	"github.com/zerlok/hermod/internal/core/domain/relay/relaytest"
 	"github.com/zerlok/hermod/internal/core/domain/worker"
 	"github.com/zerlok/hermod/internal/core/domain/worker/workertest"
 	"github.com/zerlok/hermod/internal/core/foundation/envs"
@@ -349,7 +348,7 @@ func TestOpen(t *testing.T) {
 			if got := w.Name(); got != tc.wantWorkspace {
 				t.Errorf("Name() = %s, want %s", got, tc.wantWorkspace)
 			}
-			if got := f.syncs[tc.wantHolder]; got == nil || got.labels[labelWorkspace] != tc.wantWorkspace {
+			if got := f.sync(tc.wantHolder); got == nil || got.labels[labelWorkspace] != tc.wantWorkspace {
 				t.Errorf("relay %s = %+v, want one of workspace %s", tc.wantHolder, got, tc.wantWorkspace)
 			}
 			if got := f.changes(); !reflect.DeepEqual(got, tc.wantChanges) {
@@ -489,12 +488,12 @@ func TestAddFS(t *testing.T) {
 			}
 			name := relayName(testHost, tc.place)
 			if tc.wantName != "" {
-				if _, made := f.syncs[name]; made {
+				if made := f.sync(name); made != nil {
 					t.Errorf("made %s beside %s, which has the same ends", name, tc.wantName)
 				}
 				name = tc.wantName
 			}
-			if got := f.syncs[name].labels[labelWorkspace]; got != tc.wantLabel {
+			if got := f.sync(name).labels[labelWorkspace]; got != tc.wantLabel {
 				t.Errorf("workspace label %s, want %s", got, tc.wantLabel)
 			}
 		})
@@ -503,52 +502,44 @@ func TestAddFS(t *testing.T) {
 
 // TestFSOutput checks that what the FS relays' Mutagen commands print reaches
 // Local.Output, through each path that builds an FS relay.
-func TestFSOutput(t *testing.T) {
+// TestFSChanges checks what the FS relays change as a workspace opens,
+// connects and adds a relay.
+func TestFSChanges(t *testing.T) {
 	transcripts := pathmap.Place{Local: "/home/me/.claude/projects/-home-me-dev-api", Remote: "/home/u/.claude/projects/-home-u-dev-api"}
 	cases := []struct {
-		name       string
-		existing   []rel
-		op         string // after Open: "" for none, "connect" or "addfs"
-		noOutput   bool
-		wantOutput string // what Output holds after op, or after Open for none
+		name        string
+		existing    []rel
+		op          string // after Open: "" for none, "connect" or "addfs"
+		wantChanges []string
 	}{
 		{
-			name:       "an Open that makes its relay",
-			wantOutput: "create " + n(api, apiR) + "\nflush " + n(api, apiR) + "\n",
+			name:        "an Open that makes its relay",
+			wantChanges: []string{"create " + n(api, apiR), "flush " + n(api, apiR)},
 		},
 		{
-			name:       "a connect resumes a listed relay of the workspace",
-			existing:   []rel{{local: api, remote: apiR}, {local: web, remote: webR, workspace: n(api, apiR)}},
-			op:         "connect",
-			wantOutput: "resume " + n(web, webR) + "\nflush " + n(web, webR) + "\n",
+			name:        "a connect resumes a listed relay of the workspace",
+			existing:    []rel{{local: api, remote: apiR}, {local: web, remote: webR, workspace: n(api, apiR)}},
+			op:          "connect",
+			wantChanges: []string{"resume " + n(web, webR), "flush " + n(web, webR)},
 		},
 		{
-			name:       "an added relay",
-			existing:   []rel{{local: api, remote: apiR}},
-			op:         "addfs",
-			wantOutput: "create " + n(transcripts.Local, transcripts.Remote) + "\nflush " + n(transcripts.Local, transcripts.Remote) + "\n",
-		},
-		{
-			name:     "no Output",
-			noOutput: true,
+			name:        "an added relay",
+			existing:    []rel{{local: api, remote: apiR}},
+			op:          "addfs",
+			wantChanges: []string{"create " + n(transcripts.Local, transcripts.Remote), "flush " + n(transcripts.Local, transcripts.Remote)},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			f := newFake(syncsOf(tc.existing...), nil)
-			var output strings.Builder
-			local := testLocal(t)
-			if !tc.noOutput {
-				local.Output = &output
-			}
-			w, err := Open(ctx, f.remote(), local, api, Worktree{}, unbounded)
+			w, err := Open(ctx, f.remote(), testLocal(t), api, Worktree{}, unbounded)
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}
 			defer func() { _ = w.Detach(ctx) }()
 			if tc.op != "" {
-				output.Reset()
+				f.changes()
 			}
 			switch tc.op {
 			case "connect":
@@ -559,8 +550,8 @@ func TestFSOutput(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", tc.op, err)
 			}
-			if got := output.String(); got != tc.wantOutput {
-				t.Errorf("output %q, want %q", got, tc.wantOutput)
+			if got := f.changes(); !reflect.DeepEqual(got, tc.wantChanges) {
+				t.Errorf("changes %q, want %q", got, tc.wantChanges)
 			}
 		})
 	}
@@ -920,31 +911,21 @@ func TestAttach(t *testing.T) {
 		ends      bool // the worker's stdio ends at once
 		taken     bool // another reader holds the worker's line stream
 		gone      bool // the project FS relay is terminated from outside
-		dryRun    bool // a new workspace with its FS relay added, changed on a dry-run executor and read on the fake
 		wantErr   error
 		wantRelay string // the relay the error names; "" for an attach refused before it serves, or ended by either relay
 	}{
-		{"a terminal whose process ends", worker.Terminal, true, false, false, false, relay.ErrEnded, ioName(testHost, k)},
-		{"a line stream whose process ends", worker.LineStream, true, false, false, false, relay.ErrEnded, ioName(testHost, k)},
-		{"a second reader of a line stream", worker.LineStream, false, true, false, false, relay.ErrInUse, ""},
-		{"an FS relay terminated elsewhere", worker.LineStream, false, false, true, false, exitError(1), ws},
-		// A dry run's joins print their commands and end at once.
-		{"a dry run of a new workspace", worker.LineStream, true, false, false, true, relay.ErrEnded, ""},
+		{"a terminal whose process ends", worker.Terminal, true, false, false, relay.ErrEnded, ioName(testHost, k)},
+		{"a line stream whose process ends", worker.LineStream, true, false, false, relay.ErrEnded, ioName(testHost, k)},
+		{"a second reader of a line stream", worker.LineStream, false, true, false, relay.ErrInUse, ""},
+		{"an FS relay terminated elsewhere", worker.LineStream, false, false, true, relaytest.ErrGone, ws},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			syncs := syncsOf(rel{local: api, remote: apiR})
-			if tc.dryRun {
-				syncs = nil
-			}
-			f := newFake(syncs, map[string]*tmuxSession{"hermod-a": tagged(ws, worker.Running)})
+			f := newFake(syncsOf(rel{local: api, remote: apiR}), map[string]*tmuxSession{"hermod-a": tagged(ws, worker.Running)})
 			f.ioEnds = tc.ends
 			local := testLocal(t)
 			remote := f.remote()
-			if tc.dryRun {
-				remote.Exec = shell.NewDryRun(io.Discard)
-			}
 			if tc.taken {
 				other := relay.NewIO(local.Locks, ioName(testHost, k), f.lines(t, k), relay.Streams{})
 				lease, err := other.Connect(ctx)
@@ -958,15 +939,8 @@ func TestAttach(t *testing.T) {
 				t.Fatalf("Open: %v", err)
 			}
 			defer func() { _ = w.Detach(ctx) }()
-			if tc.dryRun {
-				if err := w.AddFS(ctx, pathmap.Place{Local: api, Remote: apiR}); err != nil {
-					t.Fatalf("AddFS: %v", err)
-				}
-			}
 			if tc.gone {
-				f.mu.Lock()
 				f.terminate(ws)
-				f.mu.Unlock()
 			}
 			err = w.Attach(ctx, k, tc.form, relay.Streams{})
 			if !errors.Is(err, tc.wantErr) {
@@ -1096,7 +1070,7 @@ func TestJoin(t *testing.T) {
 		{name: "a line stream whose process ends", ends: true, wantWaitErr: relay.ErrEnded, wantRelay: ioName(testHost, k)},
 		{name: "a second reader of a line stream", ends: true, taken: true, wantJoinErr: relay.ErrInUse},
 		{name: "a detach before the wait", detach: true},
-		{name: "an FS relay terminated after Join", gone: true, wantWaitErr: exitError(1), wantRelay: ws},
+		{name: "an FS relay terminated after Join", gone: true, wantWaitErr: relaytest.ErrGone, wantRelay: ws},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1130,9 +1104,7 @@ func TestJoin(t *testing.T) {
 				}
 			}
 			if tc.gone {
-				f.mu.Lock()
 				f.terminate(ws)
-				f.mu.Unlock()
 			}
 			waited := make(chan error, 1)
 			go func() { waited <- wait() }()

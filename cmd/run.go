@@ -16,6 +16,7 @@ import (
 	"github.com/zerlok/hermod/internal/adapters/air"
 	"github.com/zerlok/hermod/internal/adapters/claude"
 	"github.com/zerlok/hermod/internal/adapters/git"
+	"github.com/zerlok/hermod/internal/adapters/mutagen"
 	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/adapters/tmux"
 	"github.com/zerlok/hermod/internal/core/application/proxy"
@@ -82,7 +83,7 @@ func (a app) runAttach(ctx context.Context, in attachIntent, out attachOutput, m
 	if in.dryRun {
 		exec, setup = a.dryRun(out.plan), nil
 	}
-	remote, err := a.readRemote(ctx, in.remote, exec)
+	remote, err := a.readRemote(ctx, in.remote, exec, setup)
 	if err != nil {
 		return err
 	}
@@ -97,7 +98,7 @@ func (a app) runAttach(ctx context.Context, in attachIntent, out attachOutput, m
 	}
 	return start(ctx, append([]session.AttachOption{
 		session.WithRemote(remote),
-		session.WithLocal(a.workspaceLocal(l.home, setup)),
+		session.WithLocal(a.workspaceLocal(l.home)),
 		session.WithDir(dir, tree),
 		session.WithHookClient(air.IsHook),
 		session.WithArgs(in.args...),
@@ -120,7 +121,7 @@ func (a app) runProxy(ctx context.Context, host string, teardown time.Duration) 
 	if err != nil {
 		return err
 	}
-	remote, err := a.readRemote(ctx, host, a.local)
+	remote, err := a.readRemote(ctx, host, a.local, nil)
 	if err != nil {
 		return err
 	}
@@ -132,7 +133,7 @@ func (a app) runProxy(ctx context.Context, host string, teardown time.Duration) 
 		ACP: registry,
 		Attach: []session.AttachOption{
 			session.WithRemote(remote),
-			session.WithLocal(a.workspaceLocal(l.home, nil)),
+			session.WithLocal(a.workspaceLocal(l.home)),
 			session.WithEnv(envs.Parse(a.environ())),
 			session.WithTeardown(tearDown),
 			session.WithLog(logger),
@@ -259,14 +260,12 @@ func (a app) remoteClaude(host string) claude.Agent { return a.newClaude(a.remot
 // localClaude is Claude answering for this workstation.
 func (a app) localClaude() claude.Agent { return a.newClaude(a.local) }
 
-// workspaceLocal is this workstation as a workspace needs it, its FS relays
-// writing Mutagen's output to setup as well when it is not nil.
-func (a app) workspaceLocal(home string, setup io.Writer) workspace.Local {
+// workspaceLocal is this workstation as a workspace needs it.
+func (a app) workspaceLocal(home string) workspace.Local {
 	return workspace.Local{
 		Home:   home,
 		Locks:  lockDir(home, a.lookupEnv),
 		Origin: resolveOrigin(a.lookupEnv, a.hostname),
-		Output: setup,
 	}
 }
 
@@ -274,8 +273,9 @@ func (a app) workspaceLocal(home string, setup io.Writer) workspace.Local {
 const remoteHome = `printf '%s\n' "$HOME"`
 
 // readRemote reads the remote user's home through the remote's reader. The
-// remote's commands that change a state run on exec.
-func (a app) readRemote(ctx context.Context, host string, exec shell.Executor) (workspace.Remote, error) {
+// remote's commands that change a state run on exec, and what Mutagen prints
+// as it changes the FS relays goes to setup as well when it is not nil.
+func (a app) readRemote(ctx context.Context, host string, exec shell.Executor, setup io.Writer) (workspace.Remote, error) {
 	var lines []string
 	var stderr string
 	_, err := shell.Run(ctx, a.remoteReader(host),
@@ -297,5 +297,9 @@ func (a app) readRemote(ctx context.Context, host string, exec shell.Executor) (
 	if !path.IsAbs(home) {
 		return workspace.Remote{}, fmt.Errorf("read the home on %s: unexpected answer %q", host, lines)
 	}
-	return workspace.Remote{Host: host, Home: home, Exec: exec, Read: a.local, Workers: tmux.New(exec, a.local, host)}, nil
+	return workspace.Remote{
+		Host: host, Home: home, Exec: exec, Read: a.local,
+		Workers: tmux.New(exec, a.local, host),
+		Syncs:   mutagen.New(exec, a.local, setup),
+	}, nil
 }

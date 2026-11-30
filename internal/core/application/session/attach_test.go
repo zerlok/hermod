@@ -608,9 +608,9 @@ func TestOpenFails(t *testing.T) {
 		wantTeardown int
 	}{
 		{"an attach", attach, false, []string{"create " + api, "flush " + api, "flush " + api, "terminate " + api}, nil, 1},
-		{"an attach after a signal", attach, true, []string{"create " + api, "flush " + api, "flush " + api, "terminate " + api}, []string{"flush " + api}, 1},
+		{"an attach after a signal", attach, true, []string{"create " + api, "flush " + api, "flush " + api, "terminate " + api}, []string{"create " + api, "flush " + api}, 1},
 		{"a server", server, false, []string{"create " + api, "flush " + api, "flush " + api, "terminate " + api}, nil, 1},
-		{"a server after a signal", server, true, []string{"create " + api, "flush " + api, "flush " + api, "terminate " + api}, []string{"flush " + api}, 1},
+		{"a server after a signal", server, true, []string{"create " + api, "flush " + api, "flush " + api, "terminate " + api}, []string{"create " + api, "flush " + api}, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -620,7 +620,7 @@ func TestOpenFails(t *testing.T) {
 				cancel()
 			}
 			f := newFake()
-			f.flushFails = true
+			f.syncs.FailNext("flush")
 			started := 0
 			teardown := func() (context.Context, context.CancelFunc) {
 				started++
@@ -673,10 +673,10 @@ func TestRun(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake()
-			f.listFails, f.exitCode = tc.listFails, tc.exitCode
+			f.syncs.ListFails, f.exitCode = tc.listFails, tc.exitCode
 			if tc.relayed {
-				f.syncs["hermod-prod-x"] = &mutagenSession{local: api, beta: testHost + ":" + testRemoteHome + "/elsewhere",
-					labels: map[string]string{"hermod-remote": testHost, "hermod-workspace": "hermod-prod-x"}}
+				f.syncs.Put(relay.Sync{Name: "hermod-prod-x", Roots: relay.Roots{Local: api, Host: testHost, Remote: testRemoteHome + "/elsewhere"},
+					Labels: map[string]string{"hermod-remote": testHost, "hermod-workspace": "hermod-prod-x"}})
 			}
 			var logged bytes.Buffer
 			err := Run(context.Background(), AttachRequest{

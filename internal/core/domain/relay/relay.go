@@ -1,6 +1,6 @@
 // Package relay is one channel between the local and the remote workstation,
 // and the leases that claim it. Three kinds share one set of states: an FS
-// relay carries files between two directories over a Mutagen session, an IO
+// relay carries files between two directories over a sync, an IO
 // relay copies between local streams and a remote process's stdio, and a Net
 // relay carries calls from a remote port to a local address. A relay counts
 // its leases and knows nothing about who holds them or why: whoever gives a
@@ -57,7 +57,7 @@ type Relay interface {
 // Lease is a connect lease: a claim that the relay delivers.
 type Lease interface {
 	// Done is closed when the relay stops serving: on its own, for an FS relay
-	// whose Mutagen session disappeared, an IO relay whose local side left or
+	// whose sync disappeared, an IO relay whose local side left or
 	// whose process ended and a Net relay whose connection dropped, or when
 	// this process gave up its last lease on it.
 	Done() <-chan struct{}

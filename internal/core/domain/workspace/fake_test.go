@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,23 +43,23 @@ type tmuxSession struct {
 	diesOnClose bool // its process fails just before a close reaches it
 }
 
-// fake plays the local workstation's Mutagen and, over ssh, the remote's
-// forwards, and holds the remote's workers. It records every change of a
-// state as one line.
+// fake plays, over ssh, the remote's forwards, and holds the FS relays' syncs
+// and the remote's workers. It records every change of a state as one line.
 type fake struct {
-	mu       sync.Mutex
-	syncs    map[string]*mutagenSession
-	workers  *workertest.Remote
-	ioEnds   bool // a joined stdio ends at once, as for a process that ended
-	ran      []string
-	monitors relaytest.Monitors
+	mu      sync.Mutex
+	syncs   *relaytest.Syncs
+	workers *workertest.Remote
+	ioEnds  bool // a joined stdio ends at once, as for a process that ended
+	ran     []string
 }
 
 func newFake(syncs map[string]*mutagenSession, sessions map[string]*tmuxSession) *fake {
-	if syncs == nil {
-		syncs = map[string]*mutagenSession{}
+	f := &fake{syncs: &relaytest.Syncs{}, workers: &workertest.Remote{}}
+	for name, s := range syncs {
+		host, remote, _ := strings.Cut(s.beta, ":")
+		f.syncs.Put(relay.Sync{Name: name, Roots: relay.Roots{Local: s.local, Host: host, Remote: remote}, Paused: s.paused, Labels: s.labels})
 	}
-	f := &fake{syncs: syncs, workers: &workertest.Remote{}}
+	f.syncs.Changed = func(c relaytest.Change) { f.record(c.Op, c.Name) }
 	for name, s := range sessions {
 		f.workers.Put(name, workertest.Worker{State: s.state, Tags: s.tags, DiesOnClose: s.diesOnClose})
 	}
@@ -93,7 +92,7 @@ func unbounded() (context.Context, context.CancelFunc) {
 
 // remote is the fake as a workspace's Remote.
 func (f *fake) remote() Remote {
-	return Remote{Host: testHost, Home: testRemoteHome, Exec: f, Read: f, Workers: f.workers}
+	return Remote{Host: testHost, Home: testRemoteHome, Exec: f, Read: f, Workers: f.workers, Syncs: f.syncs}
 }
 
 func testLocal(t *testing.T) Local {
@@ -109,21 +108,29 @@ func (f *fake) changes() []string {
 	return ran
 }
 
-// syncNames is the names of the Mutagen sessions, sorted, with the paused ones
-// marked.
+// syncNames is the names of the syncs, sorted, with the paused ones marked.
 func (f *fake) syncNames() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	var names []string
-	for name, s := range f.syncs {
-		if s.paused {
+	for _, name := range f.syncs.Names() {
+		if s, _ := f.syncs.Get(name); s.Paused {
 			name += " (paused)"
 		}
 		names = append(names, name)
 	}
-	sort.Strings(names)
 	return names
 }
+
+// sync is the sync under name as the test made it, nil when there is none.
+func (f *fake) sync(name string) *mutagenSession {
+	s, ok := f.syncs.Get(name)
+	if !ok {
+		return nil
+	}
+	return &mutagenSession{local: s.Roots.Local, beta: s.Roots.Host + ":" + s.Roots.Remote, paused: s.Paused, labels: s.Labels}
+}
+
+// terminate terminates the sync name from outside.
+func (f *fake) terminate(name string) { f.syncs.End(name) }
 
 type play func(ctx context.Context, in io.Reader, out, errOut io.Writer) error
 
@@ -133,11 +140,9 @@ func (f *fake) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
 	if len(args) > 0 && args[0] == "ssh" {
 		args, remote = shelltest.Words(args[len(args)-1]), true
 	}
-	var p play
+	p := ok
 	if remote {
 		p = f.onRemote(args)
-	} else {
-		p = f.onLocal(args)
 	}
 
 	return shelltest.Func(func(ctx context.Context, ec *shelltest.ExecCtx) error {
@@ -151,86 +156,6 @@ func (f *fake) record(words ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ran = append(f.ran, strings.Join(words, " "))
-}
-
-func (f *fake) onLocal(args []string) play {
-	if len(args) < 3 || args[0] != "mutagen" {
-		return ok
-	}
-	verb, rest := args[2], args[3:]
-	if verb == "monitor" {
-		return f.monitor(rest)
-	}
-	var said string // what the command prints on success, as Mutagen does
-	switch verb {
-	case "list":
-	case "create":
-		said = verb + " " + rest[1]
-		f.record(verb, rest[1])
-	default:
-		said = verb + " " + rest[0]
-		f.record(verb, rest[0])
-	}
-	return func(_ context.Context, _ io.Reader, out, errOut io.Writer) error {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if _, exists := f.syncs[rest[0]]; verb != "list" && verb != "create" && !exists {
-			relaytest.NotFound(errOut)
-			return exitError(1)
-		}
-		switch verb {
-		case "list":
-			return f.list(rest, out, errOut)
-		case "create":
-			s := &mutagenSession{local: rest[len(rest)-2], beta: rest[len(rest)-1], labels: map[string]string{}}
-			for i := 0; i+1 < len(rest); i++ {
-				if rest[i] == "--label" {
-					k, v, _ := strings.Cut(rest[i+1], "=")
-					s.labels[k] = v
-				}
-			}
-			f.syncs[rest[1]] = s
-		case "pause":
-			f.syncs[rest[0]].paused = true
-		case "resume":
-			f.syncs[rest[0]].paused = false
-		case "terminate":
-			f.terminate(rest[0])
-		}
-		_, _ = fmt.Fprintln(out, said)
-		return nil
-	}
-}
-
-// monitor watches a session until its context ends or the session is
-// terminated; it changes no state, so it is not recorded.
-func (f *fake) monitor(rest []string) play {
-	return func(ctx context.Context, _ io.Reader, _, errOut io.Writer) error {
-		exists := func(name string) bool { _, ok := f.syncs[name]; return ok }
-		return f.monitors.Run(ctx, rest, &f.mu, exists, errOut, exitError(1))
-	}
-}
-
-// terminate removes the session name and ends its watches; f.mu is held.
-func (f *fake) terminate(name string) {
-	delete(f.syncs, name)
-	f.monitors.End(name)
-}
-
-func (f *fake) list(rest []string, out, errOut io.Writer) error {
-	l, ok := relaytest.ReadList(rest)
-	if !ok {
-		_, _ = fmt.Fprintf(errOut, "Error: unexpected listing %q\n", rest)
-		return exitError(1)
-	}
-	var kept []relaytest.Session
-	for name, s := range f.syncs {
-		kept = append(kept, relaytest.Session{Name: name, Local: s.local, Beta: s.beta, Paused: s.paused, Labels: s.labels})
-	}
-	if err := relaytest.Answer(l, kept, out, errOut); err != nil {
-		return exitError(1)
-	}
-	return nil
 }
 
 func (f *fake) onRemote(words []string) play {

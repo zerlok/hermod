@@ -45,17 +45,16 @@ func droppable(text string, drop <-chan struct{}) script {
 }
 
 func fsSubject(t *testing.T, locks string) subject {
-	m := newFakeMutagen(nil, "")
+	f := newFakeSyncs(nil, "")
 	return subject{
-		drop:    func() { m.terminate(testName) },
-		relay:   NewFS(m.exec, m.exec, locks, testRoots, testName, nil, testLabels...),
-		changes: m.changes,
+		drop:    func() { f.terminate(testName) },
+		relay:   NewFS(f, locks, testRoots, testName, testLabels...),
+		changes: f.changes,
 		state: func(t *testing.T) State {
-			listed, err := List(context.Background(), m.exec, locks, testLabels[1])
+			listed, err := List(context.Background(), f, locks, testLabels[1])
 			if err != nil {
 				t.Fatal(err)
 			}
-			m.changes()
 			for _, l := range listed {
 				if l.Name == testName {
 					return l.State
@@ -117,16 +116,10 @@ var netForward = []string{"ssh", "-o", "ControlPath=none", "-o", "ExitOnForwardF
 
 func TestStates(t *testing.T) {
 	var (
-		fsCreate = [][]string{
-			{"ssh", "prod-box", "mkdir -p -- /home/u/dev/api"},
-			{"mkdir", "-p", "--", "/home/me/dev/api"},
-			{"mutagen", "sync", "create", "--name", testName,
-				"--label", "hermod-remote=prod-box", "--label", "hermod-workspace=" + testName,
-				"--mode", "two-way-safe", "/home/me/dev/api", "prod-box:/home/u/dev/api"},
-		}
-		fsPause     = [][]string{{"mutagen", "sync", "pause", testName}}
-		fsResume    = [][]string{{"mutagen", "sync", "resume", testName}, {"mutagen", "sync", "flush", testName}}
-		fsTerminate = [][]string{{"mutagen", "sync", "flush", testName}, {"mutagen", "sync", "terminate", testName}}
+		fsCreate    = [][]string{{"create", testName}}
+		fsPause     = [][]string{{"pause", testName}}
+		fsResume    = [][]string{{"resume", testName}, {"flush", testName}}
+		fsTerminate = [][]string{{"flush", testName}, {"terminate", testName}}
 		ioAttach    = [][]string{{"tmux", "attach", "-t", "=hermod-w"}}
 		netConnect  = [][]string{netForward}
 	)
@@ -254,8 +247,8 @@ func TestLeaseGivenUpTwice(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			m := newFakeMutagen(nil, "")
-			l, err := NewFS(m.exec, m.exec, t.TempDir(), testRoots, testName, nil).Connect(context.Background())
+			m := newFakeSyncs(nil, "")
+			l, err := NewFS(m, t.TempDir(), testRoots, testName).Connect(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}

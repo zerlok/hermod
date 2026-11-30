@@ -172,8 +172,8 @@ type setup struct {
 	stderrGone bool
 	// answers is what the workstation prints for a command line.
 	answers map[string]string
-	// mutagenSays is written by the core, as an FS relay's Mutagen output,
-	// to the request's Output when it has one.
+	// mutagenSays is what Mutagen prints as a session flushes an FS relay
+	// through the request's syncs.
 	mutagenSays string
 	// stdin is what the process reads; a chat's core reads every message of
 	// it from the client's connection before it returns.
@@ -184,7 +184,7 @@ func newApp(t *testing.T, s setup) (app, *recorder) {
 	t.Helper()
 	r := &recorder{
 		logs:  map[string]*memLog{},
-		local: &workstation{remoteOut: testRemoteHome + "\n", answers: s.answers},
+		local: &workstation{remoteOut: testRemoteHome + "\n", answers: withMutagen(s.answers, s.mutagenSays)},
 		stdin: strings.NewReader(s.stdin),
 	}
 	a := app{
@@ -243,20 +243,37 @@ func newApp(t *testing.T, s setup) (app, *recorder) {
 
 // called is how many requests the commands handed into the core.
 // session is the core's Attach, or its Run when once: it records the request
-// and writes what s says the session and Mutagen print.
+// logs what s says the session prints, and has Mutagen print what s says.
 func (r *recorder) session(s setup, once bool) func(context.Context, ...session.AttachOption) error {
-	return func(_ context.Context, opts ...session.AttachOption) error {
+	return func(ctx context.Context, opts ...session.AttachOption) error {
 		req := session.NewAttachRequest(opts...)
 		r.attached = append(r.attached, req)
 		r.once = append(r.once, once)
 		if s.say != "" {
 			req.Log.Print(s.say)
 		}
-		if req.Local.Output != nil {
-			_, _ = io.WriteString(req.Local.Output, s.mutagenSays)
+		if s.mutagenSays != "" {
+			// A flush through the remote's syncs, which the workstation
+			// answers with what Mutagen says.
+			_ = req.Remote.Syncs.Flush(ctx, mutagenProbe)
 		}
 		return nil
 	}
 }
 
 func (r *recorder) called() int { return len(r.attached) + len(r.chats) + len(r.configured) }
+
+// mutagenProbe is the sync a fake session flushes, for its Mutagen output.
+const mutagenProbe = "hermod-probe"
+
+// withMutagen is answers with what Mutagen says to a flush of the probe.
+func withMutagen(answers map[string]string, says string) map[string]string {
+	if says == "" {
+		return answers
+	}
+	all := map[string]string{"mutagen sync flush " + mutagenProbe: says}
+	for line, out := range answers {
+		all[line] = out
+	}
+	return all
+}

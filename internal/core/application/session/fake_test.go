@@ -38,13 +38,6 @@ func (e exitError) ExitCode() int { return int(e) }
 // forward it could not bind.
 const sshFailed = 255
 
-// mutagenSession is one Mutagen session the fake keeps.
-type mutagenSession struct {
-	local, beta string // beta as host:path
-	paused      bool
-	labels      map[string]string
-}
-
 // ending is how a joined terminal ends.
 type ending int
 
@@ -56,15 +49,13 @@ const (
 	killed                // the process is signalled and its ssh fails as the signal kills it
 )
 
-// fake plays the local workstation's Mutagen and, over ssh, the remote's
-// forwards and a one-shot call, and holds the remote's workers. It records
-// every change of a state as one line, naming an FS relay by its local end.
+// fake plays, over ssh, the remote's forwards and a one-shot call, and holds
+// the FS relays' syncs and the remote's workers. It records every change of a
+// state as one line, naming an FS relay by its local end.
 type fake struct {
 	mu           sync.Mutex
-	syncs        map[string]*mutagenSession
+	syncs        *relaytest.Syncs
 	workers      *workertest.Remote
-	listFails    bool // Mutagen cannot list its sessions
-	flushFails   bool // Mutagen fails the next flush
 	attach       ending
 	signal       context.CancelFunc   // stops the session when a joined terminal signals
 	forwardFails bool                 // a forward's remote port is taken
@@ -79,11 +70,18 @@ type fake struct {
 	joins        []string             // the form of each join, in order
 	ran          []string
 	cut          []string // the changes run with their context already ended
-	monitors     relaytest.Monitors
 }
 
 func newFake() *fake {
-	f := &fake{syncs: map[string]*mutagenSession{}, workers: &workertest.Remote{}}
+	f := &fake{syncs: &relaytest.Syncs{}, workers: &workertest.Remote{}}
+	f.syncs.Changed = func(c relaytest.Change) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.record(c.Op, c.Roots.Local)
+		if c.Cut {
+			f.cut = append(f.cut, c.Op+" "+c.Roots.Local)
+		}
+	}
 	f.workers.Changed = f.changed
 	f.workers.Joined = f.joinStdio
 	return f
@@ -143,7 +141,7 @@ func unbounded() (context.Context, context.CancelFunc) {
 }
 
 func (f *fake) remote() workspace.Remote {
-	return workspace.Remote{Host: testHost, Home: testRemoteHome, Exec: f, Read: f, Workers: f.workers}
+	return workspace.Remote{Host: testHost, Home: testRemoteHome, Exec: f, Read: f, Workers: f.workers, Syncs: f.syncs}
 }
 
 func testLocal(t *testing.T) workspace.Local {
@@ -176,7 +174,7 @@ func (f *fake) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
 	if args := cmd.Args; len(args) > 0 && args[0] == "ssh" {
 		p = f.onRemote(shelltest.Words(args[len(args)-1]), forwarded(args))
 	} else {
-		p = f.onLocal(args)
+		p = func(context.Context, io.Reader, io.Writer, io.Writer) error { return nil }
 	}
 	return shelltest.Func(func(ctx context.Context, ec *shelltest.ExecCtx) error {
 		return p(ctx, ec.Stdin, ec.Stdout, ec.Stderr)
@@ -200,89 +198,6 @@ func outPipe(given io.Writer) (io.Writer, io.ReadCloser, func()) {
 	}
 	r, w := io.Pipe()
 	return w, r, func() { _ = w.Close() }
-}
-
-func (f *fake) onLocal(args []string) play {
-	if len(args) < 3 || args[0] != "mutagen" {
-		return func(context.Context, io.Reader, io.Writer, io.Writer) error { return nil }
-	}
-	verb, rest := args[2], args[3:]
-	if verb == "monitor" {
-		return f.monitor(rest)
-	}
-	return func(ctx context.Context, _ io.Reader, out, errOut io.Writer) error {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		switch verb {
-		case "list":
-			return f.list(rest, out, errOut)
-		case "create":
-			s := &mutagenSession{local: rest[len(rest)-2], beta: rest[len(rest)-1], labels: map[string]string{}}
-			for i := 0; i+1 < len(rest); i++ {
-				if rest[i] == "--label" {
-					k, v, _ := strings.Cut(rest[i+1], "=")
-					s.labels[k] = v
-				}
-			}
-			f.syncs[rest[1]] = s
-			f.record(verb, s.local)
-			return nil
-		}
-		s, ok := f.syncs[rest[0]]
-		if !ok {
-			relaytest.NotFound(errOut)
-			return exitError(1)
-		}
-		f.record(verb, s.local)
-		if ctx.Err() != nil {
-			f.cut = append(f.cut, verb+" "+s.local)
-		}
-		switch verb {
-		case "flush":
-			if f.flushFails {
-				f.flushFails = false
-				_, _ = fmt.Fprintln(errOut, "Error: unable to flush")
-				return exitError(1)
-			}
-		case "pause":
-			s.paused = true
-		case "resume":
-			s.paused = false
-		case "terminate":
-			delete(f.syncs, rest[0])
-			f.monitors.End(rest[0])
-		}
-		return nil
-	}
-}
-
-// monitor watches a session until its context ends or the session is
-// terminated; it changes no state, so it is not recorded.
-func (f *fake) monitor(rest []string) play {
-	return func(ctx context.Context, _ io.Reader, _, errOut io.Writer) error {
-		exists := func(name string) bool { _, ok := f.syncs[name]; return ok }
-		return f.monitors.Run(ctx, rest, &f.mu, exists, errOut, exitError(1))
-	}
-}
-
-func (f *fake) list(rest []string, out, errOut io.Writer) error {
-	if f.listFails {
-		_, _ = fmt.Fprintln(errOut, "Error: unable to connect to daemon")
-		return exitError(1)
-	}
-	l, ok := relaytest.ReadList(rest)
-	if !ok {
-		_, _ = fmt.Fprintf(errOut, "Error: unexpected listing %q\n", rest)
-		return exitError(1)
-	}
-	var kept []relaytest.Session
-	for name, s := range f.syncs {
-		kept = append(kept, relaytest.Session{Name: name, Local: s.local, Beta: s.beta, Paused: s.paused, Labels: s.labels})
-	}
-	if err := relaytest.Answer(l, kept, out, errOut); err != nil {
-		return exitError(1)
-	}
-	return nil
 }
 
 func (f *fake) onRemote(words []string, port string) play {

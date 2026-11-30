@@ -99,7 +99,7 @@ func TestServe(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			key := adapterKeyOf(t, api)
 			f := newFake()
-			f.listFails = tc.listFails
+			f.syncs.ListFails = tc.listFails
 			f.streamWaits = tc.waits
 			if tc.worker != workspace.WorkerAbsent {
 				f.put(key, tc.worker, nil)

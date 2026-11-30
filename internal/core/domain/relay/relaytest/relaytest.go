@@ -1,187 +1,225 @@
-// Package relaytest reads back the listings and the watches package relay asks
-// Mutagen for and gives Mutagen's answer, for a fake Mutagen in tests. A fake keeps its own
-// sessions and answers from them; the fakes in relay, workspace and session
-// tests share this one copy of the listing's format. The template relay asks
-// for and what Mutagen says of a name it has no session under repeat what
-// relay's fs.go sends and reads on purpose: this package stands in for Mutagen,
-// so a change to relay's side shows as a failing test until it is made here.
+// Package relaytest is a fake relay.Syncs for tests: it keeps its syncs in
+// memory and answers each operation from them as the contract says, so a test
+// drives the FS relays of the code under test and reads back what changed,
+// without Mutagen or its commands.
 package relaytest
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
-	"strings"
 	"sync"
+
+	"github.com/zerlok/hermod/internal/core/domain/relay"
 )
 
-// Session is one Mutagen session as a fake keeps it.
-type Session struct {
-	Name   string // "" for a session made with no name
-	Local  string // the alpha end, a local path
-	Beta   string // the beta end as its URL: `host:path`, or a path for a local end
-	Paused bool
-	Labels map[string]string
+// ErrGone ends the watch of a sync terminated from outside, and is the
+// failure of an operation on a sync that does not exist.
+var ErrGone = errors.New("relaytest: no such sync")
+
+// ErrFailed is the failure a test asks an operation to fail with.
+var ErrFailed = errors.New("relaytest: failed as asked")
+
+// Change is one change the fake made.
+type Change struct {
+	Op    string // "create", "resume", "pause", "flush" or "terminate"
+	Name  string
+	Roots relay.Roots // the sync's roots, as it was made
+	Cut   bool        // it was asked for with its context already ended
 }
 
-// Listing is what one `mutagen sync list` asks for.
-type Listing struct {
-	Name     string // the one session named; "" for none
-	Selector string // the label selector, `key=value`; "" for none
+// Syncs is a fake relay.Syncs. Set its fields before use; it is safe for
+// concurrent use after that.
+type Syncs struct {
+	// ListFails makes every Find and List fail with ErrFailed.
+	ListFails bool
+	// Changed, when set, is told of each change once it is made, a failed
+	// one too.
+	Changed func(Change)
+
+	mu       sync.Mutex
+	syncs    map[string]*relay.Sync
+	failNext map[string]bool // the next run of each operation fails
+	watches  map[string][]chan struct{}
 }
 
-// template is the output relay asks Mutagen for: its sessions as one JSON
-// array.
-const template = "{{json .}}"
+var _ relay.Syncs = (*Syncs)(nil)
 
-// ReadList reads the arguments after `mutagen sync list`; ok is false for a
-// listing that does not ask for the structured output relay reads.
-func ReadList(rest []string) (l Listing, ok bool) {
-	i := slices.Index(rest, "--template")
-	if i < 0 || i != len(rest)-2 || rest[i+1] != template {
-		return Listing{}, false
+// Put puts a sync, as one made before the test.
+func (f *Syncs) Put(s relay.Sync) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.syncs == nil {
+		f.syncs = map[string]*relay.Sync{}
 	}
-	selection := rest[:i]
-	switch {
-	case len(selection) == 0:
-	case len(selection) == 2 && selection[0] == "--label-selector":
-		l.Selector = selection[1]
-	case len(selection) == 1:
-		l.Name = selection[0]
-	default:
-		return Listing{}, false
+	f.syncs[s.Name] = &s
+}
+
+// Get is the sync under name, ok false when there is none.
+func (f *Syncs) Get(name string) (relay.Sync, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.syncs[name]
+	if !ok {
+		return relay.Sync{}, false
 	}
-	return l, true
+	return *s, true
 }
 
-// errNotFound is the failure of a listing that names a session a fake does
-// not keep; a fake fails the command its own way on any error of Answer's.
-var errNotFound = errors.New("no session under the name")
-
-// NotFound writes what Mutagen says of a name it has no session under.
-func NotFound(errOut io.Writer) {
-	_, _ = fmt.Fprintln(errOut, "Error: unable to locate requested sessions")
+// Names are the names of the syncs, sorted.
+func (f *Syncs) Names() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var names []string
+	for n := range f.syncs {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	return names
 }
 
-// Answer answers listing l as Mutagen does from the sessions a fake keeps:
-// the sessions l selects on out, or, for a name no session is under,
-// Mutagen's message on errOut and an error.
-func Answer(l Listing, sessions []Session, out, errOut io.Writer) error {
-	var listed []Session
-	for _, s := range sessions {
-		if l.selects(s) {
-			listed = append(listed, s)
+// FailNext makes the next run of op fail with ErrFailed.
+func (f *Syncs) FailNext(op string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failNext == nil {
+		f.failNext = map[string]bool{}
+	}
+	f.failNext[op] = true
+}
+
+// End terminates the sync under name from outside: its watches end with
+// ErrGone, and no change is told of.
+func (f *Syncs) End(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.syncs, name)
+	for _, w := range f.watches[name] {
+		close(w)
+	}
+	delete(f.watches, name)
+}
+
+func (f *Syncs) Find(_ context.Context, name string) (relay.Sync, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ListFails {
+		return relay.Sync{}, false, ErrFailed
+	}
+	s, ok := f.syncs[name]
+	if !ok {
+		return relay.Sync{}, false, nil
+	}
+	return *s, true, nil
+}
+
+func (f *Syncs) List(_ context.Context, label relay.Label) ([]relay.Sync, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ListFails {
+		return nil, ErrFailed
+	}
+	var names []string
+	for n, s := range f.syncs {
+		if s.Labels[label.Key] == label.Value {
+			names = append(names, n)
 		}
 	}
-	if l.Name != "" && len(listed) == 0 {
-		NotFound(errOut)
-		return errNotFound
+	slices.Sort(names)
+	found := make([]relay.Sync, len(names))
+	for i, n := range names {
+		found[i] = *f.syncs[n]
 	}
-	return writeList(out, listed)
+	return found, nil
 }
 
-// selects reports whether the listing holds s.
-func (l Listing) selects(s Session) bool {
-	switch {
-	case l.Name != "":
-		return s.Name == l.Name
-	case l.Selector != "":
-		key, value, _ := strings.Cut(l.Selector, "=")
-		got, ok := s.Labels[key]
-		return ok && got == value
-	}
-	return true
-}
-
-// session and endpoint are the part of Mutagen's model that the listing
-// carries for the fields a fake keeps.
-type session struct {
-	Name   string            `json:"name,omitempty"`
-	Alpha  endpoint          `json:"alpha"`
-	Beta   endpoint          `json:"beta"`
-	Labels map[string]string `json:"labels,omitempty"`
-	Paused bool              `json:"paused"`
-	Status string            `json:"status"`
-}
-
-type endpoint struct {
-	Protocol  string `json:"protocol"`
-	Host      string `json:"host,omitempty"`
-	Path      string `json:"path"`
-	Connected bool   `json:"connected"`
-}
-
-// writeList writes sessions as Mutagen's structured listing does.
-func writeList(w io.Writer, sessions []Session) error {
-	out := make([]session, 0, len(sessions))
-	for _, s := range sessions {
-		status := "watching"
-		if s.Paused {
-			status = "disconnected"
+func (f *Syncs) Create(ctx context.Context, name string, roots relay.Roots, labels []relay.Label) error {
+	return f.change(ctx, "create", name, func() error {
+		if _, ok := f.syncs[name]; ok {
+			return fmt.Errorf("relaytest: sync %s exists", name)
 		}
-		out = append(out, session{
-			Name:   s.Name,
-			Alpha:  endpoint{Protocol: "local", Path: s.Local, Connected: !s.Paused},
-			Beta:   beta(s.Beta, !s.Paused),
-			Labels: s.Labels,
-			Paused: s.Paused,
-			Status: status,
-		})
-	}
-	return json.NewEncoder(w).Encode(out)
+		s := &relay.Sync{Name: name, Roots: roots}
+		for _, l := range labels {
+			if s.Labels == nil {
+				s.Labels = map[string]string{}
+			}
+			s.Labels[l.Key] = l.Value
+		}
+		if f.syncs == nil {
+			f.syncs = map[string]*relay.Sync{}
+		}
+		f.syncs[name] = s
+		return nil
+	}, roots)
 }
 
-func beta(url string, connected bool) endpoint {
-	host, path, remote := strings.Cut(url, ":")
-	if !remote {
-		return endpoint{Protocol: "local", Path: url, Connected: connected}
-	}
-	return endpoint{Protocol: "ssh", Host: host, Path: path, Connected: connected}
+func (f *Syncs) Resume(ctx context.Context, name string) error {
+	return f.change(ctx, "resume", name, func() error { f.syncs[name].Paused = false; return nil }, relay.Roots{})
 }
 
-// Monitors plays `mutagen sync monitor` for a fake's sessions: each watch
-// runs until its context ends or the fake ends the session it watches. Its
-// watches are guarded by the lock of the fake's sessions.
-type Monitors struct {
-	watch map[string][]chan struct{}
+func (f *Syncs) Pause(ctx context.Context, name string) error {
+	return f.change(ctx, "pause", name, func() error { f.syncs[name].Paused = true; return nil }, relay.Roots{})
 }
 
-// Run plays one `mutagen sync monitor`, rest the arguments after it, for a
-// fake whose sessions mu guards and exists reads. It runs until ctx ends,
-// which kills it with ctx's error, or until the session is gone or was never
-// there, which fails it with fail and Mutagen's message on errOut. The session
-// is read and the watch kept under mu, so an End of the session cannot slip
-// in between.
-func (m *Monitors) Run(ctx context.Context, rest []string, mu sync.Locker, exists func(name string) bool, errOut io.Writer, fail error) error {
-	mu.Lock()
-	if len(rest) != 1 || !exists(rest[0]) {
-		mu.Unlock()
-		_, _ = fmt.Fprintln(errOut, "Error: no matching sessions exist")
-		return fail
+func (f *Syncs) Flush(ctx context.Context, name string) error {
+	return f.change(ctx, "flush", name, func() error { return nil }, relay.Roots{})
+}
+
+func (f *Syncs) Terminate(ctx context.Context, name string) error {
+	return f.change(ctx, "terminate", name, func() error {
+		delete(f.syncs, name)
+		for _, w := range f.watches[name] {
+			close(w)
+		}
+		delete(f.watches, name)
+		return nil
+	}, relay.Roots{})
+}
+
+// change makes one change under the lock: a sync other than one being made
+// must exist, and an operation asked to fail fails first. It tells of the
+// change, the sync's roots in it, once the lock is let go.
+func (f *Syncs) change(ctx context.Context, op, name string, do func() error, roots relay.Roots) error {
+	f.mu.Lock()
+	if s, ok := f.syncs[name]; ok {
+		roots = s.Roots
 	}
-	if m.watch == nil {
-		m.watch = map[string][]chan struct{}{}
+	err := func() error {
+		if f.failNext[op] {
+			delete(f.failNext, op)
+			return ErrFailed
+		}
+		if _, ok := f.syncs[name]; !ok && op != "create" {
+			return fmt.Errorf("%s %s: %w", op, name, ErrGone)
+		}
+		return do()
+	}()
+	f.mu.Unlock()
+	if f.Changed != nil {
+		f.Changed(Change{Op: op, Name: name, Roots: roots, Cut: ctx.Err() != nil})
 	}
-	ended := make(chan struct{})
-	m.watch[rest[0]] = append(m.watch[rest[0]], ended)
-	mu.Unlock()
+	return err
+}
+
+// Watch waits until the sync is terminated, which ends it with ErrGone, or
+// ctx ends. A sync that does not exist ends it at once.
+func (f *Syncs) Watch(ctx context.Context, name string) error {
+	f.mu.Lock()
+	if _, ok := f.syncs[name]; !ok {
+		f.mu.Unlock()
+		return fmt.Errorf("watch %s: %w", name, ErrGone)
+	}
+	gone := make(chan struct{})
+	if f.watches == nil {
+		f.watches = map[string][]chan struct{}{}
+	}
+	f.watches[name] = append(f.watches[name], gone)
+	f.mu.Unlock()
 	select {
+	case <-gone:
+		return fmt.Errorf("watch %s: %w", name, ErrGone)
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-ended:
-		_, _ = fmt.Fprintln(errOut, "Error: list failed: unable to locate requested sessions")
-		return fail
 	}
-}
-
-// End ends every watch of the session name, as Mutagen's do once the
-// session is terminated. The caller holds the lock it passes to Run.
-func (m *Monitors) End(name string) {
-	for _, ended := range m.watch[name] {
-		close(ended)
-	}
-	delete(m.watch, name)
 }
