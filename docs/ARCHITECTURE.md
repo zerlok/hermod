@@ -1055,7 +1055,9 @@ are. The connection's loop routes the home adapter's answers to it, and its noti
 the load is answered the chat has the home adapter close it, and is dormant once that close is answered: a chat
 never runs in both adapters. A dormant chat answers a hide itself, has a load replayed again and a close (mark
 done) answered by the home adapter, and attaches the project for anything else of a request: there it is resumed
-first (`acp.ResumeOf` the load), unless what it is attached for opens it, and runs as any other chat. A hide hands
+first (`acp.ResumeOf` the load), unless what it is attached for opens it, and runs as any other chat. What it was
+attached for, and what came while it was, waits for that resume's answer: the adapter knows the chat only once
+resumed, and fails what comes before as of a chat it has not got. A hide hands
 the chat back: it leaves the project, holding what comes until the project's chat has ended, and is dormant again.
 Air loads a chat it imports, one started outside it, and drops the chat without a `session/close` when another
 takes its view ([Air integration](air-integration.md#session-lifecycle)): a load that attached would keep the

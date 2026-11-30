@@ -128,6 +128,13 @@ func (p *peer) await(lines ...string) {
 	}
 }
 
+// has tells whether the peer got line.
+func (p *peer) has(line string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Contains(p.got, line)
+}
+
 func (p *peer) write(doc string) {
 	_, _ = io.WriteString(p.out, doc+"\n")
 }
@@ -378,6 +385,7 @@ func TestServerChats(t *testing.T) {
 		home     func(h *peer)  // or what the home adapter does
 		attaches []string       // the attach lines then awaited, each once more than before
 		gets     []string       // the adapter's lines then awaited
+		notYet   []string       // the adapter's lines it must not have got before the step
 		homeGets []string       // the home adapter's lines then awaited
 		airGets  []string       // Air's lines then awaited
 		release  bool           // or the held attaches go on
@@ -396,8 +404,9 @@ func TestServerChats(t *testing.T) {
 	const prompt = `{"sessionId":"s5","prompt":[]}`
 	resumed := []step{
 		{air: ask("session/prompt", prompt), attaches: []string{"attach /home/me/w", "start"},
-			gets: []string{`call session/resume {"cwd":"/home/u/w","mcpServers":[],"sessionId":"s5"}`, `call session/prompt {"prompt":[],"sessionId":"s5"}`}},
-		{adapter: answer("session/resume", `{}`)},
+			gets: []string{`call session/resume {"cwd":"/home/u/w","mcpServers":[],"sessionId":"s5"}`}},
+		{adapter: answer("session/resume", `{}`), notYet: []string{`call session/prompt {"prompt":[],"sessionId":"s5"}`},
+			gets: []string{`call session/prompt {"prompt":[],"sessionId":"s5"}`}},
 		{adapter: answer("session/prompt", `{"stopReason":"end_turn"}`), airGets: []string{`return 3 {"stopReason":"end_turn"}`}},
 	}
 	opened := []step{
@@ -487,8 +496,8 @@ func TestServerChats(t *testing.T) {
 		{name: "a loaded chat its project let go attaches it again for the next prompt", steps: append(append(append(append([]step(nil), loaded...), resumed...),
 			step{air: ask("session/close", `{"sessionId":"s5"}`), airGets: []string{`return 4 {}`}, attaches: []string{"detach /home/me/w"}},
 			step{air: ask("session/prompt", prompt), attaches: []string{"attach /home/me/w", "start"},
-				gets: []string{`call session/resume {"cwd":"/home/u/w","mcpServers":[],"sessionId":"s5"}`, `call session/prompt {"prompt":[],"sessionId":"s5"}`}}),
-			step{adapter: answer("session/resume", `{}`)},
+				gets: []string{`call session/resume {"cwd":"/home/u/w","mcpServers":[],"sessionId":"s5"}`}}),
+			step{adapter: answer("session/resume", `{}`), gets: []string{`call session/prompt {"prompt":[],"sessionId":"s5"}`}},
 			step{adapter: answer("session/prompt", `{"stopReason":"end_turn"}`), airGets: []string{`return 5 {"stopReason":"end_turn"}`}},
 		), wantAttach: []string{"attach /home/me/w", "start", "detach /home/me/w", "attach /home/me/w", "start", "detach /home/me/w"},
 			wantAdapter: []string{`call initialize {"clientCapabilities":{},"protocolVersion":1}`,
@@ -519,7 +528,12 @@ func TestServerChats(t *testing.T) {
 			connect(a)
 			var dir string
 			seen := map[string]int{}
-			for _, s := range tc.steps {
+			for i, s := range tc.steps {
+				for _, l := range s.notYet {
+					if w.adapter(dir).has(l) {
+						t.Errorf("step %d: the adapter got %s too early", i, l)
+					}
+				}
 				switch {
 				case s.air != nil:
 					s.air(a)

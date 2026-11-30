@@ -59,6 +59,7 @@ const (
 	dormant   replayPhase = iota // nothing: the client was answered all it asked
 	loading                      // the home adapter replays the chat, or is closing it
 	attaching                    // the project is being attached for it
+	resuming                     // the project is attached, and resumes the chat
 	live                         // the project's adapter runs it
 	leaving                      // the client hid it, and the project lets it go
 )
@@ -196,7 +197,7 @@ func (r *replay) fromProxy(o proxy.Outbound) {
 		r.pass(o)
 	case r.inClosed || r.ending:
 		// Nobody answers it: the proxy fails what it asked once In has closed.
-	case r.phase == loading || r.phase == attaching || r.phase == leaving:
+	case r.phase == loading || r.phase == attaching || r.phase == resuming || r.phase == leaving:
 		r.held = append(r.held, o)
 	default:
 		r.fromProxyDormant(o)
@@ -312,8 +313,10 @@ func (r *replay) attach(o proxy.Outbound) {
 
 // attached is the attach's outcome. Attached, the chat is resumed in the
 // project's adapter, unless what it was attached for opens it itself, and
-// what waited is passed on after. Failed, what it was attached for fails, as
-// does every request that waited for it to run.
+// what waited is passed on once the resume is answered: the adapter knows the
+// chat only then, and answers what comes before as of a chat it has not got.
+// Failed, what it was attached for fails, as does every request that waited
+// for it to run.
 func (r *replay) attached(u upgrade) {
 	if u.err != nil {
 		r.phase = dormant
@@ -329,24 +332,34 @@ func (r *replay) attached(u upgrade) {
 		}
 		return
 	}
-	r.phase = live
 	r.project = u.ch
 	if r.ending {
 		// Nobody waits for the chat any more: it is let go at once.
+		r.phase = live
 		r.held = nil
 		return
 	}
 	if r.trigger.Message.Kind() != proxy.Open {
 		if resume, ok := acp.ResumeOf(r.load); ok {
+			r.phase = resuming
 			r.resume = proxy.NewToken()
 			r.toProject = append(r.toProject, proxy.Outbound{Message: resume, Context: r.ctx, Request: r.resume})
+			return
 		}
 	}
+	r.resumed()
+}
+
+// resumed is the chat running in the project: what it was attached for is
+// passed on, and what waited is handled after.
+func (r *replay) resumed() {
+	r.phase = live
 	r.pass(r.trigger)
+	r.trigger = proxy.Outbound{}
 	held := r.held
 	r.held = nil
 	for _, o := range held {
-		r.pass(o)
+		r.fromProxy(o)
 	}
 }
 
@@ -370,6 +383,7 @@ func (r *replay) fromProject(in proxy.Inbound) {
 		if in.Err != nil {
 			r.conn.server.log.Printf("chat %q: resuming it in its project: %v", r.id, in.Err)
 		}
+		r.resumed()
 		return
 	}
 	if in.Answers != 0 {
@@ -383,8 +397,13 @@ func (r *replay) fromProject(in proxy.Inbound) {
 }
 
 // projectLeft is the project's chat ended: the project let the chat go, and
-// the chat is dormant again. What the project did not answer fails.
+// the chat is dormant again. What the project did not answer fails, as does
+// what the attach was for when the chat was not resumed yet.
 func (r *replay) projectLeft() {
+	if r.phase == resuming {
+		r.fail(r.trigger, errProjectLeft)
+		r.trigger = proxy.Outbound{}
+	}
 	for t := range r.asked {
 		r.toProxy = append(r.toProxy, proxy.Inbound{Answers: t, Err: errProjectLeft})
 	}
