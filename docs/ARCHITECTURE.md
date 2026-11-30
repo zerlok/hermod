@@ -286,17 +286,17 @@ Each group of the [dependencies](#package-dependencies) is a directory: `cmd/`, 
 |-------------|-------------|----------------------------------------------------------------------------------|
 | `cmd`       | —           | the commands and the composition root: the only package that reads arguments, environment and streams, makes a root context and builds the adapters |
 | `git`       | adapters    | the developer's git facts, read-only                                             |
-| `sshconfig` | adapters    | the hosts a remote can be named by                                               |
 | `acp`       | adapters    | the ACP wire format: every message parsed in full into a type of its own, or rejected |
 | `air`       | adapters    | JetBrains Air's own facts: `acp.json`, the stand-in link, its hook endpoint, its own ACP messages |
 | `claude`    | adapters    | Claude Code: its command line, files, settings and ACP adapter                   |
-| `shell`     | adapters    | [Workstation](#workstation): where a command runs (local, ssh, login) and how (real or dry run); the only package that starts a process |
+| `shell`     | adapters    | [Workstation](#workstation): how a command runs (real or dry run), the library the other adapters build on; the only package that starts a process |
+| `openssh`   | adapters    | the remote over ssh: the ssh and login wrappers, the hosts the user's ssh configuration names, a Net relay's forward and a run once |
 | `tmux`      | adapters    | the remote's workers as tmux sessions, reached over ssh, and the scripts each runs there |
 | `mutagen`   | adapters    | the FS relays' syncs as Mutagen sessions of the local daemon                     |
 | `session`   | application | [Session](#session): decides from the agent's and the worker's states            |
 | `proxy`     | application | [Proxy](#proxy): between an ACP client and an agent, routing each chat           |
-| `workspace` | domain      | [Workspace](#workspace): the only package that puts relays and workers together, and names them |
-| `relay`     | domain      | [Relay](#relay) and its [leases](#leases); the syncs an FS relay needs as the `Syncs` port |
+| `workspace` | domain      | [Workspace](#workspace): the only package that puts relays and workers together, and names them; a run once as the `Runs` port |
+| `relay`     | domain      | [Relay](#relay) and its [leases](#leases); what an FS and a Net relay need as the `Syncs` and `Forwards` ports |
 | `worker`    | domain      | [Worker](#worker): its model, and the remote it needs as the `Remote` port       |
 | `agent`     | domain      | [Agent](#agent): the contract an agent program offers                            |
 | `pathmap`   | foundation  | the map between local and remote paths, on strings and JSON                      |
@@ -309,7 +309,8 @@ Each group of the [dependencies](#package-dependencies) is a directory: `cmd/`, 
 
 `cmd` builds everything and imports anything; nothing imports it but `main.go`. An **adapter** imports the
 **core**, and the core imports no adapter: where the core needs an adapter's work, it declares an interface and the
-adapter implements it. Inside the core a package imports only its own layer or a lower one. The **domain** layer
+adapter implements it. An adapter may build on a lower one: every command runs through `shell`, and every one that
+reaches the remote through `openssh`. Inside the core a package imports only its own layer or a lower one. The **domain** layer
 holds the components, the **application** layer drives them for one command, and the **foundation** is what they
 are built on. `proxy` imports nothing of Hermod's but `fsm`: what it routes to is the agent it is handed.
 
@@ -321,9 +322,9 @@ flowchart TD
         acp
         air
         claude
-        sshconfig
         tmux
         mutagen
+        openssh
         shell
     end
     subgraph core["Core"]
@@ -349,9 +350,9 @@ flowchart TD
     cmd --> acp
     cmd --> air
     cmd --> claude
-    cmd --> sshconfig
     cmd --> tmux
     cmd --> mutagen
+    cmd --> openssh
     cmd --> session
     cmd --> proxy
     acp --> proxy
@@ -366,11 +367,13 @@ flowchart TD
     proxy --> fsm
     workspace --> relay
     workspace --> worker
-    relay --> shell
     tmux --> worker
-    tmux --> shell
+    tmux --> openssh
     mutagen --> relay
-    mutagen --> shell
+    mutagen --> openssh
+    openssh --> relay
+    openssh --> workspace
+    openssh --> shell
     domain --> foundation
 ```
 

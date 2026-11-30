@@ -8,37 +8,89 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
-// forwarded plays the connection of a Net relay: it reports the local port
-// its forward points at, then runs as asked.
-type forwarded struct {
+// fakeForwards plays a Net relay's forwards: each records the local port it
+// points at, is bound as bind says, and then runs as run says.
+type fakeForwards struct {
+	// bind is the wait for the forward to be bound, nil for at once; an error
+	// is a forward never bound.
+	bind func(ctx context.Context) error
+	// run is the bound forward until it stops, nil for until ctx ends.
+	run func(ctx context.Context) error
+
 	mu   sync.Mutex
 	port string
+	ran  [][]string
+	live int // forwards started and not yet stopped
 }
 
-func (f *forwarded) answer(play script) func([]string) script {
-	return func(args []string) script {
-		for i, a := range args {
-			if a == "-R" {
-				_, port, _ := strings.Cut(args[i+1], ":127.0.0.1:")
-				f.mu.Lock()
-				f.port = port
-				f.mu.Unlock()
-			}
-		}
-		return play
+func (f *fakeForwards) Forward(ctx context.Context, remotePort, localPort int) (Forwarding, error) {
+	f.mu.Lock()
+	f.port = strconv.Itoa(localPort)
+	f.ran = append(f.ran, []string{"forward", strconv.Itoa(remotePort)})
+	f.live++
+	f.mu.Unlock()
+	stopped := func() {
+		f.mu.Lock()
+		f.live--
+		f.mu.Unlock()
 	}
+	if f.bind != nil {
+		if err := f.bind(ctx); err != nil {
+			stopped()
+			return nil, err
+		}
+	}
+	fw := &fakeForwarding{done: make(chan struct{})}
+	go func() {
+		defer close(fw.done)
+		defer stopped()
+		if f.run != nil {
+			fw.err = f.run(ctx)
+			return
+		}
+		<-ctx.Done()
+		fw.err = ctx.Err()
+	}()
+	return fw, nil
 }
 
-func (f *forwarded) address() string {
+type fakeForwarding struct {
+	done chan struct{}
+	err  error
+}
+
+func (f *fakeForwarding) Wait() error {
+	<-f.done
+	return f.err
+}
+
+// address is where the last forward points.
+func (f *fakeForwards) address() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return "127.0.0.1:" + f.port
+}
+
+// commands is what f forwarded since the last call, and forgets it.
+func (f *fakeForwards) commands() [][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ran := f.ran
+	f.ran = nil
+	return ran
+}
+
+func (f *fakeForwards) running() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.live
 }
 
 // filterFunc is a Filter made of a function.
@@ -125,9 +177,8 @@ func TestNetFilter(t *testing.T) {
 			if tc.unreached {
 				local.Close()
 			}
-			var fwd forwarded
-			ex := &fakeExec{answer: fwd.answer(writes(readyLine + "\n"))}
-			l, err := NewNet(ex, t.TempDir(), "hermod-net", "prod-box", 45001, address, tc.filter).Connect(context.Background())
+			var fwd fakeForwards
+			l, err := NewNet(&fwd, t.TempDir(), "hermod-net", 45001, address, tc.filter).Connect(context.Background())
 			if err != nil {
 				t.Fatalf("Connect() error: %v", err)
 			}
@@ -183,9 +234,8 @@ func TestNetWithoutFilter(t *testing.T) {
 				line, _ := bufio.NewReader(conn).ReadString('\n')
 				_, _ = io.WriteString(conn, "pong: "+line)
 			}()
-			var fwd forwarded
-			ex := &fakeExec{answer: fwd.answer(writes(readyLine + "\n"))}
-			l, err := NewNet(ex, t.TempDir(), "hermod-net", "prod-box", 45001, ln.Addr().String(), nil).Connect(context.Background())
+			var fwd fakeForwards
+			l, err := NewNet(&fwd, t.TempDir(), "hermod-net", 45001, ln.Addr().String(), nil).Connect(context.Background())
 			if err != nil {
 				t.Fatalf("Connect() error: %v", err)
 			}
@@ -213,46 +263,37 @@ func TestNetWithoutFilter(t *testing.T) {
 func TestNetConnection(t *testing.T) {
 	cases := []struct {
 		name     string
-		ssh      script
-		timeout  bool // the Connect's ctx ends while it waits
+		bind     func(ctx context.Context) error // the fake forward's, nil for at once
+		run      func(ctx context.Context) error // the fake forward's, nil for until ctx ends
+		timeout  bool                            // the Connect's ctx ends while it waits
 		wantErr  bool
 		wantMsg  string // a part of the Connect error
 		wantDone error  // why Done closed on its own; nil when it stays open
 	}{
 		{
 			name: "the remote port is taken",
-			ssh: func(_ context.Context, _ io.Reader, _, errOut io.Writer) error {
-				_, _ = io.WriteString(errOut, "Error: remote port forwarding failed for listen port 45001\n")
-				return errFake
+			bind: func(context.Context) error {
+				return errors.New("remote port forwarding failed for listen port 45001")
 			},
 			wantErr: true,
 			wantMsg: "remote port forwarding failed",
 		},
 		{
 			name:     "the connection drops",
-			ssh:      ends(readyLine+"\n", errFake),
+			run:      func(context.Context) error { return errFake },
 			wantDone: errFake,
 		},
 		{
-			name: "a remote that prints before the command runs",
-			ssh:  writes("Welcome to prod-box\n" + readyLine + "\n"),
+			name:     "a forward that stops cleanly is the remote side ended",
+			run:      func(context.Context) error { return nil },
+			wantDone: ErrEnded,
 		},
 		{
-			name: "a remote whose command ends without the ready line",
-			ssh: func(_ context.Context, in io.Reader, out, _ io.Writer) error {
-				_, _ = io.WriteString(out, "Welcome to prod-box\n")
-				if c, ok := out.(io.Closer); ok {
-					_ = c.Close()
-				}
-				_, err := io.Copy(io.Discard, in)
-				return err
+			name: "the Connect gives up waiting for the forward",
+			bind: func(ctx context.Context) error {
+				<-ctx.Done()
+				return ctx.Err()
 			},
-			wantErr: true,
-			wantMsg: ErrEnded.Error(),
-		},
-		{
-			name:    "the Connect gives up waiting for the ready line",
-			ssh:     untilDone,
 			timeout: true,
 			wantErr: true,
 			wantMsg: context.DeadlineExceeded.Error(),
@@ -260,7 +301,7 @@ func TestNetConnection(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ex := &fakeExec{answer: func([]string) script { return tc.ssh }}
+			fwd := &fakeForwards{bind: tc.bind, run: tc.run}
 			locks := t.TempDir()
 			ctx := context.Background()
 			if tc.timeout {
@@ -268,7 +309,7 @@ func TestNetConnection(t *testing.T) {
 				ctx, cancel = context.WithTimeout(ctx, 50*time.Millisecond)
 				defer cancel()
 			}
-			l, err := NewNet(ex, locks, "hermod-net", "prod-box", 45001, "127.0.0.1:1", nil).Connect(ctx)
+			l, err := NewNet(fwd, locks, "hermod-net", 45001, "127.0.0.1:1", nil).Connect(ctx)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("Connect() error = %v, want an error: %v", err, tc.wantErr)
 			}
@@ -279,8 +320,8 @@ func TestNetConnection(t *testing.T) {
 				if held, _ := leased(locks, "hermod-net"); held {
 					t.Error("a relay that could not connect is still leased")
 				}
-				if got := ex.running(); got != 0 {
-					t.Errorf("%d commands still running after a failed Connect", got)
+				if got := fwd.running(); got != 0 {
+					t.Errorf("%d forwards still running after a failed Connect", got)
 				}
 				return
 			}
@@ -324,10 +365,9 @@ func TestNetShutdown(t *testing.T) {
 			}))
 			defer local.Close()
 			defer close(unblock)
-			var fwd forwarded
-			ex := &fakeExec{answer: fwd.answer(writes(readyLine + "\n"))}
+			var fwd fakeForwards
 			pass := filterFunc(func(c Call) (Call, error) { return c, nil })
-			l, err := NewNet(ex, t.TempDir(), "hermod-net", "prod-box", 45001, strings.TrimPrefix(local.URL, "http://"), pass).Connect(context.Background())
+			l, err := NewNet(&fwd, t.TempDir(), "hermod-net", 45001, strings.TrimPrefix(local.URL, "http://"), pass).Connect(context.Background())
 			if err != nil {
 				t.Fatalf("Connect() error: %v", err)
 			}

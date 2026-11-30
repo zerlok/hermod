@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/zerlok/hermod/internal/adapters/openssh"
 	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/core/domain/worker"
 	"github.com/zerlok/hermod/internal/core/foundation/envs"
@@ -46,16 +47,16 @@ var (
 // state, which always runs.
 func New(exec, read shell.Executor, host string) worker.Remote {
 	return remote{
-		exec: shell.NewSSH(exec, host),
-		read: shell.NewSSH(read, host),
+		exec: openssh.NewSSH(exec, host),
+		read: openssh.NewSSH(read, host),
 		join: func(tty bool) shell.Executor {
 			// A join carries its own connection: one multiplexed over a shared
 			// master would outlive the join, and a terminal needs its pty.
-			opts := []shell.SSHOption{shell.WithoutSharedMaster()}
+			opts := []openssh.SSHOption{openssh.WithoutSharedMaster()}
 			if tty {
-				opts = append(opts, shell.WithTty())
+				opts = append(opts, openssh.WithTty())
 			}
-			return shell.NewSSH(exec, host, opts...)
+			return openssh.NewSSH(exec, host, opts...)
 		},
 	}
 }
@@ -168,7 +169,7 @@ func (r remote) Start(ctx context.Context, spec worker.Spec) (worker.Worker, err
 		spec.Form.String(), fifo, outLog, errLog, shell.JoinArgs(s.keepFailedPane()),
 	}, spec.Process.Args...)
 	made, err := handed(ctx, func(in shell.Executor) shell.Executor {
-		return shell.NewLogin(newWrapper(in, spec.Key.String(), detached(), withSessionOptions(options...)))
+		return openssh.NewLogin(newWrapper(in, spec.Key.String(), detached(), withSessionOptions(options...)))
 	}, pane)
 	if err != nil {
 		return nil, fmt.Errorf("start worker %s: %w", spec.Key, err)

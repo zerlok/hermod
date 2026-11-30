@@ -22,7 +22,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/core/domain/agent"
 	"github.com/zerlok/hermod/internal/core/domain/workspace"
 	"github.com/zerlok/hermod/internal/core/foundation/envs"
@@ -299,8 +298,7 @@ func workerKey(req AttachRequest) (workspace.Key, error) {
 
 // Run runs the command the request its options build names once on the
 // workspace's remote, with the caller's streams: no worker, and no relay is
-// made, connected or leased. A failure that carries the program's exit code
-// is that ExitStatus. The workspace is opened without relays, so its path map
+// made, connected or leased. A program that failed is its ExitStatus. The workspace is opened without relays, so its path map
 // only places the command in the project's remote directory.
 func Run(ctx context.Context, opts ...AttachOption) error {
 	req := NewAttachRequest(opts...)
@@ -311,15 +309,14 @@ func Run(ctx context.Context, opts ...AttachOption) error {
 	if err != nil {
 		return err
 	}
-	err = ws.Run(ctx, req.Dir, req.Args, req.Streams)
-	if err == nil {
-		return nil
+	exit, err := ws.Run(ctx, req.Dir, req.Args, req.Streams)
+	switch {
+	case err != nil:
+		return fmt.Errorf("run %q on %s: %w", req.Args, req.Remote.Host, err)
+	case exit.Code != 0:
+		return ExitStatus(exit.Code)
 	}
-	// A negative code is a process a signal ended: there is no code to pass on.
-	if code, ok := shell.ExitCode(err); ok && code > 0 {
-		return ExitStatus(code)
-	}
-	return fmt.Errorf("run %q on %s: %w", req.Args, req.Remote.Host, err)
+	return nil
 }
 
 // run is a session on an opened workspace, up to the end of its attach.

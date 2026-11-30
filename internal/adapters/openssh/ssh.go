@@ -1,8 +1,10 @@
-package shell
+package openssh
 
 import (
 	"context"
 	"strconv"
+
+	"github.com/zerlok/hermod/internal/adapters/shell"
 )
 
 // ssh runs the inner command on host over ssh. The command is collapsed into a
@@ -10,7 +12,7 @@ import (
 // spaces and the remote's shell parses them again; a quoted single string
 // survives that round trip intact.
 type ssh struct {
-	inner    Executor
+	inner    shell.Executor
 	host     string
 	tty      bool
 	noMaster bool
@@ -59,7 +61,7 @@ func WithReverseForward(remotePort, localPort int) SSHOption {
 }
 
 // NewSSH wraps inner so its command runs on host over ssh.
-func NewSSH(inner Executor, host string, opts ...SSHOption) Executor {
+func NewSSH(inner shell.Executor, host string, opts ...SSHOption) shell.Executor {
 	s := ssh{inner: inner, host: host}
 	for _, opt := range opts {
 		opt(&s)
@@ -70,23 +72,23 @@ func NewSSH(inner Executor, host string, opts ...SSHOption) Executor {
 // Exec hands the command inward as an ssh command line. Its directory and
 // variables are the remote's, so they go into the remote line rather than to
 // the local ssh process.
-func (s ssh) Exec(ctx context.Context, cmd Command) Execution {
-	if err := RefuseSecrets("ssh", cmd); err != nil {
-		return NewExecError(ctx, cmd, err)
+func (s ssh) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
+	if err := shell.RefuseSecrets("ssh", cmd); err != nil {
+		return shell.NewExecError(ctx, cmd, err)
 	}
-	if err := RefuseBadKeys("ssh", cmd); err != nil {
-		return NewExecError(ctx, cmd, err)
+	if err := shell.RefuseBadKeys("ssh", cmd); err != nil {
+		return shell.NewExecError(ctx, cmd, err)
 	}
-	opts := []CommandOption{WithRewrapped(cmd), WithArgs("ssh")}
+	opts := []shell.CommandOption{shell.WithRewrapped(cmd), shell.WithArgs("ssh")}
 	if s.tty {
-		opts = append(opts, WithArgs("-t"))
+		opts = append(opts, shell.WithArgs("-t"))
 	}
 	if s.noMaster {
-		opts = append(opts, WithArgs("-o", "ControlPath=none"))
+		opts = append(opts, shell.WithArgs("-o", "ControlPath=none"))
 	}
 	if s.failFast {
-		opts = append(opts, WithArgs("-o", "ExitOnForwardFailure=yes"))
+		opts = append(opts, shell.WithArgs("-o", "ExitOnForwardFailure=yes"))
 	}
-	opts = append(opts, WithArgs(s.reverse...), WithArgs(s.host, cmd.Inline()))
-	return s.inner.Exec(ctx, NewCommand(opts...))
+	opts = append(opts, shell.WithArgs(s.reverse...), shell.WithArgs(s.host, cmd.Inline()))
+	return s.inner.Exec(ctx, shell.NewCommand(opts...))
 }

@@ -1,4 +1,4 @@
-package shell_test
+package openssh_test
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zerlok/hermod/internal/adapters/openssh"
 	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/adapters/shell/shelltest"
 	"github.com/zerlok/hermod/internal/core/foundation/envs"
@@ -18,39 +19,39 @@ func TestSSHRewrite(t *testing.T) {
 	cases := []struct {
 		name    string
 		host    string
-		opts    []shell.SSHOption
+		opts    []openssh.SSHOption
 		in      shell.Command
 		want    []string
 		wantErr bool
 	}{
 		{"probe no tty", "prod", nil, shell.Command{Args: []string{"tmux", "has-session", "-t", "api"}}, []string{"ssh", "prod", "tmux has-session -t api"}, false},
-		{"interactive tty", "prod", []shell.SSHOption{shell.WithTty()}, shell.Command{Args: []string{"tmux", "new-session", "-A"}}, []string{"ssh", "-t", "prod", "tmux new-session -A"}, false},
+		{"interactive tty", "prod", []openssh.SSHOption{openssh.WithTty()}, shell.Command{Args: []string{"tmux", "new-session", "-A"}}, []string{"ssh", "-t", "prod", "tmux new-session -A"}, false},
 		{"quotes remote arg with space", "box", nil, shell.Command{Args: []string{"tmux", "new-session", "claude --model opus"}}, []string{"ssh", "box", "tmux new-session 'claude --model opus'"}, false},
 		{
 			"reverse forward after tty before host",
-			"prod", []shell.SSHOption{shell.WithTty(), shell.WithReverseForward(45001, 38211)},
+			"prod", []openssh.SSHOption{openssh.WithTty(), openssh.WithReverseForward(45001, 38211)},
 			shell.Command{Args: []string{"tmux", "attach"}},
 			[]string{"ssh", "-t", "-R", "45001:127.0.0.1:38211", "prod", "tmux attach"},
 			false,
 		},
 		{
 			"own connection after tty before forwards",
-			"prod", []shell.SSHOption{shell.WithReverseForward(45001, 38211), shell.WithoutSharedMaster(), shell.WithTty()},
+			"prod", []openssh.SSHOption{openssh.WithReverseForward(45001, 38211), openssh.WithoutSharedMaster(), openssh.WithTty()},
 			shell.Command{Args: []string{"tmux", "attach"}},
 			[]string{"ssh", "-t", "-o", "ControlPath=none", "-R", "45001:127.0.0.1:38211", "prod", "tmux attach"},
 			false,
 		},
 		{
 			"forward connection that exits when its forward fails",
-			"prod", []shell.SSHOption{shell.WithReverseForward(45001, 38211), shell.WithExitOnForwardFailure(), shell.WithoutSharedMaster()},
+			"prod", []openssh.SSHOption{openssh.WithReverseForward(45001, 38211), openssh.WithExitOnForwardFailure(), openssh.WithoutSharedMaster()},
 			shell.Command{Args: []string{"cat"}},
 			[]string{"ssh", "-o", "ControlPath=none", "-o", "ExitOnForwardFailure=yes", "-R", "45001:127.0.0.1:38211", "prod", "cat"},
 			false,
 		},
-		{"own connection probe", "prod", []shell.SSHOption{shell.WithoutSharedMaster()}, shell.Command{Args: []string{"true"}}, []string{"ssh", "-o", "ControlPath=none", "prod", "true"}, false},
+		{"own connection probe", "prod", []openssh.SSHOption{openssh.WithoutSharedMaster()}, shell.Command{Args: []string{"true"}}, []string{"ssh", "-o", "ControlPath=none", "prod", "true"}, false},
 		{
 			"two reverse forwards accumulate",
-			"prod", []shell.SSHOption{shell.WithTty(), shell.WithReverseForward(45001, 1), shell.WithReverseForward(45002, 2)},
+			"prod", []openssh.SSHOption{openssh.WithTty(), openssh.WithReverseForward(45001, 1), openssh.WithReverseForward(45002, 2)},
 			shell.Command{Args: []string{"tmux", "attach"}},
 			[]string{"ssh", "-t", "-R", "45001:127.0.0.1:1", "-R", "45002:127.0.0.1:2", "prod", "tmux attach"},
 			false,
@@ -68,7 +69,7 @@ func TestSSHRewrite(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, calls, err := handIn(func(in shell.Executor) shell.Executor { return shell.NewSSH(in, tc.host, tc.opts...) }, tc.in)
+			got, calls, err := handIn(func(in shell.Executor) shell.Executor { return openssh.NewSSH(in, tc.host, tc.opts...) }, tc.in)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("Wait() = %v, want an error: %v", err, tc.wantErr)
 			}
@@ -100,7 +101,7 @@ func TestLoginRewrite(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, _, err := handIn(shell.NewLogin, tc.in)
+			got, _, err := handIn(openssh.NewLogin, tc.in)
 			if err != nil {
 				t.Fatalf("Wait() = %v", err)
 			}
@@ -127,7 +128,7 @@ func TestNesting(t *testing.T) {
 	}{
 		{
 			"login over ssh",
-			func(leaf shell.Executor) shell.Executor { return shell.NewLogin(shell.NewSSH(leaf, "prod")) },
+			func(leaf shell.Executor) shell.Executor { return openssh.NewLogin(openssh.NewSSH(leaf, "prod")) },
 			shell.Command{Args: []string{"true"}},
 			[]string{"ssh", "prod", `sh -c 'exec "$SHELL" -lc "$1"' sh true`},
 			`ssh prod 'sh -c '\''exec "$SHELL" -lc "$1"'\'' sh true'` + "\n",
@@ -135,7 +136,7 @@ func TestNesting(t *testing.T) {
 		},
 		{
 			"ssh with remote dir",
-			func(leaf shell.Executor) shell.Executor { return shell.NewSSH(leaf, "prod") },
+			func(leaf shell.Executor) shell.Executor { return openssh.NewSSH(leaf, "prod") },
 			shell.Command{Dir: "/home/u/api", Args: []string{"ls"}},
 			[]string{"ssh", "prod", "cd /home/u/api && ls"},
 			"ssh prod 'cd /home/u/api && ls'\n",
@@ -143,7 +144,7 @@ func TestNesting(t *testing.T) {
 		},
 		{
 			"login over ssh with dir and env",
-			func(leaf shell.Executor) shell.Executor { return shell.NewLogin(shell.NewSSH(leaf, "prod")) },
+			func(leaf shell.Executor) shell.Executor { return openssh.NewLogin(openssh.NewSSH(leaf, "prod")) },
 			shell.Command{Dir: "/srv", Env: envs.New(envs.VarPlain("A", "1")), Args: []string{"true"}},
 			[]string{"ssh", "prod", `cd /srv && A=1 sh -c 'exec "$SHELL" -lc "$1"' sh true`},
 			`ssh prod 'cd /srv && A=1 sh -c '\''exec "$SHELL" -lc "$1"'\'' sh true'` + "\n",
@@ -151,7 +152,7 @@ func TestNesting(t *testing.T) {
 		},
 		{
 			"login over ssh with dir, no command",
-			func(leaf shell.Executor) shell.Executor { return shell.NewLogin(shell.NewSSH(leaf, "prod")) },
+			func(leaf shell.Executor) shell.Executor { return openssh.NewLogin(openssh.NewSSH(leaf, "prod")) },
 			shell.Command{Dir: "/srv"},
 			[]string{"ssh", "prod", "cd /srv"},
 			"ssh prod 'cd /srv'\n",
@@ -159,7 +160,7 @@ func TestNesting(t *testing.T) {
 		},
 		{
 			"login over ssh refuses a bad key",
-			func(leaf shell.Executor) shell.Executor { return shell.NewLogin(shell.NewSSH(leaf, "prod")) },
+			func(leaf shell.Executor) shell.Executor { return openssh.NewLogin(openssh.NewSSH(leaf, "prod")) },
 			shell.Command{Env: envs.New(envs.VarPlain("A;B", "1")), Args: []string{"ls"}},
 			nil,
 			"",
@@ -167,7 +168,7 @@ func TestNesting(t *testing.T) {
 		},
 		{
 			"login over ssh refuses a secret",
-			func(leaf shell.Executor) shell.Executor { return shell.NewLogin(shell.NewSSH(leaf, "prod")) },
+			func(leaf shell.Executor) shell.Executor { return openssh.NewLogin(openssh.NewSSH(leaf, "prod")) },
 			shell.Command{Env: envs.New(envs.VarSecret("ANTHROPIC_API_KEY", "sk-ant-secret")), Args: []string{"claude"}},
 			nil,
 			"",
@@ -202,9 +203,9 @@ func TestWrappersCarryStreams(t *testing.T) {
 		name  string
 		stack func(inner shell.Executor) shell.Executor
 	}{
-		{"ssh", func(in shell.Executor) shell.Executor { return shell.NewSSH(in, "prod") }},
-		{"login", func(in shell.Executor) shell.Executor { return shell.NewLogin(in) }},
-		{"login over ssh", func(in shell.Executor) shell.Executor { return shell.NewLogin(shell.NewSSH(in, "prod")) }},
+		{"ssh", func(in shell.Executor) shell.Executor { return openssh.NewSSH(in, "prod") }},
+		{"login", func(in shell.Executor) shell.Executor { return openssh.NewLogin(in) }},
+		{"login over ssh", func(in shell.Executor) shell.Executor { return openssh.NewLogin(openssh.NewSSH(in, "prod")) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

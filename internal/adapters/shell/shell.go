@@ -1,7 +1,8 @@
-// Package shell answers where and how a command runs. An Executor executes one
-// Command and returns its Execution. The local leaf runs it on this machine
-// and the dry-run leaf prints it; ssh, login and tmux rewrite the command and
-// hand it inward. A caller nests the ones it needs, and the choice between
+// Package shell runs local processes, the library the adapters build on. An
+// Executor executes one Command and returns its Execution. The local leaf
+// runs it on this machine and the dry-run leaf prints it; a wrapper of another
+// package, such as openssh's ssh or tmux's session, rewrites the command and
+// hands it inward. A caller nests the ones it needs, and the choice between
 // local and dry-run is made once, at the innermost one, so nothing above it
 // knows about dry-run and every wrapper is tested by the command it hands in.
 package shell

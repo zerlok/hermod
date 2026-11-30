@@ -17,6 +17,7 @@ import (
 	"github.com/zerlok/hermod/internal/adapters/claude"
 	"github.com/zerlok/hermod/internal/adapters/git"
 	"github.com/zerlok/hermod/internal/adapters/mutagen"
+	"github.com/zerlok/hermod/internal/adapters/openssh"
 	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/adapters/tmux"
 	"github.com/zerlok/hermod/internal/core/application/proxy"
@@ -247,7 +248,7 @@ func (a app) runConfigure(in configureIntent, out io.Writer) error {
 // PATH. They only read, so they run in a dry run too; the remote's commands
 // that change a state run on the executor the command line chose.
 func (a app) remoteReader(host string) shell.Executor {
-	return shell.NewLogin(shell.NewSSH(a.local, host))
+	return openssh.NewLogin(openssh.NewSSH(a.local, host))
 }
 
 // claudeAgent builds Claude answering through exec.
@@ -297,9 +298,12 @@ func (a app) readRemote(ctx context.Context, host string, exec shell.Executor, s
 	if !path.IsAbs(home) {
 		return workspace.Remote{}, fmt.Errorf("read the home on %s: unexpected answer %q", host, lines)
 	}
+	ssh := openssh.New(exec, host)
 	return workspace.Remote{
-		Host: host, Home: home, Exec: exec, Read: a.local,
-		Workers: tmux.New(exec, a.local, host),
-		Syncs:   mutagen.New(exec, a.local, setup),
+		Host: host, Home: home,
+		Workers:  tmux.New(exec, a.local, host),
+		Syncs:    mutagen.New(exec, a.local, setup),
+		Forwards: ssh,
+		Runs:     ssh,
 	}, nil
 }

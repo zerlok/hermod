@@ -3,7 +3,7 @@ package cmd
 import (
 	"github.com/spf13/cobra"
 
-	"github.com/zerlok/hermod/internal/adapters/sshconfig"
+	"github.com/zerlok/hermod/internal/adapters/openssh"
 )
 
 // sshHostCompletions offers the concrete host aliases of ~/.ssh/config for
@@ -18,7 +18,7 @@ func sshHostCompletions(home func() (string, error)) func(*cobra.Command, []stri
 		if err != nil {
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
-		hosts, err := sshconfig.Hosts(h)
+		hosts, err := openssh.Hosts(h)
 		if err != nil {
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}

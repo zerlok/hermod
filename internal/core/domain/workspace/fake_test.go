@@ -2,15 +2,11 @@ package workspace
 
 import (
 	"context"
-	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/zerlok/hermod/internal/adapters/shell"
-	"github.com/zerlok/hermod/internal/adapters/shell/shelltest"
 	"github.com/zerlok/hermod/internal/core/domain/relay"
 	"github.com/zerlok/hermod/internal/core/domain/relay/relaytest"
 	"github.com/zerlok/hermod/internal/core/domain/worker"
@@ -22,12 +18,6 @@ const (
 	testLocalHome  = "/home/me"
 	testRemoteHome = "/home/u"
 )
-
-// exitError is a command's failure with its exit status.
-type exitError int
-
-func (e exitError) Error() string { return "exit status " + strconv.Itoa(int(e)) }
-func (e exitError) ExitCode() int { return int(e) }
 
 // mutagenSession is one Mutagen session the fake keeps.
 type mutagenSession struct {
@@ -43,8 +33,8 @@ type tmuxSession struct {
 	diesOnClose bool // its process fails just before a close reaches it
 }
 
-// fake plays, over ssh, the remote's forwards, and holds the FS relays' syncs
-// and the remote's workers. It records every change of a state as one line.
+// fake holds the FS relays' syncs and the remote's workers, and plays the Net
+// relays' forwards. It records every change of a state as one line.
 type fake struct {
 	mu      sync.Mutex
 	syncs   *relaytest.Syncs
@@ -92,7 +82,7 @@ func unbounded() (context.Context, context.CancelFunc) {
 
 // remote is the fake as a workspace's Remote.
 func (f *fake) remote() Remote {
-	return Remote{Host: testHost, Home: testRemoteHome, Exec: f, Read: f, Workers: f.workers, Syncs: f.syncs}
+	return Remote{Host: testHost, Home: testRemoteHome, Workers: f.workers, Syncs: f.syncs, Forwards: f}
 }
 
 func testLocal(t *testing.T) Local {
@@ -132,47 +122,27 @@ func (f *fake) sync(name string) *mutagenSession {
 // terminate terminates the sync name from outside.
 func (f *fake) terminate(name string) { f.syncs.End(name) }
 
-type play func(ctx context.Context, in io.Reader, out, errOut io.Writer) error
-
-func (f *fake) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
-	args := cmd.Args
-	remote := false
-	if len(args) > 0 && args[0] == "ssh" {
-		args, remote = shelltest.Words(args[len(args)-1]), true
-	}
-	p := ok
-	if remote {
-		p = f.onRemote(args)
-	}
-
-	return shelltest.Func(func(ctx context.Context, ec *shelltest.ExecCtx) error {
-		return p(ctx, ec.Stdin, ec.Stdout, ec.Stderr)
-	}).Exec(ctx, cmd)
-}
-
-func ok(context.Context, io.Reader, io.Writer, io.Writer) error { return nil }
-
 func (f *fake) record(words ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ran = append(f.ran, strings.Join(words, " "))
 }
 
-func (f *fake) onRemote(words []string) play {
-	if len(words) == 3 && words[0] == "sh" && words[1] == "-c" && strings.HasPrefix(words[2], "echo hermod-net-ready") {
-		return f.forward
-	}
-	return func(_ context.Context, in io.Reader, _, _ io.Writer) error {
-		_, err := io.Copy(io.Discard, in)
-		return err
-	}
+// Forward is bound at once and runs until ctx ends, which ends the relay.
+func (f *fake) Forward(ctx context.Context, _, _ int) (relay.Forwarding, error) {
+	fw := forwarding{done: make(chan struct{})}
+	go func() {
+		defer close(fw.done)
+		<-ctx.Done()
+		f.record("net ends")
+	}()
+	return fw, nil
 }
 
-// forward carries a Net relay's forward until the relay stops it.
-func (f *fake) forward(ctx context.Context, _ io.Reader, out, _ io.Writer) error {
-	_, _ = fmt.Fprintln(out, "hermod-net-ready")
-	<-ctx.Done()
-	f.record("net ends")
+type forwarding struct{ done chan struct{} }
+
+func (f forwarding) Wait() error {
+	<-f.done
 	return nil
 }
 

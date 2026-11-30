@@ -1,6 +1,4 @@
-// Package sshconfig reads the user's ssh client configuration: what a remote
-// can be named by. It runs nothing.
-package sshconfig
+package openssh
 
 import (
 	"bufio"

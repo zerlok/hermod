@@ -92,11 +92,27 @@ func runRemote(line string, env envs.Vars) (string, error) {
 	return string(out), err
 }
 
-// planner is the dry-run leaf, told apart from the local one by its type.
-type planner struct{ plan io.Writer }
+// planner is the dry-run leaf: it runs nothing, and tells the recorder the
+// plan it was built with each time a command reaches it.
+type planner struct {
+	plan io.Writer
+	r    *recorder
+}
 
-func (planner) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
+func (p planner) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
+	p.r.planned = append(p.r.planned, p.plan)
 	return shell.NewExecError(ctx, cmd, nil)
+}
+
+// planOf is the plan remote's commands that change a state go to, ok false
+// when they run: a command run once through it is planned or run.
+func (r *recorder) planOf(remote workspace.Remote) (plan io.Writer, ok bool) {
+	before := len(r.planned)
+	_, _ = remote.Runs.Run(context.Background(), "/", []string{"true"}, workspace.Streams{})
+	if len(r.planned) == before {
+		return nil, false
+	}
+	return r.planned[len(r.planned)-1], true
 }
 
 // goneWriter is a stream whose reader has gone.
@@ -116,6 +132,8 @@ func (m *memLog) Close() error { m.closed = true; return nil }
 // process wrote.
 type recorder struct {
 	attached []session.AttachRequest
+	// planned is the plan of each command a dry-run leaf was handed.
+	planned []io.Writer
 	// once is, for each of attached, whether it was run once rather than
 	// attached.
 	once  []bool
@@ -215,7 +233,7 @@ func newApp(t *testing.T, s setup) (app, *recorder) {
 			}
 		},
 		local:      r.local,
-		dryRun:     func(plan io.Writer) shell.Executor { return planner{plan: plan} },
+		dryRun:     func(plan io.Writer) shell.Executor { return planner{plan: plan, r: r} },
 		cwd:        func() (string, error) { return testCwd, nil },
 		home:       func() (string, error) { return testHome, nil },
 		hostname:   func() (string, error) { return testHostname, nil },

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zerlok/hermod/internal/adapters/openssh"
 	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/adapters/shell/shelltest"
 	"github.com/zerlok/hermod/internal/core/foundation/envs"
@@ -292,7 +293,7 @@ func TestNestingWithTmux(t *testing.T) {
 		{
 			"tmux over ssh, no command",
 			func(leaf shell.Executor) shell.Executor {
-				return newWrapper(shell.NewSSH(leaf, "prod", shell.WithTty()), "api")
+				return newWrapper(openssh.NewSSH(leaf, "prod", openssh.WithTty()), "api")
 			},
 			shell.Command{Dir: "/home/u/api"},
 			[]string{"ssh", "-t", "prod", "tmux new-session -A -s api -c /home/u/api"},
@@ -302,7 +303,7 @@ func TestNestingWithTmux(t *testing.T) {
 		{
 			"tmux over ssh with identity",
 			func(leaf shell.Executor) shell.Executor {
-				return newWrapper(shell.NewSSH(leaf, "prod", shell.WithTty()), "api")
+				return newWrapper(openssh.NewSSH(leaf, "prod", openssh.WithTty()), "api")
 			},
 			shell.Command{Dir: "/home/u/api", Env: envs.New(envs.VarPlain("GIT_AUTHOR_NAME", "Jane Doe")), Args: []string{"claude", "--model", "opus"}},
 			[]string{"ssh", "-t", "prod", "tmux new-session -A -s api -c /home/u/api -e 'GIT_AUTHOR_NAME=Jane Doe' -- claude --model opus"},
@@ -312,7 +313,7 @@ func TestNestingWithTmux(t *testing.T) {
 		{
 			"login over tmux over ssh",
 			func(leaf shell.Executor) shell.Executor {
-				return shell.NewLogin(newWrapper(shell.NewSSH(leaf, "prod"), "api", detached()))
+				return openssh.NewLogin(newWrapper(openssh.NewSSH(leaf, "prod"), "api", detached()))
 			},
 			shell.Command{Args: []string{"claude"}},
 			[]string{"ssh", "prod", `tmux new-session -d -s api -- sh -c 'exec "$SHELL" -lc "$1"' sh claude`},
@@ -322,7 +323,7 @@ func TestNestingWithTmux(t *testing.T) {
 		{
 			"tmux over ssh refuses a secret",
 			func(leaf shell.Executor) shell.Executor {
-				return newWrapper(shell.NewSSH(leaf, "prod", shell.WithTty()), "api")
+				return newWrapper(openssh.NewSSH(leaf, "prod", openssh.WithTty()), "api")
 			},
 			shell.Command{Env: envs.New(envs.VarSecret("ANTHROPIC_API_KEY", "sk-ant-secret")), Args: []string{"claude"}},
 			nil,
@@ -331,7 +332,7 @@ func TestNestingWithTmux(t *testing.T) {
 		},
 		{
 			"tmux over ssh refuses a bad key",
-			func(leaf shell.Executor) shell.Executor { return newWrapper(shell.NewSSH(leaf, "prod"), "api") },
+			func(leaf shell.Executor) shell.Executor { return newWrapper(openssh.NewSSH(leaf, "prod"), "api") },
 			shell.Command{Env: envs.New(envs.VarPlain("A B", "1"))},
 			nil,
 			"",
@@ -368,7 +369,7 @@ func TestTmuxCarriesStreams(t *testing.T) {
 	}{
 		{"tmux", func(in shell.Executor) shell.Executor { return newWrapper(in, "api") }},
 		{"full attach stack", func(in shell.Executor) shell.Executor {
-			return shell.NewLogin(newWrapper(shell.NewSSH(in, "prod", shell.WithTty()), "api"))
+			return openssh.NewLogin(newWrapper(openssh.NewSSH(in, "prod", openssh.WithTty()), "api"))
 		}},
 	}
 	for _, tc := range cases {

@@ -10,6 +10,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/zerlok/hermod/internal/adapters/openssh"
 	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/core/domain/relay"
 	"github.com/zerlok/hermod/internal/core/foundation/serder"
@@ -74,9 +75,9 @@ func (m syncs) List(ctx context.Context, label relay.Label) ([]relay.Sync, error
 // creates a sync root but not its parents, and a root with an absent parent
 // stalls the sync.
 func (m syncs) Create(ctx context.Context, name string, roots relay.Roots, labels []relay.Label) error {
-	// Through shell's ssh, which quotes the path for the remote's shell: ssh
+	// Through openssh's ssh, which quotes the path for the remote's shell: ssh
 	// joins its arguments for that shell to parse again.
-	if err := run(ctx, shell.NewSSH(m.exec, roots.Host), shell.WithArgs("mkdir", "-p", "--", roots.Remote)); err != nil {
+	if err := run(ctx, openssh.NewSSH(m.exec, roots.Host), shell.WithArgs("mkdir", "-p", "--", roots.Remote)); err != nil {
 		return err
 	}
 	if err := run(ctx, m.exec, shell.WithArgs("mkdir", "-p", "--", roots.Local)); err != nil {

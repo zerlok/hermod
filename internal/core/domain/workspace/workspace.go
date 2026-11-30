@@ -17,7 +17,6 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/core/domain/relay"
 	"github.com/zerlok/hermod/internal/core/domain/worker"
 	"github.com/zerlok/hermod/internal/core/foundation/envs"
@@ -84,16 +83,30 @@ func (m Members) Worker(key Key) WorkerState {
 	return worker.Absent
 }
 
-// Remote is the remote workstation as a workspace reaches it. The executors
-// are local leaves, which the workspace wraps in ssh to reach the remote.
+// Remote is the remote workstation as a workspace reaches it: where its
+// workers live, what keeps its FS relays and carries its Net relays, and what
+// runs a program once there.
 type Remote struct {
-	Host    string         // the ssh alias
-	Home    string         // the remote user's home, absolute
-	Exec    shell.Executor // changes a state; the dry-run leaf in a dry run
-	Read    shell.Executor // only reads a state; always a real leaf
-	Workers worker.Remote  // where the workspace's workers live
-	Syncs   relay.Syncs    // what keeps the FS relays to the remote
+	Host     string         // the ssh alias
+	Home     string         // the remote user's home, absolute
+	Workers  worker.Remote  // where the workspace's workers live
+	Syncs    relay.Syncs    // what keeps the FS relays to the remote
+	Forwards relay.Forwards // what carries a Net relay's port from the remote
+	Runs     Runs           // what runs a program once on the remote
 }
+
+// Runs runs a program once on the remote.
+type Runs interface {
+	// Run runs args under the remote user's login shell, in dir, or in the
+	// remote user's home when dir does not exist there, with streams as its
+	// stdio, and returns once it ended. A program that ran and failed is its
+	// Exit, with no error; the error is a failure to run it, or one a signal
+	// ended.
+	Run(ctx context.Context, dir string, args []string, streams Streams) (Exit, error)
+}
+
+// Exit is how a program run once ended: its exit code, 0 when it succeeded.
+type Exit struct{ Code int }
 
 // Worktree is the linked git worktree a directory lies in, as git reports it.
 // Its zero value is a directory in no linked worktree.
@@ -631,7 +644,7 @@ func (w *Workspace) AddNet(ctx context.Context, port int, local string, filter r
 	if w.leases.has(name) {
 		return nil
 	}
-	lease, err := relay.NewNet(w.remote.Exec, w.local.Locks, name, w.remote.Host, port, local, filter).Connect(ctx)
+	lease, err := relay.NewNet(w.remote.Forwards, w.local.Locks, name, port, local, filter).Connect(ctx)
 	if err != nil {
 		return err
 	}
@@ -654,24 +667,12 @@ type File struct {
 	Content secret.Token
 }
 
-// inDir runs its arguments after the first in the directory the first names,
-// or in the remote user's home when that directory does not exist, so a run
-// sees the project's files wherever the project is.
-const inDir = `cd -- "$1" 2>/dev/null || cd; shift; exec "$@"`
-
 // Run runs args once on the remote under the remote user's login shell, with
 // streams as its stdio, in dir's remote path, or in the remote user's home
 // when that does not exist there. No worker takes part, so nothing of the run
-// outlives it; its error carries the program's exit code for shell.ExitCode.
-func (w *Workspace) Run(ctx context.Context, dir string, args []string, streams Streams) error {
-	_, err := shell.Run(ctx, shell.NewLogin(shell.NewSSH(w.remote.Exec, w.remote.Host)),
-		shell.WithArgs("sh", "-c", inDir, "sh", w.paths.ToRemote(dir)),
-		shell.WithArgs(args...),
-		shell.WithStdinReader(streams.In),
-		shell.WithStdoutWriter(streams.Out),
-		shell.WithStderrWriter(streams.Err),
-	)
-	return err
+// outlives it.
+func (w *Workspace) Run(ctx context.Context, dir string, args []string, streams Streams) (Exit, error) {
+	return w.remote.Runs.Run(ctx, w.paths.ToRemote(dir), args, streams)
 }
 
 // Start starts the worker under key as one of the workspace's, running p with

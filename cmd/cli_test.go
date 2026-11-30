@@ -45,8 +45,8 @@ func viewAttach(n int, r *recorder) attachView {
 		origin: req.Local.Origin, locks: req.Local.Locks,
 		in: r.streamName(req.Streams.In), out: r.streamName(req.Streams.Out), err: r.streamName(req.Streams.Err),
 	}
-	if p, dry := req.Remote.Exec.(planner); dry {
-		v.plan = r.streamName(p.plan)
+	if plan, dry := r.planOf(req.Remote); dry {
+		v.plan = r.streamName(plan)
 	}
 	if req.Conversation != nil {
 		v.conversation = req.Conversation.ID
@@ -311,7 +311,7 @@ func TestACPResolves(t *testing.T) {
 				t.Errorf("registry, teardown, identity, worktree, errors = %v, %v, %v, %v, %v; want all given",
 					cfg.ACP != nil, att.Teardown != nil, cfg.Identity != nil, cfg.MainWorktree != nil, cfg.Errors != nil)
 			}
-			if _, dry := att.Remote.Exec.(planner); dry {
+			if _, dry := r.planOf(att.Remote); dry {
 				t.Error("a chat plans its commands, want them run")
 			}
 		})

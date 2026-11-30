@@ -228,7 +228,7 @@ The packages, what each represents and its constraints are in
 main.go           calls cmd.Run
 cmd/              the commands and the composition root
 internal/
-  adapters/       acp/ air/ claude/ git/ mutagen/ shell/ sshconfig/ tmux/
+  adapters/       acp/ air/ claude/ git/ mutagen/ openssh/ shell/ tmux/
   core/
     application/  session/ proxy/
     domain/       workspace/ relay/ worker/ agent/

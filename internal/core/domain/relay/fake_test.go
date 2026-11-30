@@ -4,50 +4,21 @@ import (
 	"context"
 	"io"
 	"os"
-	"regexp"
 	"sync"
-
-	"github.com/zerlok/hermod/internal/adapters/shell"
-	"github.com/zerlok/hermod/internal/adapters/shell/shelltest"
 )
 
 // script plays one command: it reads in, writes out and errOut, and returns
 // the command's result. It runs on its own goroutine, as a process would.
 type script func(ctx context.Context, in io.Reader, out, errOut io.Writer) error
 
-// fakeExec is a shell.Executor that records each command and plays the script
-// answer gives for it, which is handed the command's own arguments.
+// fakeExec plays remote commands: it records each command and plays the
+// script answer gives for it, which is handed the command's own arguments.
 type fakeExec struct {
 	answer func(args []string) script
 
 	mu   sync.Mutex
 	ran  [][]string
 	live int // commands started and not yet ended
-}
-
-// localPort is the part of a command line that names a port this process
-// picked, which differs from run to run.
-var localPort = regexp.MustCompile(`127\.0\.0\.1:\d+$`)
-
-func (f *fakeExec) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
-	args := make([]string, len(cmd.Args))
-	for i, a := range cmd.Args {
-		args[i] = localPort.ReplaceAllString(a, "127.0.0.1:PORT")
-	}
-	f.mu.Lock()
-	f.ran = append(f.ran, args)
-	f.live++
-	f.mu.Unlock()
-
-	play := f.answer(cmd.Args)
-	return shelltest.Func(func(ctx context.Context, ec *shelltest.ExecCtx) error {
-		defer func() {
-			f.mu.Lock()
-			f.live--
-			f.mu.Unlock()
-		}()
-		return play(ctx, ec.Stdin, ec.Stdout, ec.Stderr)
-	}).Exec(ctx, cmd)
 }
 
 // command is a remote command of a stdio that f plays, as it plays what it

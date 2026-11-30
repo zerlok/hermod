@@ -1,4 +1,4 @@
-package sshconfig
+package openssh
 
 import (
 	"os"

@@ -3,7 +3,6 @@ package session
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"path"
 	"strconv"
@@ -11,9 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/zerlok/hermod/internal/adapters/shell"
-	"github.com/zerlok/hermod/internal/adapters/shell/shelltest"
 	"github.com/zerlok/hermod/internal/core/domain/agent"
+	"github.com/zerlok/hermod/internal/core/domain/relay"
 	"github.com/zerlok/hermod/internal/core/domain/relay/relaytest"
 	"github.com/zerlok/hermod/internal/core/domain/worker/workertest"
 	"github.com/zerlok/hermod/internal/core/domain/workspace"
@@ -49,9 +47,9 @@ const (
 	killed                // the process is signalled and its ssh fails as the signal kills it
 )
 
-// fake plays, over ssh, the remote's forwards and a one-shot call, and holds
-// the FS relays' syncs and the remote's workers. It records every change of a
-// state as one line, naming an FS relay by its local end.
+// fake holds the FS relays' syncs and the remote's workers, and plays the
+// remote's forwards and a run once. It records every change of a state as one
+// line, naming an FS relay by its local end.
 type fake struct {
 	mu           sync.Mutex
 	syncs        *relaytest.Syncs
@@ -141,7 +139,7 @@ func unbounded() (context.Context, context.CancelFunc) {
 }
 
 func (f *fake) remote() workspace.Remote {
-	return workspace.Remote{Host: testHost, Home: testRemoteHome, Exec: f, Read: f, Workers: f.workers, Syncs: f.syncs}
+	return workspace.Remote{Host: testHost, Home: testRemoteHome, Workers: f.workers, Syncs: f.syncs, Forwards: f, Runs: f}
 }
 
 func testLocal(t *testing.T) workspace.Local {
@@ -167,81 +165,38 @@ func (f *fake) record(words ...string) {
 	f.ran = append(f.ran, strings.Join(words, " "))
 }
 
-type play func(ctx context.Context, in io.Reader, out, errOut io.Writer) error
-
-func (f *fake) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
-	var p play
-	if args := cmd.Args; len(args) > 0 && args[0] == "ssh" {
-		p = f.onRemote(shelltest.Words(args[len(args)-1]), forwarded(args))
-	} else {
-		p = func(context.Context, io.Reader, io.Writer, io.Writer) error { return nil }
+// Forward plays a Net relay's forward: it records the remote port, and is
+// bound, unless the fake's forwards fail as for a port taken, until ctx ends.
+func (f *fake) Forward(ctx context.Context, remotePort, _ int) (relay.Forwarding, error) {
+	f.mu.Lock()
+	f.record("forward", strconv.Itoa(remotePort))
+	fails := f.forwardFails
+	f.mu.Unlock()
+	if fails {
+		return nil, exitError(sshFailed)
 	}
-	return shelltest.Func(func(ctx context.Context, ec *shelltest.ExecCtx) error {
-		return p(ctx, ec.Stdin, ec.Stdout, ec.Stderr)
-	}).Exec(ctx, cmd)
-}
-
-// forwarded is the remote port an ssh command line forwards, "" for none.
-func forwarded(args []string) string {
-	for i, a := range args {
-		if a == "-R" && i+1 < len(args) {
-			port, _, _ := strings.Cut(args[i+1], ":")
-			return port
-		}
-	}
-	return ""
-}
-
-func outPipe(given io.Writer) (io.Writer, io.ReadCloser, func()) {
-	if given != nil {
-		return given, nil, func() {}
-	}
-	r, w := io.Pipe()
-	return w, r, func() { _ = w.Close() }
-}
-
-func (f *fake) onRemote(words []string, port string) play {
-	switch {
-	case len(words) == 5 && words[0] == "sh" && words[2] == `exec "$SHELL" -lc "$1"`:
-		return f.oneShot(shelltest.Words(words[4]))
-	}
-	switch {
-	case len(words) == 3 && words[0] == "sh" && strings.HasPrefix(words[2], "echo hermod-net-ready"):
-		return f.forward(port)
-	}
-	return func(_ context.Context, in io.Reader, _, _ io.Writer) error {
-		_, err := io.Copy(io.Discard, in)
-		return err
-	}
-}
-
-// oneShot runs a call in the directory it is given, recording where.
-func (f *fake) oneShot(words []string) play {
-	return func(context.Context, io.Reader, io.Writer, io.Writer) error {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		f.record(append([]string{"run in", words[4]}, words[5:]...)...)
-		if f.exitCode != 0 {
-			return exitError(f.exitCode)
-		}
-		return nil
-	}
-}
-
-// forward carries a Net relay's forward until the relay stops it.
-func (f *fake) forward(port string) play {
-	return func(ctx context.Context, _ io.Reader, out, _ io.Writer) error {
-		f.mu.Lock()
-		f.record("forward", port)
-		fails := f.forwardFails
-		f.mu.Unlock()
-		if fails {
-			return exitError(sshFailed)
-		}
-		_, _ = fmt.Fprintln(out, "hermod-net-ready")
+	fw := forwarding{done: make(chan struct{})}
+	go func() {
+		defer close(fw.done)
 		<-ctx.Done()
-		return nil
-	}
+	}()
+	return fw, nil
+}
+
+type forwarding struct{ done chan struct{} }
+
+func (f forwarding) Wait() error {
+	<-f.done
+	return nil
+}
+
+// Run plays a run once in the directory it is given, recording where, and
+// ends with the fake's exit code.
+func (f *fake) Run(_ context.Context, dir string, args []string, _ workspace.Streams) (workspace.Exit, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record(append([]string{"run in", dir}, args...)...)
+	return workspace.Exit{Code: f.exitCode}, nil
 }
 
 // joinStdio plays one command of a joined stdio: a terminal ends as the fake

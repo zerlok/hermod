@@ -90,10 +90,17 @@ func ioSubject(t *testing.T, locks string) subject {
 
 func netSubject(t *testing.T, locks string) subject {
 	drop := make(chan struct{})
-	ex := &fakeExec{answer: func([]string) script { return droppable(readyLine+"\n", drop) }}
+	ex := &fakeForwards{run: func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-drop:
+			return errFake
+		}
+	}}
 	return subject{
 		drop:    func() { drop <- struct{}{} },
-		relay:   NewNet(ex, locks, "hermod-net", "prod-box", 45001, "127.0.0.1:1", nil),
+		relay:   NewNet(ex, locks, "hermod-net", 45001, "127.0.0.1:1", nil),
 		changes: ex.commands,
 		state: func(t *testing.T) State {
 			held, err := leased(locks, "hermod-net")
@@ -111,8 +118,7 @@ func netSubject(t *testing.T, locks string) subject {
 	}
 }
 
-var netForward = []string{"ssh", "-o", "ControlPath=none", "-o", "ExitOnForwardFailure=yes",
-	"-R", "45001:127.0.0.1:PORT", "prod-box", "sh -c 'echo " + readyLine + " && exec cat >/dev/null'"}
+var netForward = []string{"forward", "45001"}
 
 func TestStates(t *testing.T) {
 	var (
