@@ -160,10 +160,10 @@ otherwise change Claude's session name.
 - **THEN** the argv carries no `--name` that the caller did not pass
 
 ### Requirement: Claude and its adapter start without a shell
-Hermod SHALL start Claude on the remote as its own argv and variables, with no shell script in front, every path
-in the argv resolved before the start. `claude-agent-acp` SHALL be given `CLAUDE_CODE_EXECUTABLE`, found where it
-starts: the value the remote's environment sets, else the path of the `claude` the remote's shell finds; a script
-that takes no input finds it and replaces itself with the adapter, so no shell stays in front of it.
+Hermod SHALL start Claude and `claude-agent-acp` on the remote with no shell left running in front of them, every
+path in their arguments resolved before the start. `claude-agent-acp` SHALL be given `CLAUDE_CODE_EXECUTABLE`,
+found on the remote: the value the remote's environment sets, else the path of the `claude` the remote's shell
+finds.
 
 #### Scenario: Adapter finds the remote's Claude
 - **WHEN** the adapter starts on a remote whose environment sets no `CLAUDE_CODE_EXECUTABLE`
@@ -229,8 +229,8 @@ with a worker. Hermod SHALL then exit at once, so the program that started it ne
 
 ### Requirement: Each workspace's chats run in one adapter
 `hermod air acp` SHALL hold the client's one ACP connection for every chat of every project, and run each
-project's chats in one ACP adapter on the remote: a worker of the workspace the chat's directory belongs to, its
-stdio a line stream. A request that opens a new chat (`session/new`) SHALL be routed by the directory it names,
+project's chats in one ACP adapter on the remote: a worker of the workspace the chat's directory belongs to, whose
+stdin stays open while no client is attached. A request that opens a new chat (`session/new`) SHALL be routed by the directory it names,
 attaching that workspace and starting its adapter when none runs; every later message of the chat, and a request
 that opens it again (`session/load`, `session/resume`), SHALL be routed by the chat's session ID to the same
 adapter. Every message SHALL reach the adapter
@@ -295,14 +295,17 @@ that is rejected SHALL be logged and dropped.
 - **THEN** every adapter started for it receives `initialize` with `_meta.jetbrains.air` as Air sent it
 
 ### Requirement: Hermod answers what names no chat
-`hermod air acp` SHALL answer `initialize` itself, from the agent, and `session/list` from the agent
-program on the remote, with no adapter. It SHALL remove the `fs` and `terminal` client capabilities from
-`initialize`, so the agent reads, writes and runs everything on the remote, and SHALL send that `initialize` first
-to every adapter it starts. A `$/cancel_request` SHALL reach the adapter that holds the cancelled request.
+`hermod air acp` SHALL answer `initialize` and `session/list` through one adapter started in the remote user's
+home, which serves no project: `initialize` with that adapter's handshake, and `session/list` with the
+conversations the agent program on the remote has in the directory. Neither SHALL attach a workspace. It SHALL
+remove the `fs` and `terminal` client capabilities from `initialize`, so the agent reads, writes and runs
+everything on the remote, and SHALL send that `initialize` first to every project's adapter it starts; a project's
+adapter that offers less than the handshake Air was given SHALL be refused. A `$/cancel_request` SHALL reach the
+adapter that holds the cancelled request.
 
 #### Scenario: Connection answered without an adapter
 - **WHEN** Air sends `initialize` and no chat is open
-- **THEN** Air receives the answer and no adapter is started
+- **THEN** Air receives the answer and no workspace is attached
 
 #### Scenario: Client capabilities removed
 - **WHEN** Air's `initialize` declares the `fs` and `terminal` capabilities
@@ -312,6 +315,10 @@ to every adapter it starts. A `$/cancel_request` SHALL reach the adapter that ho
 - **WHEN** a chat opens in a project whose adapter is not running
 - **THEN** the adapter is started and receives Air's `initialize` before the request that opens the chat, and Air
   does not receive the adapter's answer to it
+
+#### Scenario: A project's adapter offers less
+- **WHEN** a project's adapter answers `initialize` with less than the handshake Air was given
+- **THEN** the request that needed it gets an error, and the adapter is closed
 
 #### Scenario: Chats listed from the remote
 - **WHEN** Air sends `session/list` for a project directory
@@ -324,9 +331,9 @@ to every adapter it starts. A `$/cancel_request` SHALL reach the adapter that ho
 
 ### Requirement: A chat Hermod does not hold is found in the agent program
 `hermod air acp` SHALL ask the agent program on the remote for the directory and state of a chat that no attached
-workspace holds when `session/close`, `_session/archive`, `session/load` or `session/resume` names it, attach the
-workspace of that directory, and handle the request as for a chat it holds. A chat the agent program does not have
-SHALL be answered to Air as an error, and `hermod air acp` SHALL go on serving every other chat.
+workspace holds when `session/close`, `_session/archive` or `session/resume` names it, attach the workspace of that
+directory, and handle the request as for a chat it holds. A chat the agent program does not have SHALL be answered
+to Air as an error, and `hermod air acp` SHALL go on serving every other chat.
 
 #### Scenario: Reopened after a restart
 - **WHEN** a new `hermod air acp` receives `session/resume` for a chat that runs on the remote
@@ -335,6 +342,24 @@ SHALL be answered to Air as an error, and `hermod air acp` SHALL go on serving e
 #### Scenario: Unknown chat
 - **WHEN** Air names a chat that the agent program on the remote does not have
 - **THEN** Air receives an error for that request, and `hermod air acp` keeps running
+
+### Requirement: A load attaches nothing
+Hermod SHALL answer `session/load` through the adapter in the remote user's home, with its paths mapped, and SHALL
+NOT attach the chat's workspace for it: Air sends it to show a chat's history, and drops a chat it imports without a
+`session/close`. Once the load is answered, Hermod SHALL close the chat in that adapter, so a chat never
+runs in two adapters. When Air then sends a request that the agent must act on, such as a prompt, Hermod SHALL
+attach the chat's workspace, resume the chat in its project's adapter first, and pass the request on only once the
+resume is answered. A `session/close` of a loaded chat SHALL be answered as for any hidden chat, and an
+`_session/archive` SHALL reach the home adapter.
+
+#### Scenario: An imported chat dropped without a close
+- **WHEN** Air loads a chat and then shows another chat in its view, sending nothing for the first
+- **THEN** no workspace was attached for the load, and nothing of the project is kept attached for it
+
+#### Scenario: First prompt after a load
+- **WHEN** Air sends a prompt to a chat it loaded
+- **THEN** the chat's workspace is attached, the chat is resumed in its project's adapter, and the prompt reaches
+  that adapter after the resume is answered
 
 ### Requirement: A closed tab leaves its chat running
 `session/close`, which Air sends for every closed tab and for every open chat at an IDE quit, SHALL be answered by
@@ -373,20 +398,31 @@ SHALL detach the workspace and the adapter keeps running.
 - **THEN** the archive reaches the adapter, the chat's agent stops, the adapter is closed, and the workspace's
   relays are released
 
+#### Scenario: Marked done with the tab open
+- **WHEN** Air marks done the only shown chat of a project with its tab open, sending `session/close` and then
+  `_session/archive`
+- **THEN** the archive reaches an adapter that runs the chat, and the chat's agent stops
+
 #### Scenario: Marked done while another conversation runs
 - **WHEN** Air marks done the only shown chat of a project whose other chat runs hidden
 - **THEN** the chat's agent stops, the workspace is detached, and the adapter keeps running
 
 ### Requirement: Each connection numbers its own requests
 Every request Hermod sends, on the client's connection or on an adapter's, SHALL carry an ID Hermod numbers on that
-connection, and its answer SHALL reach the side that asked under the ID that side sent. A cancel SHALL follow its
-request to the next connection under that connection's ID. A request whose adapter is detached before it is
-answered SHALL be forgotten.
+connection, and its answer SHALL reach the side that asked under the ID that side sent. Requests to Air SHALL be
+numbered from 1, since Air shows no request under an ID far beyond its own count. Requests to an adapter SHALL be
+numbered so that an answer to an earlier connection's request, which the adapter's stream may still deliver, matches
+none of the current connection's. A cancel SHALL follow its request to the next connection under that connection's
+ID. A request whose adapter is detached before it is answered SHALL be forgotten.
 
 #### Scenario: Two adapters use the same ID
 - **WHEN** the adapters of two projects each send `session/request_permission` with ID 0
 - **THEN** Air receives two requests with different IDs, and each answer reaches the adapter that asked, under
   ID 0
+
+#### Scenario: First question numbered from 1
+- **WHEN** the first request Hermod sends Air on a new connection is an adapter's `session/request_permission`
+- **THEN** Air receives it under ID 1
 
 #### Scenario: A prompt answered under the client's ID
 - **WHEN** Air sends a prompt with ID 7

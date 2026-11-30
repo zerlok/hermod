@@ -79,7 +79,7 @@ remote alone:
 | Remote session | Name |
 |---|---|
 | a conversation | `hermod-<key>`, the key being the conversation's ID |
-| a workspace's ACP adapter | `hermod-acp-<workspace>` |
+| a workspace's ACP adapter | `hermod-acp-<workspace>`, the workspace's name without its `hermod-` prefix |
 | a plain `hermod attach` | its resolved name, unchanged |
 
 Each SHALL carry the session options `@hermod-workspace`, naming the workspace it belongs to, and `@hermod-origin`,
@@ -94,7 +94,7 @@ be left out.
 
 #### Scenario: One adapter name per workspace
 - **WHEN** two chats are opened in the same project
-- **THEN** one tmux session named `hermod-acp-<workspace>` runs on the remote for that project's workspace
+- **THEN** one tmux session for the adapter of that project's workspace runs on the remote
 
 #### Scenario: Origin from the environment
 - **WHEN** `HERMOD_ORIGIN=build box #1` is set

@@ -3,7 +3,7 @@
 ### Requirement: A path map is a set of root pairs
 A path map SHALL hold (local root, remote root) pairs of absolute roots and SHALL map a path in either direction by
 the pair whose root is the longest prefix of the path at a path-segment boundary. A path under no root SHALL be left
-unchanged. The map SHALL know nothing about Claude or Air.
+unchanged.
 
 #### Scenario: Longest prefix wins
 - **WHEN** the map holds `/home/me/dev → /home/u/dev` and `/home/me/dev/api-wt → /home/u/dev/api-wt` and maps `/home/me/dev/api-wt/main.go` to the remote

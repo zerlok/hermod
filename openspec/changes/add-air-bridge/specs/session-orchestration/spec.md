@@ -33,7 +33,7 @@ the requirement "Suspend or release keyed on the workspace's workers" specifies.
 When a process gives up its leases on a workspace's relays, Hermod SHALL read the workspace's workers on the remote
 and decide from them alone. While any worker of the workspace exists, or the workers cannot be read, every lease
 SHALL be suspended: a relay whose last lease is suspended stays and holds what arrives at either end, except a Net
-relay, which is removed ([Leases](../../../../../docs/ARCHITECTURE.md#leases)), and a file relay is paused as the
+relay, which is removed since nothing can hold calls for it, and a file relay is paused as the
 `file-sync` capability specifies. With no worker left, every lease SHALL be released: a relay whose last lease is
 released is removed, and a file relay is flushed first. A relay on which another process still holds a lease SHALL
 be left as it is. No other signal (exit codes, timers, the state of an agent's conversation, or
@@ -106,10 +106,9 @@ reflects the true identity, sync state and workers.
 
 ### Requirement: Relays are shared through leases
 Each process using a relay SHALL hold a lease on it for as long as it uses it, so several sessions of one workspace
-share its relays. A lease SHALL be held by the operating system for the live process, so a process that ends,
-including one that is killed, SHALL hold no lease and leave nothing to clean up. A process giving up its lease SHALL
-say whether it suspends or releases it, and the relay SHALL act on that only when it was the last lease; otherwise
-the relay SHALL be left as it is.
+share its relays. A process that ends, including one that is killed, SHALL hold no lease and leave nothing to clean
+up. A process giving up its lease SHALL say whether it suspends or releases it, and the relay SHALL act on that
+only when it was the last lease; otherwise the relay SHALL be left as it is.
 
 #### Scenario: Two sessions share one relay
 - **WHEN** two sessions in one project use the same file relay and the first detaches

@@ -53,19 +53,60 @@ still uses SHALL NOT be paused or closed.
 - **WHEN** a process releases a file relay that another Hermod process still uses
 - **THEN** the relay keeps syncing
 
+### Requirement: Sync-status queries are read-only probes
+Querying a file relay's status (whether its Mutagen session exists, and whether it is paused) SHALL be a read-only
+probe that never changes sync state, and SHALL run even under dry-run. The probe SHALL report a session as absent
+only when Mutagen positively reports that no such session exists; a probe that fails for any other reason, such as
+a Mutagen daemon not yet ready or a dropped connection, SHALL be surfaced as an error, and opening the relay SHALL
+then fail rather than create a second session over one that may exist.
+
+#### Scenario: Status query does not change state
+- **WHEN** a file relay's status is queried
+- **THEN** the true current sync state is reported
+- **AND** the query does not create, pause, resume, or terminate any session
+
+#### Scenario: Ambiguous probe failure is not read as absent
+- **WHEN** a file relay is opened and its status probe fails for a reason other than the session being absent
+- **THEN** the open fails with that error
+- **AND** no new Mutagen session is created
+
 ## ADDED Requirements
+
+### Requirement: Both roots exist before the session is created
+When opening a file relay creates its Mutagen session, Hermod SHALL first create the remote root and the local
+root, with any missing parent directories, since Mutagen creates a sync root but not its parents and a root whose
+parent is missing stalls the initial sync. Creating them SHALL obey dry-run. A relay that is resumed or used as it
+is SHALL NOT create them again.
+
+#### Scenario: Missing remote parent created before sync
+- **WHEN** a file relay is opened for the first time and the remote root's parent directory does not exist
+- **THEN** the remote root and its missing parents are created before the Mutagen session
+- **AND** the initial sync completes, and the worker starts in the remote root rather than the remote user's home
+
+#### Scenario: Resume does not create the roots
+- **WHEN** a file relay whose Mutagen session exists is opened
+- **THEN** no directory is created
+
+#### Scenario: Creating the roots obeys dry-run
+- **WHEN** a file relay would be created under dry-run
+- **THEN** the commands that create the roots are printed and not run
 
 ### Requirement: A file relay belongs to one remote
 A file relay SHALL be identified by its remote and its two ends, and nothing else: not the worker, the agent, or
-what the files are. Its Mutagen session's name SHALL carry the remote, and its labels SHALL carry the remote and the
-workspace it belongs to, so one project attached to two remotes has a relay to each, and any session that needs the
-same two ends on the same remote finds the same relay. Mutagen sessions made under earlier, path-only names SHALL NOT
-be resumed; Hermod SHALL list them and SHALL leave terminating them to the user.
+what the files are. Its Mutagen session's name SHALL be short and tell it apart from every other relay of another
+remote or other ends, and its labels SHALL carry the remote and the workspace it belongs to, so one project attached
+to two remotes has a relay to each, and any session that needs the same two ends on the same remote finds the same
+relay. Mutagen sessions made under earlier, path-only names SHALL NOT be resumed or terminated: they are left to the
+user.
 
 #### Scenario: Same project on two remotes
 - **WHEN** one project is attached to `box-a` and then to `box-b`
-- **THEN** each remote has its own file relay, named after that remote
+- **THEN** each remote has its own file relay
 - **AND** attaching to `box-b` never resumes the relay to `box-a`
+
+#### Scenario: Two projects of one base name
+- **WHEN** `~/a/api` and `~/b/api` are both attached to `box-a`
+- **THEN** each has its own file relay
 
 #### Scenario: Two sessions need the same ends
 - **WHEN** two sessions on one remote need the same local and remote directories joined
@@ -73,7 +114,7 @@ be resumed; Hermod SHALL list them and SHALL leave terminating them to the user.
 
 #### Scenario: Session under an earlier name
 - **WHEN** a Mutagen session named after the project path alone exists
-- **THEN** Hermod lists it and neither resumes nor terminates it
+- **THEN** Hermod neither resumes nor terminates it
 
 ### Requirement: Mutagen is the registry of synced roots
 Hermod SHALL read which local roots are synced to a remote, and to which remote paths, from the endpoints of the

@@ -113,6 +113,8 @@ chats of all its open projects; the adapter runs one `claude` per chat. A chat n
 in one sequence across projects. The adapter numbers its own requests (`session/request_permission`) from 0, in one
 sequence across its chats, and Air answers under the same ID. Two adapters therefore send the same IDs; the count
 past the first request, and two adapters side by side, were seen with a test client in place of Air.
+Air shows no request under an ID far beyond such a count, such as one from a random start: the permission
+dialog or form it asks for never appears.
 
 | Air action            | ACP request, Air → adapter                                     | The chat's `claude` gets       |
 |-----------------------|----------------------------------------------------------------|--------------------------------|
@@ -142,8 +144,7 @@ past the first request, and two adapters side by side, were seen with a test cli
   terminal, is imported: Air sends `session/load` and replays the history. When another chat takes the same view,
   Air logs "last presentation lease dropped… runtime is released" and sends nothing, so the adapter keeps the
   chat's `claude` running. Hermod has the home adapter answer a load and close the chat at once, and attaches the
-  project only for the chat's first prompt, resuming it there ([Claude's
-  connection](ARCHITECTURE.md#claudes-connection)).
+  project only for the chat's first prompt, resuming it there ([Chat](ARCHITECTURE.md#chat-hermod-air-acp)).
 - Air polls `session/list` every 60 s for each open project directory, all on the IDE's one connection. It also
   sends `_session/list/subscribe` for each, every 5 minutes; an adapter that answers "method not found" gets the
   poll alone.
@@ -383,7 +384,7 @@ Each local Hermod holds a lease on every relay its session uses. When it detache
 relay: suspended, Disconnected, while a worker of the workspace remains on the remote (or the workers cannot be
 read), and flushed and removed when none does ([Leases](ARCHITECTURE.md#leases), [Detach](ARCHITECTURE.md#detach)).
 A detached conversation keeps working with its relays Disconnected; its edits arrive on the next attach. Why a
-lease is a file lock is in the [design](../openspec/changes/add-air-bridge/design.md#leases-are-file-locks).
+lease is a file lock is in [Leases](ARCHITECTURE.md#leases).
 
 ### File, transcript and hook channels are not synchronized
 
