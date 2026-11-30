@@ -279,44 +279,48 @@ which holds what its process was started with ([A worker's directory](#a-workers
 
 ## Packages
 
-| Package     | Represents                                                                                  |
-|-------------|---------------------------------------------------------------------------------------------|
-| `cli`       | the process's interface: the only package that reads arguments, environment and streams, and that makes a root context |
-| `git`       | the developer's git facts, read-only                                                        |
-| `sshconfig` | the hosts a remote can be named by                                                          |
-| `acp`       | the ACP wire format: every message parsed in full into a type of its own, or rejected       |
-| `air`       | JetBrains Air's own facts: `acp.json`, the stand-in link, its hook endpoint, its own ACP messages |
-| `claude`    | Claude Code: its command line, files, settings and ACP adapter                              |
-| `session`   | [Session](#session): decides from the agent's and the worker's states                       |
-| `proxy`     | [Proxy](#proxy): between an ACP client and an agent, routing each chat                       |
-| `workspace` | [Workspace](#workspace): the only package that puts relays and workers together, and names them |
-| `relay`     | [Relay](#relay) and its [leases](#leases)                                                   |
-| `worker`    | [Worker](#worker): a tmux session's lifecycle                                               |
-| `agent`     | [Agent](#agent): the contract an agent program offers                                       |
-| `shell`     | [Workstation](#workstation): where a command runs (local, ssh, login, tmux) and how (real or dry run); the only package that starts a process |
-| `pathmap`   | the map between local and remote paths, on strings and JSON                                 |
-| `serder`    | values as bytes and back                                                                    |
-| `fsm`       | the state pattern                                                                           |
-| `envs`      | variables as `KEY=VALUE` pairs                                                              |
-| `secret`    | a value that must not be printed                                                            |
+Each group of the [dependencies](#package-dependencies) is a directory: `cmd/`, `internal/adapters/`, and
+`internal/core/` with `application/`, `domain/` and `foundation/` under it.
+
+| Package     | Group       | Represents                                                                       |
+|-------------|-------------|----------------------------------------------------------------------------------|
+| `cmd`       | —           | the commands and the composition root: the only package that reads arguments, environment and streams, makes a root context and builds the adapters |
+| `git`       | adapters    | the developer's git facts, read-only                                             |
+| `sshconfig` | adapters    | the hosts a remote can be named by                                               |
+| `acp`       | adapters    | the ACP wire format: every message parsed in full into a type of its own, or rejected |
+| `air`       | adapters    | JetBrains Air's own facts: `acp.json`, the stand-in link, its hook endpoint, its own ACP messages |
+| `claude`    | adapters    | Claude Code: its command line, files, settings and ACP adapter                   |
+| `shell`     | adapters    | [Workstation](#workstation): where a command runs (local, ssh, login, tmux) and how (real or dry run); the only package that starts a process |
+| `session`   | application | [Session](#session): decides from the agent's and the worker's states            |
+| `proxy`     | application | [Proxy](#proxy): between an ACP client and an agent, routing each chat           |
+| `workspace` | domain      | [Workspace](#workspace): the only package that puts relays and workers together, and names them |
+| `relay`     | domain      | [Relay](#relay) and its [leases](#leases)                                        |
+| `worker`    | domain      | [Worker](#worker): a tmux session's lifecycle                                    |
+| `agent`     | domain      | [Agent](#agent): the contract an agent program offers                            |
+| `pathmap`   | foundation  | the map between local and remote paths, on strings and JSON                      |
+| `serder`    | foundation  | values as bytes and back                                                         |
+| `fsm`       | foundation  | the state pattern                                                                |
+| `envs`      | foundation  | variables as `KEY=VALUE` pairs                                                   |
+| `secret`    | foundation  | a value that must not be printed                                                 |
 
 ### Package dependencies
 
-An **adapter** imports the **core**, and the core imports no adapter: where the core needs an adapter's work, it
-declares an interface and the adapter implements it. Inside the core a package imports only its own layer or a
-lower one. The **domain** layer holds the components, the **application** layer drives them for one command, and
-the **foundation** is what they are built on. `proxy` imports nothing of Hermod's but `fsm`: what it routes to is
-the agent it is handed.
+`cmd` builds everything and imports anything; nothing imports it but `main.go`. An **adapter** imports the
+**core**, and the core imports no adapter: where the core needs an adapter's work, it declares an interface and the
+adapter implements it. Inside the core a package imports only its own layer or a lower one. The **domain** layer
+holds the components, the **application** layer drives them for one command, and the **foundation** is what they
+are built on. `proxy` imports nothing of Hermod's but `fsm`: what it routes to is the agent it is handed.
 
 ```mermaid
 flowchart TD
+    cmd
     subgraph adapters["Adapters"]
-        cli
         git
         acp
         air
         claude
         sshconfig
+        shell
     end
     subgraph core["Core"]
         subgraph app["Application"]
@@ -330,7 +334,6 @@ flowchart TD
             agent
         end
         subgraph foundation["Foundation"]
-            shell
             envs
             secret
             pathmap
@@ -338,13 +341,13 @@ flowchart TD
             fsm
         end
     end
-    cli --> git
-    cli --> acp
-    cli --> air
-    cli --> claude
-    cli --> sshconfig
-    cli --> session
-    cli --> proxy
+    cmd --> git
+    cmd --> acp
+    cmd --> air
+    cmd --> claude
+    cmd --> sshconfig
+    cmd --> session
+    cmd --> proxy
     acp --> proxy
     air --> acp
     claude --> acp
@@ -562,7 +565,7 @@ sequenceDiagram
 
 ### Shutdown
 
-`cli` makes the two contexts every command runs and tears down under; every context below it is derived from one
+`cmd` makes the two contexts every command runs and tears down under; every context below it is derived from one
 it is handed.
 
 | Context  | Ends                                                                                   | Bounds                                     |
@@ -660,10 +663,10 @@ paths in their bodies, and forwards them with the client's current token.
 
 ## The command-line seam
 
-`cli` is the only package that reads the process: its arguments, its environment, its streams and the name it was
+`cmd` is the only package that reads the process: its arguments, its environment, its streams and the name it was
 started under. It resolves each value once, an argument winning over its variable, builds what the command needs,
 and calls one use case. Started as `claude`, the binary builds what `hermod attach -- claude ARGS…` builds. Nothing
-below `cli` reads the environment.
+below `cmd` reads the environment.
 
 Started as `claude`, stdout belongs to Claude's caller: all of Hermod's own output goes to stderr and to the
 [log](#names-and-tags).

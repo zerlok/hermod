@@ -1,0 +1,551 @@
+// Package session attaches a local client to a workspace on a remote. It
+// decides from states what to do for a pair of an agent's and a worker's
+// states. It reaches relays and workers only through workspace, and an agent
+// only through agent.Agent, whose operations the agent performs itself; a
+// start is handed the workspace's Host, so the agent runs and the workspace
+// hosts. Three calls take the same options: Attach runs a command in a worker,
+// Serve hosts a program that serves the caller over its stdio, as an agent's
+// ACP adapter does, and Run runs a command once. It keeps nothing past the
+// process.
+package session
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+
+	"github.com/zerlok/hermod/internal/adapters/shell"
+	"github.com/zerlok/hermod/internal/core/domain/agent"
+	"github.com/zerlok/hermod/internal/core/domain/workspace"
+	"github.com/zerlok/hermod/internal/core/foundation/envs"
+	"github.com/zerlok/hermod/internal/core/foundation/pathmap"
+	"github.com/zerlok/hermod/internal/core/foundation/secret"
+)
+
+// AttachRequest is what Attach, Serve or Run is asked, built from
+// AttachOptions. To Attach, its zero configuration runs Args as a
+// long-running process: in a worker of its own, with the project's FS relay
+// and the IO relay of the caller's terminal.
+type AttachRequest struct {
+	Remote workspace.Remote
+	Local  workspace.Local
+	Dir    string             // the local directory the session works in, absolute
+	Tree   workspace.Worktree // the linked git worktree Dir lies in; zero for none
+
+	// Args is the command, program first; none runs the remote user's login
+	// shell.
+	Args []string
+	// Name is the key of the worker of a command no agent runs. A
+	// conversation's worker is keyed by the conversation.
+	Name string
+	// Conversation is the agent's conversation Args run, nil for a command no
+	// agent runs.
+	Conversation *Conversation
+	// Places are the FS relays a start needs besides the project's, resolved
+	// once the workspace's path map is fixed.
+	Places []Place
+	// IsHook tells the client's hook endpoint by a hook's URL; nil aims no
+	// hook at the client.
+	IsHook func(u *url.URL) bool
+	// Forwards are the user's own Net relays, unfiltered.
+	Forwards []Forward
+
+	// ReadFile reads a file of the caller's workstation, which a start's
+	// arguments may name; nil reads none.
+	ReadFile func(name string) ([]byte, error)
+
+	Env      envs.Vars // the caller's environment, of which a worker gets only what its agent declares
+	Identity Identity
+	Streams  workspace.Streams
+
+	// Teardown starts the context of the detach that ends the session, or
+	// follows an open that failed.
+	Teardown workspace.Teardown
+
+	Log    *log.Logger // nil discards
+	Random io.Reader   // hook tokens and ports; nil is crypto/rand
+}
+
+// Conversation is an agent's conversation that an attach runs: the agent
+// looks it up and starts it, answering for the remote, and its worker is keyed
+// by its ID.
+type Conversation struct {
+	Agent agent.Agent
+	ID    string
+}
+
+// Server is a program that serves the caller over its stdio, one per
+// workspace: it runs in the workspace's server worker, in the workspace's
+// root, and the caller's Streams are joined to it as a line stream.
+type Server struct {
+	// Start starts the program on the host as the launch says, when no worker
+	// runs it.
+	Start func(ctx context.Context, host shell.Executor, launch agent.Launch) error
+	// Ready is sent, once the caller's Streams reach the program, whether
+	// Start started it: a program that already ran was not.
+	Ready chan<- bool
+	// Errors opens the log of what the program writes to its stderr, by its
+	// worker's key. nil, or a log that cannot be opened, leaves those lines
+	// to the request's Log.
+	Errors func(key workspace.Key) (io.WriteCloser, error)
+}
+
+// ErrServed is the cause a caller cancels the context of a server's attach
+// with once the program has nothing more to serve: the attach then ends the
+// program's worker instead of leaving it running.
+var ErrServed = errors.New("session: the server has nothing more to serve")
+
+// Place resolves the two ends of an FS relay a start needs, from the local
+// directory the session works in and the workspace's path map.
+type Place func(ctx context.Context, dir string, paths pathmap.Map) (pathmap.Place, error)
+
+// Forward is a Net relay of the user's own: calls to Port on the remote reach
+// Address on this workstation.
+type Forward struct {
+	Port    int
+	Address string // host:port
+}
+
+// Identity is the developer's git identity, which a worker commits as.
+type Identity struct {
+	Name  string
+	Email string
+}
+
+// vars are the identity as git reads it from the environment. Both author and
+// committer are set, since git derives the committer on its own and would
+// commit as the remote's user, or fail on a remote that has none.
+func (i Identity) vars() []envs.Var {
+	var pairs []envs.Var
+	if i.Name != "" {
+		pairs = append(pairs, envs.VarPlain("GIT_AUTHOR_NAME", i.Name), envs.VarPlain("GIT_COMMITTER_NAME", i.Name))
+	}
+	if i.Email != "" {
+		pairs = append(pairs, envs.VarPlain("GIT_AUTHOR_EMAIL", i.Email), envs.VarPlain("GIT_COMMITTER_EMAIL", i.Email))
+	}
+	return pairs
+}
+
+// record is the record of a worker that is given the developer's git
+// identity and nothing else.
+func (i Identity) record() workspace.Record {
+	return workspace.Record{Vars: envs.New(i.vars()...)}
+}
+
+func (r AttachRequest) logger() *log.Logger { return orDiscardLog(r.Log) }
+
+// orDiscardLog is l, or a logger that discards when l is nil.
+func orDiscardLog(l *log.Logger) *log.Logger {
+	if l == nil {
+		return log.New(io.Discard, "", 0)
+	}
+	return l
+}
+
+func (r AttachRequest) random() io.Reader {
+	if r.Random == nil {
+		return rand.Reader
+	}
+	return r.Random
+}
+
+// ExitStatus is the exit code of a program run on the remote in the caller's
+// place. The caller exits with it and adds nothing of its own, since its own
+// caller reads the program's output as if it had run the program.
+type ExitStatus int
+
+func (e ExitStatus) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+
+// The files of a hooked worker's directory that keep its Net relay's port,
+// its token and the routes its hooks call for as long as the worker exists:
+// its agent's settings carry the first two, and every session that attaches
+// it later serves the same ones.
+const (
+	portFile   = "hook-port"
+	tokenFile  = "hook-token"
+	routesFile = "hook-routes"
+)
+
+// Hook ports are drawn below Linux's default ephemeral range (32768–60999),
+// where outgoing connections would otherwise take them.
+const (
+	hookPortMin        = 10000
+	hookPortMax        = 32767
+	hookPortCandidates = 16
+)
+
+// Attach runs one session, as the request its options build says: it opens
+// the workspace the directory belongs to, reads the worker's and the agent's
+// states, decides from them, starts the worker when the decision says so,
+// attaches the client to it and detaches the workspace when the attach ends.
+// A detach that the client caused, by leaving, a signal or the worker's end,
+// returns nil, so the caller exits at once and nothing has to kill it.
+func Attach(ctx context.Context, opts ...AttachOption) error {
+	req := NewAttachRequest(opts...)
+	key, err := workerKey(req)
+	if err != nil {
+		return err
+	}
+	ws, err := workspace.Open(ctx, req.Remote, req.Local, req.Dir, req.Tree, req.Teardown)
+	if err != nil {
+		return err
+	}
+	for _, p := range ws.Nested() {
+		req.logger().Printf("workspace %s holds the workspace of %s, whose files are now carried twice", ws.Root(), p.Local)
+	}
+	err = run(ctx, req, ws, key)
+	return errors.Join(err, req.Teardown.Detach(ws))
+}
+
+// Serve hosts s for the caller, as the request its options build says: it
+// opens the workspace, starts the program unless its worker runs, joins the
+// caller's Streams to it, and detaches when the attach ends, ending the worker
+// too when the caller's context ended with ErrServed.
+func Serve(ctx context.Context, s Server, opts ...AttachOption) error {
+	req := NewAttachRequest(opts...)
+	ws, err := workspace.Open(ctx, req.Remote, req.Local, req.Dir, req.Tree, req.Teardown)
+	if err != nil {
+		return err
+	}
+	for _, p := range ws.Nested() {
+		req.logger().Printf("workspace %s holds the workspace of %s, whose files are now carried twice", ws.Root(), p.Local)
+	}
+	key, err := ws.AdapterKey()
+	if err == nil {
+		err = hostServer(ctx, req, s, ws, key)
+	}
+	if err == nil && errors.Is(context.Cause(ctx), ErrServed) {
+		endCtx, cancel := req.Teardown()
+		defer cancel()
+		return ws.Close(endCtx, key, req.Teardown)
+	}
+	return errors.Join(err, req.Teardown.Detach(ws))
+}
+
+// hostServer starts s in the worker of key as a line stream when none runs,
+// an Exited one removed first, and serves the caller's Streams until the
+// attach ends.
+func hostServer(ctx context.Context, req AttachRequest, s Server, ws *workspace.Workspace, key workspace.Key) error {
+	seen, err := ws.Look(ctx, key)
+	if err != nil {
+		return err
+	}
+	act, err := decide(states{worker: seen.State})
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	req.logger().Printf("server %s: %s", key, act)
+	started := false
+	err = carryOut(ctx, ws, key, act, func() error {
+		started = true
+		host := ws.Host(key, workspace.LineStream, identityRecord(req.Identity))
+		return s.Start(ctx, host, agent.Launch{Dir: remoteDir(ws, ws.Root()), Path: ws.PathMap().ToRemote, Env: req.Env})
+	})
+	if err != nil {
+		return err
+	}
+	streams := req.Streams
+	errs, closeErrs := serverErrors(req, s, key)
+	defer closeErrs()
+	streams.Err = errs
+	wait, err := ws.Join(ctx, key, workspace.LineStream, streams)
+	if err != nil {
+		return err
+	}
+	if s.Ready != nil {
+		select {
+		case s.Ready <- started:
+		case <-ctx.Done():
+		}
+	}
+	return left(ctx, wait())
+}
+
+// serverErrors is where the server of key writes its stderr, and how to close
+// it once its relay has stopped. A log that cannot be opened costs only
+// itself: the lines go to the request's log instead.
+func serverErrors(req AttachRequest, s Server, key workspace.Key) (io.Writer, func()) {
+	logger := req.logger()
+	if s.Errors == nil {
+		return logger.Writer(), func() {}
+	}
+	f, err := s.Errors(key)
+	if err != nil {
+		logger.Printf("server %s: %v", key, err)
+		return logger.Writer(), func() {}
+	}
+	return f, func() { _ = f.Close() }
+}
+
+// workerKey is the key of the request's worker: its conversation's, else the
+// name it was given.
+func workerKey(req AttachRequest) (workspace.Key, error) {
+	if req.Conversation != nil {
+		return workspace.ConversationKey(req.Conversation.ID)
+	}
+	return workspace.NewKey(req.Name)
+}
+
+// Run runs the command the request its options build names once on the
+// workspace's remote, with the caller's streams: no worker, and no relay is
+// made, connected or leased. A failure that carries the program's exit code
+// is that ExitStatus. The workspace is opened without relays, so its path map
+// only places the command in the project's remote directory.
+func Run(ctx context.Context, opts ...AttachOption) error {
+	req := NewAttachRequest(opts...)
+	ws, err := workspace.Open(ctx, req.Remote, req.Local, req.Dir, req.Tree, req.Teardown,
+		workspace.WithoutRelays(func(err error) {
+			req.logger().Printf("running outside the project's remote directory: %v", err)
+		}))
+	if err != nil {
+		return err
+	}
+	err = ws.Run(ctx, req.Dir, req.Args, req.Streams)
+	if err == nil {
+		return nil
+	}
+	// A negative code is a process a signal ended: there is no code to pass on.
+	if code, ok := shell.ExitCode(err); ok && code > 0 {
+		return ExitStatus(code)
+	}
+	return fmt.Errorf("run %q on %s: %w", req.Args, req.Remote.Host, err)
+}
+
+// run is a session on an opened workspace, up to the end of its attach.
+func run(ctx context.Context, req AttachRequest, ws *workspace.Workspace, key workspace.Key) error {
+	seen, err := ws.Look(ctx, key, portFile, tokenFile, routesFile)
+	if err != nil {
+		return err
+	}
+	st := states{worker: seen.State}
+	if req.Conversation != nil {
+		st.runsAgent = true
+		conv, err := req.Conversation.Agent.Lookup(ctx, req.Conversation.ID)
+		switch {
+		case errors.Is(err, agent.ErrUnknown):
+			// A conversation the program does not have has not started yet.
+			st.agent = agent.Stopped
+		case err != nil:
+			return err
+		default:
+			st.agent = conv.State
+		}
+	}
+	act, err := decide(st)
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	req.logger().Printf("worker %s: %s", key, act)
+
+	var aimed *hooks
+	err = carryOut(ctx, ws, key, act, func() error {
+		var err error
+		aimed, err = startWorker(ctx, req, ws, key)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if act == join && req.Conversation != nil {
+		aimed = rejoinHooks(req, ws, seen)
+	}
+	addNets(ctx, req, ws, aimed)
+	return left(ctx, ws.Attach(ctx, key, workspace.Terminal, req.Streams))
+}
+
+// carryOut carries out a decision on the worker of key: a join leaves it as it
+// runs, a replace ends it and then starts it with begin, and a start starts it
+// with begin.
+func carryOut(ctx context.Context, ws *workspace.Workspace, key workspace.Key, act action, begin func() error) error {
+	switch act {
+	case join:
+		return nil
+	case replace:
+		if err := ws.End(ctx, key); err != nil {
+			return err
+		}
+		return begin()
+	case start:
+		return begin()
+	}
+	return fmt.Errorf("session: unhandled action %s", act)
+}
+
+// left is nil for an attach that ended because the client left, the worker's
+// process ended or a signal stopped the session: those end a session as it is
+// meant to end. Any other reason is the attach's failure. A stopped session is
+// read from its context, not from the error: the signal also kills the
+// relays' processes, and the attach may return one of their failures instead.
+func left(ctx context.Context, err error) error {
+	if ctx.Err() != nil || errors.Is(err, workspace.ErrLeft) || errors.Is(err, workspace.ErrEnded) {
+		return nil
+	}
+	return err
+}
+
+// startWorker starts the worker of key in req.Dir on a terminal. It first adds
+// the FS relays of the request's Places, connected and flushed so what the
+// start needs there, such as a conversation's transcripts, is on the remote.
+// A conversation's agent then starts it on the workspace's Host, its hooks
+// aimed at the client and its files placed in the worker's directory; a
+// command no agent runs is executed on the Host as given. It returns the
+// hooks the agent's settings call, nil for none.
+func startWorker(ctx context.Context, req AttachRequest, ws *workspace.Workspace, key workspace.Key) (*hooks, error) {
+	for _, place := range req.Places {
+		p, err := place(ctx, req.Dir, ws.PathMap())
+		if err != nil {
+			return nil, err
+		}
+		if err := ws.AddFS(ctx, p); err != nil {
+			return nil, err
+		}
+	}
+	if req.Conversation == nil {
+		host := ws.Host(key, workspace.Terminal, identityRecord(req.Identity))
+		_, err := shell.Run(ctx, host, shell.WithArgs(req.Args...), shell.WithDir(ws.PathMap().ToRemote(req.Dir)))
+		return nil, err
+	}
+	client, err := clientOf(req, ws)
+	if err != nil {
+		return nil, err
+	}
+	a := newAimer(req, client, func() (workerHook, error) { return newWorkerHook(ctx, req, ws) })
+	var placed []workspace.File
+	place := func(name string, content secret.Token) string {
+		placed = append(placed, workspace.File{Name: name, Content: content})
+		return path.Join(key.Dir(req.Remote.Home), name)
+	}
+	host := ws.Host(key, workspace.Terminal, func() (workspace.Record, error) {
+		rec, err := a.record()
+		rec.Files = append(placed, rec.Files...)
+		return rec, err
+	})
+	if err := req.Conversation.Agent.Start(ctx, host, launch(req, ws, a.aim, place)); err != nil {
+		return nil, err
+	}
+	return a.aimed(), nil
+}
+
+// rejoinHooks are the hooks of a running worker its directory records, aimed
+// at the client's endpoint the caller's settings name now: the client's
+// address and token change with every run of the client, while the worker's
+// settings keep the port, token and routes they were started with. A worker
+// that records none, or settings that cannot be read now, run without the
+// hooks' Net relay.
+func rejoinHooks(req AttachRequest, ws *workspace.Workspace, seen workspace.Look) *hooks {
+	client, err := clientOf(req, ws)
+	if err != nil {
+		req.logger().Printf("no hooks: %v", err)
+		return nil
+	}
+	if client == nil {
+		return nil
+	}
+	rec, ok := readHook(seen)
+	if !ok {
+		req.logger().Printf("no hooks: %v", errNotRecorded)
+		return nil
+	}
+	return &hooks{recorded: rec, client: *client}
+}
+
+// errNotRecorded is a running worker whose directory records no hooks.
+var errNotRecorded = errors.New("the worker's directory records no hook port, token and routes")
+
+// launch is what the agent is given to start req's conversation in ws: the
+// caller's directory and paths as the remote has them, and the caller's files
+// read where the caller is.
+func launch(req AttachRequest, ws *workspace.Workspace, hook func(agent.Hook) (agent.Hook, bool), place func(string, secret.Token) string) agent.Launch {
+	return agent.Launch{
+		Args: req.Args, Dir: remoteDir(ws, req.Dir), Path: ws.PathMap().ToRemote, Read: req.readCallerFile,
+		Env: req.Env, Hook: hook, Place: place,
+	}
+}
+
+// remoteDir is the local directory dir where the workspace's remote has it.
+func remoteDir(ws *workspace.Workspace, dir string) string {
+	return ws.PathMap().ToRemote(path.Clean(dir))
+}
+
+// readCallerFile reads a file the caller's arguments name: a relative name is
+// under the directory the session works in.
+func (r AttachRequest) readCallerFile(name string) ([]byte, error) {
+	if r.ReadFile == nil {
+		return nil, fmt.Errorf("session: no reader of the caller's files for %s", name)
+	}
+	if !path.IsAbs(name) {
+		name = path.Join(r.Dir, name)
+	}
+	return r.ReadFile(name)
+}
+
+// identityRecord is the record of a worker given the developer's git
+// identity and nothing else, as a Host reads it.
+func identityRecord(id Identity) func() (workspace.Record, error) {
+	return func() (workspace.Record, error) { return id.record(), nil }
+}
+
+// readHook is the hook a look found recorded in the worker's directory.
+func readHook(seen workspace.Look) (recorded, bool) {
+	portFound, okPort := seen.File(portFile)
+	tokenFound, okToken := seen.File(tokenFile)
+	routesFound, okRoutes := seen.File(routesFile)
+	if !okPort || !okToken || !okRoutes {
+		return recorded{}, false
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(string(portFound.Content)))
+	token := secret.FromString(string(tokenFound.Content))
+	routes := strings.Fields(string(routesFound.Content))
+	if err != nil || port <= 0 || token.IsZero() || len(routes) == 0 {
+		return recorded{}, false
+	}
+	return recorded{workerHook: workerHook{port: port, token: token}, routes: routes}, true
+}
+
+// addNets adds the session's Net relays: the hooks' through their filter, and
+// the user's own. A relay that cannot be added costs only what it carries,
+// such as a port another process took on the remote: the session runs without
+// it, and the next session tries the same port again.
+func addNets(ctx context.Context, req AttachRequest, ws *workspace.Workspace, h *hooks) {
+	logger := req.logger()
+	if h != nil {
+		if err := ws.AddNet(ctx, h.port, h.client.address, h.filter(ws.PathMap())); err != nil {
+			logger.Printf("no hooks: remote port %d: %v", h.port, err)
+		}
+	}
+	for _, f := range req.Forwards {
+		if err := ws.AddNet(ctx, f.Port, f.Address, nil); err != nil {
+			logger.Printf("no relay from remote port %d to %s: %v", f.Port, f.Address, err)
+		}
+	}
+}
+
+// newWorkerHook picks the worker's hook port free on the remote and
+// generates its token.
+func newWorkerHook(ctx context.Context, req AttachRequest, ws *workspace.Workspace) (workerHook, error) {
+	raw := make([]byte, 2*hookPortCandidates)
+	if _, err := io.ReadFull(req.random(), raw); err != nil {
+		return workerHook{}, fmt.Errorf("pick hook ports: %w", err)
+	}
+	candidates := make([]int, hookPortCandidates)
+	for i := range candidates {
+		candidates[i] = hookPortMin + int(binary.BigEndian.Uint16(raw[2*i:]))%(hookPortMax-hookPortMin+1)
+	}
+	port, err := ws.FreePort(ctx, portFile, candidates)
+	if err != nil {
+		return workerHook{}, err
+	}
+	token, err := secret.NewToken(req.random())
+	if err != nil {
+		return workerHook{}, err
+	}
+	return workerHook{port: port, token: token}, nil
+}
