@@ -361,6 +361,8 @@ flowchart TD
     claude --> session
     claude --> proxy
     claude --> agent
+    claude --> shell
+    git --> shell
     session --> workspace
     session --> agent
     session -->|filter| relay
