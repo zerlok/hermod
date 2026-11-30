@@ -175,6 +175,33 @@ func (LoadSessionParams) Kind() proxy.Kind     { return proxy.Open }
 func (p LoadSessionParams) Chat() proxy.ChatID { return p.SessionID.chat() }
 func (p LoadSessionParams) Dir() proxy.Path    { return proxy.Path(p.Cwd) }
 
+// Replays reports whether msg is a session/load: an open that replays the
+// chat's history first.
+func Replays(msg proxy.Message) bool {
+	_, ok := msg.(message[LoadSessionParams])
+	return ok
+}
+
+// ResumeOf is the session/resume that opens the chat a session/load opened,
+// with the same directories and servers and no history replayed; ok is false
+// for any other message.
+func ResumeOf(load proxy.Message) (proxy.Message, bool) {
+	m, ok := load.(message[LoadSessionParams])
+	if !ok {
+		return nil, false
+	}
+	p := m.value
+	return message[ResumeSessionParams]{value: ResumeSessionParams{
+		SessionID: p.SessionID, Cwd: p.Cwd, AdditionalDirectories: p.AdditionalDirectories,
+		MCPServers: p.MCPServers, SystemPrompt: p.SystemPrompt, Extensible: p.Extensible,
+	}}, true
+}
+
+// CloseOf is the session/close that has the agent end the chat id.
+func CloseOf(id proxy.ChatID) proxy.Message {
+	return message[CloseSessionParams]{value: CloseSessionParams{ChatParams{SessionID: SessionID(id)}}}
+}
+
 // OpenedSession is what the answer to a session/load or a session/resume
 // holds: the chat's modes and options.
 type OpenedSession struct {

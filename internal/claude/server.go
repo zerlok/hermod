@@ -137,10 +137,13 @@ func (s Server) Connect(ctx context.Context) (proxy.Connection, error) {
 		fromProjects: make(chan proxy.Inbound),
 		forgets:      make(chan forget),
 		mapped:       make(chan mapped),
+		replayCalls:  make(chan replayCall),
 		done:         make(chan struct{}),
 		hellos:       map[proxy.Token]bool{},
 		lists:        map[proxy.Token]pathmap.Map{},
 		projects:     map[proxy.Path]*project{},
+		replays:      map[proxy.ChatID]*replay{},
+		replayAsked:  map[proxy.Token]*replay{},
 	}
 	go c.run(in, wait)
 	return c, nil
@@ -164,6 +167,7 @@ type connection struct {
 	fromProjects chan proxy.Inbound // what a project's adapter sent of no chat it holds
 	forgets      chan forget        // projects given up, or whose loop returned
 	mapped       chan mapped        // lists whose directory is mapped to the remote
+	replayCalls  chan replayCall    // what the loaded chats pass on to the home adapter
 	done         chan struct{}      // closed once the loop has returned
 
 	// The loop's own.
@@ -179,6 +183,12 @@ type connection struct {
 	mapping   int              // lists whose directory is being mapped
 	toProxy   []proxy.Inbound  // what In has not taken yet, in order
 	toHome    []proxy.Outbound // what the home adapter's Out has not taken yet, in order
+	// replays is the loaded chats whose notifications the home adapter sends,
+	// by ID, and replayAsked the requests they passed on to it, by token.
+	replays     map[proxy.ChatID]*replay
+	replayAsked map[proxy.Token]*replay
+	homeOut     bool // the home adapter's Out is closed
+	homeDone    bool // the home adapter's connection has ended
 }
 
 // find is a lookup of dir's project.
@@ -236,17 +246,17 @@ func (c *connection) run(stdin io.Closer, wait func() error) {
 	out := (<-chan proxy.Outbound)(c.out)
 	homeIn := c.home.In
 	ending := c.ctx.Done()
-	homeOutClosed, inClosed := false, false
+	inClosed := false
 	for {
-		if out == nil && c.mapping == 0 && len(c.toHome) == 0 && !homeOutClosed {
+		if out == nil && c.mapping == 0 && len(c.toHome) == 0 && !c.homeOut {
 			close(c.home.Out)
-			homeOutClosed = true
+			c.homeOut = true
 		}
 		if !inClosed && ending == nil && homeIn == nil && c.live == 0 && c.mapping == 0 && len(c.toProxy) == 0 {
 			close(c.in)
 			inClosed = true
 		}
-		if inClosed && homeOutClosed {
+		if inClosed && c.homeOut {
 			return
 		}
 		var (
@@ -261,7 +271,7 @@ func (c *connection) run(stdin io.Closer, wait func() error) {
 		} else {
 			fromHome = homeIn
 		}
-		if len(c.toHome) > 0 {
+		if len(c.toHome) > 0 && !c.homeOut {
 			toHome, nextHome = c.home.Out, c.toHome[0]
 		}
 		select {
@@ -279,6 +289,7 @@ func (c *connection) run(stdin io.Closer, wait func() error) {
 		case in, ok := <-fromHome:
 			if !ok {
 				homeIn = nil
+				c.homeGone()
 				go c.homeEnded(stdin, wait)
 				continue
 			}
@@ -299,6 +310,8 @@ func (c *connection) run(stdin io.Closer, wait func() error) {
 			c.attached(j.project.dir)
 		case dir := <-c.abandons:
 			c.attached(dir)
+		case rc := <-c.replayCalls:
+			c.replayCall(rc)
 		case in := <-c.fromProjects:
 			c.toProxy = append(c.toProxy, in)
 		case f := <-c.forgets:
@@ -380,10 +393,14 @@ func (c *connection) listMapped(m mapped) {
 	c.toHome = append(c.toHome, m.list)
 }
 
-// fromHome passes on what the home adapter sends: the answer to the hello,
-// whose handshake every project's adapter must cover, and a list's answer
-// mapped back.
+// fromHome passes on what the home adapter sends: what is of a loaded chat to
+// that chat, the answer to the hello, whose handshake every project's adapter
+// must cover, and a list's answer mapped back.
 func (c *connection) fromHome(in proxy.Inbound) {
+	if r := c.replayOf(in); r != nil {
+		c.toReplay(r, in)
+		return
+	}
 	if in.Answers != 0 {
 		hello := c.hellos[in.Answers]
 		paths, listed := c.lists[in.Answers]
@@ -403,6 +420,66 @@ func (c *connection) fromHome(in proxy.Inbound) {
 	c.toProxy = append(c.toProxy, in)
 }
 
+// replayOf is the loaded chat in is for: the one whose request it answers,
+// or the one a notification names. A request goes to the proxy, which
+// answers it on the connection.
+func (c *connection) replayOf(in proxy.Inbound) *replay {
+	if in.Answers != 0 {
+		r := c.replayAsked[in.Answers]
+		delete(c.replayAsked, in.Answers)
+		return r
+	}
+	if in.Request != 0 || in.Message == nil || in.Message.Chat() == "" {
+		return nil
+	}
+	return c.replays[in.Message.Chat()]
+}
+
+// toReplay hands r what the home adapter sent of it. The replay's loop never
+// blocks, so the wait is short; a replay that has returned takes nothing.
+func (c *connection) toReplay(r *replay, in proxy.Inbound) {
+	select {
+	case r.fromHome <- in:
+	case <-r.done:
+		if c.replays[r.id] == r {
+			delete(c.replays, r.id)
+		}
+	}
+}
+
+// replayCall does what a loaded chat asks: routes the home adapter's
+// notifications of it, or stops, and passes its request on, which fails once
+// the home adapter can take no more.
+func (c *connection) replayCall(rc replayCall) {
+	r := rc.replay
+	switch {
+	case rc.watch:
+		c.replays[r.id] = r
+	case rc.unwatch && c.replays[r.id] == r:
+		delete(c.replays, r.id)
+	}
+	if rc.out == nil {
+		return
+	}
+	o := *rc.out
+	if c.homeOut || c.homeDone {
+		c.toReplay(r, proxy.Inbound{Answers: o.Request, Err: errClosed})
+		return
+	}
+	c.replayAsked[o.Request] = r
+	c.toHome = append(c.toHome, o)
+}
+
+// homeGone fails what the loaded chats asked of the home adapter, whose
+// connection has ended.
+func (c *connection) homeGone() {
+	c.homeDone = true
+	for t, r := range c.replayAsked {
+		c.toReplay(r, proxy.Inbound{Answers: t, Err: errClosed})
+	}
+	clear(c.replayAsked)
+}
+
 // homeEnded waits for the home adapter once its connection has ended: its end
 // is the connection's.
 func (c *connection) homeEnded(stdin io.Closer, wait func() error) {
@@ -418,10 +495,22 @@ var errClosed = errors.New("claude: the connection is closed")
 
 // Chat is the Channel of the chat msg is for, in the project of its
 // directory: the one an open names, else the one the program says the chat
-// runs in. The project's adapter is attached when no chat of it is held; a
-// project given up while the chat joins it is attached anew.
+// runs in. A load is a replay, which the home adapter answers, and which
+// attaches the project only once the agent must act on the chat.
 func (c *connection) Chat(ctx context.Context, msg proxy.Message) (proxy.Channel, error) {
 	dir := msg.Dir()
+	if acp.Replays(msg) && dir != "" && msg.Chat() != "" {
+		paths, err := c.server.deps.paths(ctx, string(dir))
+		if err != nil {
+			return proxy.Channel{}, err
+		}
+		select {
+		case <-c.done:
+			return proxy.Channel{}, errClosed
+		default:
+		}
+		return c.newReplay(ctx, msg.Chat(), dir, paths).channel(), nil
+	}
 	if dir == "" || msg.Kind() != proxy.Open {
 		located, err := c.locate(ctx, msg.Chat())
 		if err != nil {
@@ -429,6 +518,13 @@ func (c *connection) Chat(ctx context.Context, msg proxy.Message) (proxy.Channel
 		}
 		dir = located
 	}
+	return c.projectChat(ctx, dir, msg.Chat())
+}
+
+// projectChat is the chat id, "" for one an open is to name, in dir's
+// project. The project's adapter is attached when no chat of it is held; a
+// project given up while the chat joins it is attached anew.
+func (c *connection) projectChat(ctx context.Context, dir proxy.Path, id proxy.ChatID) (proxy.Channel, error) {
 	for {
 		h, err := c.held(ctx, dir)
 		if err != nil {
@@ -440,7 +536,7 @@ func (c *connection) Chat(ctx context.Context, msg proxy.Message) (proxy.Channel
 				return proxy.Channel{}, err
 			}
 		}
-		ch, err := p.chat(ctx, msg.Chat())
+		ch, err := p.chat(ctx, id)
 		if !errors.Is(err, errGivenUp) {
 			return ch, err
 		}

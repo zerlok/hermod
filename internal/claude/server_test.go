@@ -199,12 +199,23 @@ func (w *world) note(line string) {
 	w.changed.Broadcast()
 }
 
-func (w *world) awaitAttach(line string) {
+// awaitAttach waits until the attaches have done line n times.
+func (w *world) awaitAttach(line string, n int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for !slices.Contains(w.attaches, line) {
+	for count(w.attaches, line) < n {
 		w.changed.Wait()
 	}
+}
+
+func count(lines []string, line string) int {
+	n := 0
+	for _, l := range lines {
+		if l == line {
+			n++
+		}
+	}
+	return n
 }
 
 // adapter is the adapter of dir, once its attach made it.
@@ -248,20 +259,22 @@ func (w *world) server() Server {
 		},
 		serve: func(ctx context.Context, srv session.Server, opts ...session.AttachOption) error {
 			req := session.NewAttachRequest(opts...)
-			w.note("attach " + req.Dir)
 			started := !w.running[req.Dir]
-			if started {
-				w.note("start")
-			}
 			hello := w.projects[req.Dir]
 			if hello == "" {
 				hello = homeHello
 			}
+			// The adapter is there before the attach is told of: a step that
+			// awaits the attach then reads this attach's adapter.
 			a := newPeer(req.Streams.Out, map[string]string{"initialize": hello})
 			w.mu.Lock()
 			w.adapters[req.Dir] = a
 			w.changed.Broadcast()
 			w.mu.Unlock()
+			w.note("attach " + req.Dir)
+			if started {
+				w.note("start")
+			}
 			go a.read(req.Streams.In)
 			if w.hold != nil {
 				<-w.hold
@@ -362,13 +375,31 @@ func TestServerChats(t *testing.T) {
 	type step struct {
 		air      func(a *peer)  // what Air does
 		adapter  func(ad *peer) // or what the project's adapter does
-		attaches []string       // the attach lines then awaited
+		home     func(h *peer)  // or what the home adapter does
+		attaches []string       // the attach lines then awaited, each once more than before
 		gets     []string       // the adapter's lines then awaited
+		homeGets []string       // the home adapter's lines then awaited
 		airGets  []string       // Air's lines then awaited
 		release  bool           // or the held attaches go on
 	}
 	ask := func(method, params string) func(*peer) { return func(a *peer) { a.ask(method, params) } }
 	answer := func(method, result string) func(*peer) { return func(p *peer) { p.answer(method, result) } }
+	const load = `{"sessionId":"s5","cwd":"/home/me/w","mcpServers":[]}`
+	loaded := []step{
+		{air: ask("session/load", load), homeGets: []string{`call session/load {"cwd":"/home/u/w","mcpServers":[],"sessionId":"s5"}`}},
+		{home: func(h *peer) {
+			h.note("session/update", `{"sessionId":"s5","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"edit","locations":[{"path":"/home/u/w/f.go"}]}}`)
+		}, airGets: []string{`note session/update {"sessionId":"s5","update":{"locations":[{"path":"/home/me/w/f.go"}],"sessionUpdate":"tool_call","title":"edit","toolCallId":"t1"}}`}},
+		{home: answer("session/load", `{}`), airGets: []string{`return 2 {}`}, homeGets: []string{`call session/close {"sessionId":"s5"}`}},
+		{home: answer("session/close", `{}`)},
+	}
+	const prompt = `{"sessionId":"s5","prompt":[]}`
+	resumed := []step{
+		{air: ask("session/prompt", prompt), attaches: []string{"attach /home/me/w", "start"},
+			gets: []string{`call session/resume {"cwd":"/home/u/w","mcpServers":[],"sessionId":"s5"}`, `call session/prompt {"prompt":[],"sessionId":"s5"}`}},
+		{adapter: answer("session/resume", `{}`)},
+		{adapter: answer("session/prompt", `{"stopReason":"end_turn"}`), airGets: []string{`return 3 {"stopReason":"end_turn"}`}},
+	}
 	opened := []step{
 		{air: ask("session/new", newChat), attaches: []string{"attach /home/me/w", "start"},
 			gets: []string{`call initialize {"clientCapabilities":{},"protocolVersion":1}`, `call session/new {"cwd":"/home/u/w","mcpServers":[]}`}},
@@ -438,14 +469,34 @@ func TestServerChats(t *testing.T) {
 			wantAdapter: []string{`call _session/archive {"sessionId":"s9"}`}},
 		{name: "two chats opened at once in one directory attach it once", hold: true, anyOrder: true, steps: []step{
 			{air: ask("session/new", newChat), attaches: []string{"attach /home/me/w", "start"}},
-			{air: ask("session/load", `{"sessionId":"s5","cwd":"/home/me/w","mcpServers":[]}`)},
+			{air: ask("session/resume", `{"sessionId":"s5","cwd":"/home/me/w"}`)},
 			{release: true, gets: []string{`call initialize {"clientCapabilities":{},"protocolVersion":1}`, `call session/new {"cwd":"/home/u/w","mcpServers":[]}`,
-				`call session/load {"cwd":"/home/u/w","mcpServers":[],"sessionId":"s5"}`}},
+				`call session/resume {"cwd":"/home/u/w","sessionId":"s5"}`}},
 			{adapter: answer("session/new", `{"sessionId":"s1"}`), airGets: []string{`return 2 {"sessionId":"s1"}`}},
-			{adapter: answer("session/load", `{}`), airGets: []string{`return 3 {}`}},
+			{adapter: answer("session/resume", `{}`), airGets: []string{`return 3 {}`}},
 		}, wantAttach: []string{"attach /home/me/w", "start", "detach /home/me/w"},
 			wantAdapter: []string{`call initialize {"clientCapabilities":{},"protocolVersion":1}`,
-				`call session/new {"cwd":"/home/u/w","mcpServers":[]}`, `call session/load {"cwd":"/home/u/w","mcpServers":[],"sessionId":"s5"}`}},
+				`call session/new {"cwd":"/home/u/w","mcpServers":[]}`, `call session/resume {"cwd":"/home/u/w","sessionId":"s5"}`}},
+		{name: "a load is replayed by the home adapter, which then closes the chat, and attaches nothing", steps: append(append([]step(nil), loaded...),
+			step{air: ask("session/close", `{"sessionId":"s5"}`), airGets: []string{`return 3 {}`}},
+		)},
+		{name: "a prompt to a loaded chat attaches the project and resumes the chat there first", steps: append(append([]step(nil), loaded...), resumed...),
+			wantAttach: []string{"attach /home/me/w", "start", "detach /home/me/w"},
+			wantAdapter: []string{`call initialize {"clientCapabilities":{},"protocolVersion":1}`,
+				`call session/resume {"cwd":"/home/u/w","mcpServers":[],"sessionId":"s5"}`, `call session/prompt {"prompt":[],"sessionId":"s5"}`}},
+		{name: "a loaded chat its project let go attaches it again for the next prompt", steps: append(append(append(append([]step(nil), loaded...), resumed...),
+			step{air: ask("session/close", `{"sessionId":"s5"}`), airGets: []string{`return 4 {}`}, attaches: []string{"detach /home/me/w"}},
+			step{air: ask("session/prompt", prompt), attaches: []string{"attach /home/me/w", "start"},
+				gets: []string{`call session/resume {"cwd":"/home/u/w","mcpServers":[],"sessionId":"s5"}`, `call session/prompt {"prompt":[],"sessionId":"s5"}`}}),
+			step{adapter: answer("session/resume", `{}`)},
+			step{adapter: answer("session/prompt", `{"stopReason":"end_turn"}`), airGets: []string{`return 5 {"stopReason":"end_turn"}`}},
+		), wantAttach: []string{"attach /home/me/w", "start", "detach /home/me/w", "attach /home/me/w", "start", "detach /home/me/w"},
+			wantAdapter: []string{`call initialize {"clientCapabilities":{},"protocolVersion":1}`,
+				`call session/resume {"cwd":"/home/u/w","mcpServers":[],"sessionId":"s5"}`, `call session/prompt {"prompt":[],"sessionId":"s5"}`}},
+		{name: "marking a loaded chat done reaches the home adapter, and attaches nothing", steps: append(append([]step(nil), loaded...),
+			step{air: ask("_session/archive", `{"sessionId":"s5"}`), homeGets: []string{`call _session/archive {"sessionId":"s5"}`}},
+			step{home: answer("_session/archive", `{}`), airGets: []string{`return 3 {}`}},
+		)},
 		{name: "a chat the program does not have fails", steps: []step{
 			{air: ask("_session/archive", `{"sessionId":"s9"}`), airGets: []string{"error 2 -32603"}},
 		}},
@@ -467,17 +518,21 @@ func TestServerChats(t *testing.T) {
 			a := w.serve()
 			connect(a)
 			var dir string
+			seen := map[string]int{}
 			for _, s := range tc.steps {
 				switch {
 				case s.air != nil:
 					s.air(a)
 				case s.adapter != nil:
 					s.adapter(w.adapter(dir))
+				case s.home != nil:
+					s.home(w.home)
 				case s.release:
 					close(w.hold)
 				}
 				for _, l := range s.attaches {
-					w.awaitAttach(l)
+					seen[l]++
+					w.awaitAttach(l, seen[l])
 					if d, ok := strings.CutPrefix(l, "attach "); ok {
 						dir = d
 					}
@@ -485,12 +540,14 @@ func TestServerChats(t *testing.T) {
 				if len(s.gets) > 0 {
 					w.adapter(dir).await(s.gets...)
 				}
+				w.home.await(s.homeGets...)
 				a.await(s.airGets...)
 			}
 			// Air goes, which detaches whatever is still attached.
 			_ = a.out.(io.Closer).Close()
-			if len(tc.wantAttach) > 0 {
-				w.awaitAttach(tc.wantAttach[len(tc.wantAttach)-1])
+			if n := len(tc.wantAttach); n > 0 {
+				last := tc.wantAttach[n-1]
+				w.awaitAttach(last, count(tc.wantAttach, last))
 			}
 			w.mu.Lock()
 			got := slices.Clone(w.attaches)

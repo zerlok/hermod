@@ -1049,6 +1049,19 @@ closed, the project asks the agent's `List` for its directory, mapped to the rem
 running there ends its adapter too: it cancels its attach with `session.ErrServed`, and the attach closes the
 worker as it detaches ([Close](#close)). The adapter's connection ending ends the project and every chat of it.
 
+A load (`acp.Replays`) asks for a chat's history, and needs none of the workspace: `Chat` answers it with a chat of
+the connection's own, which the home adapter replays, its paths mapped by the directory's path map as a list's
+are. The connection's loop routes the home adapter's answers to it, and its notifications by the chat's ID. Once
+the load is answered the chat has the home adapter close it, and is dormant once that close is answered: a chat
+never runs in both adapters. A dormant chat answers a hide itself, has a load replayed again and a close (mark
+done) answered by the home adapter, and attaches the project for anything else of a request: there it is resumed
+first (`acp.ResumeOf` the load), unless what it is attached for opens it, and runs as any other chat. A hide hands
+the chat back: it leaves the project, holding what comes until the project's chat has ended, and is dormant again.
+Air loads a chat it imports, one started outside it, and drops the chat without a `session/close` when another
+takes its view ([Air integration](air-integration.md#session-lifecycle)): a load that attached would keep the
+workspace until Air went away. Each such chat is a loop of its own, which never blocks, as the connection's loop
+hands it what the home adapter sent.
+
 Every message to an adapter is `Mapped` to the remote's paths, and every one to the client to the local ones, by
 the project's path map; the client's answer to an adapter's question is mapped back. Each project is one loop that
 waits, with `reflect.Select`, on the adapter's connection, every chat's `Out` and context, and new chats. It sends
@@ -1087,7 +1100,7 @@ gives comes back as any other.
 | `Connect` from the client | The proxy opens the agent's connection and passes the hello on to its `Channel`; the client gets the home adapter's own answer. A second `Connect`, or one the agent refuses, is answered with an error. |
 | `List` from the client | Passed on to the connection's `Channel`; the connection asks the home adapter for the directory mapped to the remote, and its answer comes back with the chats mapped back. |
 | `$/cancel_request` from either side | Never reaches the proxy: it ends the `Context` of the request it names, and the connection the request was passed on to cancels it there ([Request IDs](#request-ids)). |
-| `Open` | The proxy opens the chat it holds under the ID, or looks the chat's `Channel` up, which attaches the project when none is held; a chat that cannot be found answers the `Open` with an error. The message goes on the chat's `Channel`. |
+| `Open` | The proxy opens the chat it holds under the ID, or looks the chat's `Channel` up, which attaches the project when none is held; a chat that cannot be found answers the `Open` with an error. The message goes on the chat's `Channel`. A load is looked up as a chat of the connection's, which the home adapter replays and which attaches nothing until the agent must act on the chat. |
 | The answer to an `Open` | The chat is Open, held under the ID the answer names. When it was suspended meanwhile, the answer still goes to the client and the chat stays Suspended. A new chat whose open failed has no ID and cannot be reached: the proxy ends it. |
 | `Suspend` | The chat is Suspended, or stays Unopened when it was never opened. The message goes on the chat's `Channel`, and `claude` answers it without passing it to the adapter; a project whose chats the client shows none of is given up. |
 | `Close` | The chat is Closed and the proxy no longer holds it. The message goes on its chat's `Channel`, looked up as for an `Open` when the proxy holds none, and the adapter ends the chat. When it is answered, the chat ends, and a project left showing no chat is given up, its adapter ended when no conversation of its directory runs. |

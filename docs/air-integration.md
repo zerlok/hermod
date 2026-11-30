@@ -114,16 +114,17 @@ in one sequence across projects. The adapter numbers its own requests (`session/
 sequence across its chats, and Air answers under the same ID. Two adapters therefore send the same IDs; the count
 past the first request, and two adapters side by side, were seen with a test client in place of Air.
 
-| Air action         | ACP request, Air → adapter                                     | The chat's `claude` gets       |
-|--------------------|----------------------------------------------------------------|--------------------------------|
-| New chat           | `session/new`                                                  | started before any prompt      |
-| Reopen a chat      | `session/resume`                                               | started with `--resume=<uuid>` |
-| Rename             | `_session/rename`                                              | `rename_session` request       |
-| Change mode        | `session/set_config_option`                                    | `set_permission_mode` request  |
-| Close tabs         | `session/close` per chat                                       | `interrupt` request, stdin EOF |
-| Mark done          | `session/close` if open, then `_session/archive`               | only the close                 |
-| Reopen a done chat | `_session/unarchive`, then `session/resume`                    | as for a reopen                |
-| Quit the IDE       | `session/close` per open chat, then EOF and SIGTERM to adapter | as for a close                 |
+| Air action            | ACP request, Air → adapter                                     | The chat's `claude` gets       |
+|-----------------------|----------------------------------------------------------------|--------------------------------|
+| New chat              | `session/new`                                                  | started before any prompt      |
+| Reopen a chat         | `session/resume`                                               | started with `--resume=<uuid>` |
+| Open an imported chat | `session/load`, its history replayed                           | started with `--resume=<uuid>` |
+| Rename                | `_session/rename`                                              | `rename_session` request       |
+| Change mode           | `session/set_config_option`                                    | `set_permission_mode` request  |
+| Close tabs            | `session/close` per chat                                       | `interrupt` request, stdin EOF |
+| Mark done             | `session/close` if open, then `_session/archive`               | only the close                 |
+| Reopen a done chat    | `_session/unarchive`, then `session/resume`                    | as for a reopen                |
+| Quit the IDE          | `session/close` per open chat, then EOF and SIGTERM to adapter | as for a close                 |
 
 - **A close always ends the process the same way.** After stdin EOF the SDK waits 2 s, sends SIGTERM, and 5 s later
   SIGKILL. On an IDE quit the adapter exits right after the closes: it sends SIGTERM to every `claude` left and does
@@ -137,7 +138,15 @@ past the first request, and two adapters side by side, were seen with a test cli
 - **The IDE can vanish without a shutdown.** An adapter's ACP stream once stopped between two `session/list` polls
   with no EOF, signal or exit, and the next IDE run had a new process. What a running chat sees then was not
   observed.
-- Air polls `session/list` every 60 s for each open project directory, all on the IDE's one connection.
+- **An imported chat is dropped without a close.** A chat Air did not start, such as one started with `claude` in a
+  terminal, is imported: Air sends `session/load` and replays the history. When another chat takes the same view,
+  Air logs "last presentation lease dropped… runtime is released" and sends nothing, so the adapter keeps the
+  chat's `claude` running. Hermod has the home adapter answer a load and close the chat at once, and attaches the
+  project only for the chat's first prompt, resuming it there ([Claude's
+  connection](ARCHITECTURE.md#claudes-connection)).
+- Air polls `session/list` every 60 s for each open project directory, all on the IDE's one connection. It also
+  sends `_session/list/subscribe` for each, every 5 minutes; an adapter that answers "method not found" gets the
+  poll alone.
 
 Terminal mode's lifecycle is not observed yet.
 
