@@ -64,12 +64,14 @@ const (
 
 // pending is a request the router passed on, by the token it was sent under:
 // the side it went to, the side whose request it passes on and that request's
-// token, and what the answer does.
+// token, and what the answer does. A close keeps the client's request, which
+// is passed on again when its chat ends before answering it.
 type pending struct {
 	to, from *side
 	answers  Token
 	kind     callKind
 	chat     *chat
+	close    *Inbound
 }
 
 // chat is one chat the router holds, and what the client sees of it.
@@ -107,20 +109,24 @@ type router struct {
 	// finding holds what the client sent of a chat while its Channel is looked
 	// up, in order: it is routed once the Channel is found.
 	finding map[ChatID][]Inbound
-	found   chan found
-	lookups sync.WaitGroup
-	stopped chan struct{} // closed once the loop has returned
+	// reclosing is the client's closes passed on again, by the client's
+	// token: a close is passed on again once.
+	reclosing map[Token]bool
+	found     chan found
+	lookups   sync.WaitGroup
+	stopped   chan struct{} // closed once the loop has returned
 }
 
 func newRouter(req Request) *router {
 	return &router{
-		req:     req,
-		client:  &side{name: "client", ch: req.Client},
-		chats:   map[ChatID]*chat{},
-		pending: map[Token]pending{},
-		finding: map[ChatID][]Inbound{},
-		found:   make(chan found),
-		stopped: make(chan struct{}),
+		req:       req,
+		client:    &side{name: "client", ch: req.Client},
+		chats:     map[ChatID]*chat{},
+		pending:   map[Token]pending{},
+		finding:   map[ChatID][]Inbound{},
+		reclosing: map[Token]bool{},
+		found:     make(chan found),
+		stopped:   make(chan struct{}),
 	}
 }
 
@@ -322,7 +328,15 @@ func (r *router) pass(in Inbound, from, to *side, kind callKind, c *chat) {
 		return
 	}
 	t := NewToken()
-	r.pending[t] = pending{to: to, from: from, answers: in.Request, kind: kind, chat: c}
+	p := pending{to: to, from: from, answers: in.Request, kind: kind, chat: c}
+	if kind == closeCall && from == r.client {
+		if r.reclosing[in.Request] {
+			delete(r.reclosing, in.Request)
+		} else {
+			p.close = &in
+		}
+	}
+	r.pending[t] = p
 	to.send(Outbound{Message: in.Message, Context: in.Context, Request: t})
 }
 
@@ -398,6 +412,17 @@ func (r *router) find(in Inbound) {
 			}
 		}
 	})
+}
+
+// findAgain looks a client's message's chat up once more, after a lookup of
+// the chat already under way when there is one.
+func (r *router) findAgain(in Inbound) {
+	id := in.Message.Chat()
+	if queued, ok := r.finding[id]; ok && id != "" {
+		r.finding[id] = append(queued, in)
+		return
+	}
+	r.find(in)
 }
 
 // chatFound routes what a lookup was for, and what waited for it.
@@ -513,6 +538,13 @@ func (r *router) chatEnded(s *side) {
 	}
 	for t, p := range r.pending {
 		switch {
+		case p.to == s && p.close != nil:
+			// A close must reach the agent: the chat that ended before it was
+			// answered, such as one the agent let go as the client hid it,
+			// is found anew for it.
+			delete(r.pending, t)
+			r.reclosing[p.answers] = true
+			r.findAgain(*p.close)
 		case p.to == s:
 			delete(r.pending, t)
 			r.failOn(p.from, p.answers, fmt.Errorf("hermod: chat %q has ended", c.ctl.ID()))
@@ -539,6 +571,7 @@ func (r *router) fail(in Inbound, err error) {
 		r.req.Log.Printf("dropped a %s of chat %q: %v", in.Message.Kind(), in.Message.Chat(), err)
 		return
 	}
+	delete(r.reclosing, in.Request)
 	r.failOn(r.client, in.Request, err)
 }
 
