@@ -357,6 +357,34 @@ func TestPerHopIDs(t *testing.T) {
 	}
 }
 
+// TestConnNumbersAClientsRequests numbers the requests written to a client
+// from 1, as an adapter the client starts does.
+func TestConnNumbersAClientsRequests(t *testing.T) {
+	cases := []struct {
+		name string
+		asks int
+		want []string
+	}{
+		{"the first request", 1, []string{"1"}},
+		{"each after it", 3, []string{"1", "2", "3"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, adapter := dial(t, Client), dial(t, Agent)
+			var got []string
+			for i := range tc.asks {
+				adapter.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"fs/read_text_file","params":{"sessionId":"s1","path":"/p"}}`, i))
+				in := adapter.inbound(t)
+				client.ask(in.Context, in.Message)
+				got = append(got, frameOf(t, client.next(t)).ID.String())
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("request IDs %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestConnWritesInitializeAsGiven writes an initialize as it is given, to an
 // adapter as to a client: what it offers is its sender's to say.
 func TestConnWritesInitializeAsGiven(t *testing.T) {

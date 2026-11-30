@@ -1086,7 +1086,10 @@ Each connection numbers the requests it sends from a counter of its own, and mat
 passed to an adapter is a new request on the adapter's connection, under that connection's next ID, and an
 adapter's question is a new request on the client's connection. Two adapters that number their requests alike, as each adapter
 does from one counter across its chats ([Session lifecycle](air-integration.md#session-lifecycle)), therefore
-never meet on the client's connection, and nothing renumbers.
+never meet on the client's connection, and nothing renumbers. A connection to an adapter counts from a random start
+below 2^52: the adapter's line stream outlives each connection to it, and an answer to an earlier connection's
+request must match none of this one's. The client's connection counts from 1, as an adapter the client starts
+does: Air shows no question under an ID as large as a random start.
 
 A cancellation follows the request: the client's `$/cancel_request` ends the `Context` of the request it names,
 which the proxy passed on with the request, and the adapter's connection writes `$/cancel_request` under its own

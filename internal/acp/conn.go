@@ -94,6 +94,20 @@ type failure struct {
 	err error
 }
 
+// firstID is the ID before the first a connection to peer writes a request
+// under. An adapter's line stream outlives each connection to it, so an
+// answer to an earlier connection's request may arrive on this one: numbering
+// from a random start keeps it from matching one of ours. A client's
+// connection is its own, and is numbered from 1, as an adapter the client
+// starts numbers it: Air shows no request under an ID as large as a random
+// start.
+func firstID(peer Peer) int64 {
+	if peer == Client {
+		return 0
+	}
+	return rand.Int64N(1 << 52)
+}
+
 // NewConn is the connection to peer over in and out, carrying the methods of
 // reg. It ends when in ends or ctx does. It writes every message as it is
 // given: what a message says is its sender's to decide. Whoever puts on its
@@ -115,13 +129,10 @@ func NewConn(ctx context.Context, in io.Reader, out io.Writer, reg *Registry, pe
 		cancels: make(chan ID),
 		stopped: make(chan struct{}),
 		written: make(chan struct{}),
-		// An adapter's line stream outlives each connection to it, so an
-		// answer to an earlier connection's request may arrive on this one:
-		// numbering from a random start keeps it from matching one of ours.
-		next:   rand.Int64N(1 << 52),
-		calls:  map[ID]*call{},
-		served: map[proxy.Token]*request{},
-		byID:   map[ID]proxy.Token{},
+		next:    firstID(peer),
+		calls:   map[ID]*call{},
+		served:  map[proxy.Token]*request{},
+		byID:    map[ID]proxy.Token{},
 	}
 	go c.readAll(in)
 	go c.writeAll(out)
