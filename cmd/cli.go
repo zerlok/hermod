@@ -32,9 +32,6 @@ import (
 const (
 	// envRemote is the remote when no REMOTE argument is given.
 	envRemote = "HERMOD_REMOTE"
-	// envRemoteCmd is attach's command when no `-- COMMAND` is given: a
-	// command line run by the remote user's shell.
-	envRemoteCmd = "HERMOD_REMOTE_CMD"
 	// envOrigin is the name this machine is given on the remote. Unset, it is
 	// the hostname; set to empty, nothing on the remote names the machine.
 	envOrigin = "HERMOD_ORIGIN"
@@ -234,7 +231,7 @@ func newAttachCmd(a app) *cobra.Command {
 		Short: "Attach to a worker running a command in this directory's workspace on a remote",
 		Long: "Attach to a worker running a command in this directory's workspace on a remote.\n\n" +
 			"REMOTE is an ~/.ssh/config host alias, " + envRemote + " when none is given. The worker runs\n" +
-			"the command after --, else " + envRemoteCmd + " through the remote user's shell, else that shell.",
+			"the command after --, else the remote user's login shell.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -265,7 +262,7 @@ func newAttachCmd(a app) *cobra.Command {
 				remote:   remote,
 				dir:      dir,
 				name:     name,
-				args:     resolveCommand(passthrough, a.lookupEnv),
+				args:     resolveCommand(passthrough),
 				forwards: fwds,
 				dryRun:   dryRun,
 				teardown: timeout,

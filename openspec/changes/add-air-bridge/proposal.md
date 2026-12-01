@@ -9,8 +9,8 @@ hand.
 
 ## What Changes
 
-- **BREAKING** `hermod attach [REMOTE] [-- COMMAND…]` replaces the bare `hermod <sandbox>` form. The remote and the
-  command fall back to `HERMOD_REMOTE` and `HERMOD_REMOTE_CMD`; an argument always wins. `-R PORT:ADDRESS` relays a
+- **BREAKING** `hermod attach [REMOTE] [-- COMMAND…]` replaces the bare `hermod <sandbox>` form. The remote falls
+  back to `HERMOD_REMOTE`, and the command to the remote user's login shell; an argument always wins. `-R PORT:ADDRESS` relays a
   remote port to a local address.
 - The `hermod` binary started under the name `claude` runs `hermod attach -- claude ARGS…` (the stand-in), which is
   what Air's terminal mode starts. Arguments that name no conversation run once on the remote.

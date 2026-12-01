@@ -79,8 +79,7 @@ files SHALL be relayed to the remote as the `file-sync` capability specifies.
 
 ### Requirement: Passthrough of the remote command
 Everything after a `--` separator SHALL be the command and arguments to run on the remote. When no `--` args are
-supplied, the remote SHALL run `HERMOD_REMOTE_CMD` as a command line for the remote's shell, and the user's default
-shell when that is unset. The command SHALL be passed through verbatim and run as a long-running process in a
+supplied, the remote SHALL run the user's login shell; no environment variable SHALL supply the command. The command SHALL be passed through verbatim and run as a long-running process in a
 worker, a `claude` command included; only the `claude` stand-in reads Claude's command line, as the
 `agent-session` capability specifies.
 
@@ -88,17 +87,9 @@ worker, a `claude` command included; only the `claude` stand-in reads Claude's c
 - **WHEN** the user runs `hermod attach prod-box -- htop -d 5`
 - **THEN** the remote runs `htop -d 5` exactly as given
 
-#### Scenario: Command from the environment
-- **WHEN** the user runs `hermod attach prod-box` with no `--` and `HERMOD_REMOTE_CMD` set
-- **THEN** the remote runs `HERMOD_REMOTE_CMD` through the remote's shell
-
-#### Scenario: Passthrough wins over the environment
-- **WHEN** the user runs `hermod attach prod-box -- htop` with `HERMOD_REMOTE_CMD` set
-- **THEN** the remote runs `htop`
-
 #### Scenario: No command at all
-- **WHEN** the user runs `hermod attach prod-box` with no `--` and `HERMOD_REMOTE_CMD` unset
-- **THEN** the remote runs the user's default shell
+- **WHEN** the user runs `hermod attach prod-box` with no `--`
+- **THEN** the remote runs the user's login shell
 
 #### Scenario: A claude command is passed through
 - **WHEN** the user runs `hermod attach prod-box -- claude --resume <uuid>`
