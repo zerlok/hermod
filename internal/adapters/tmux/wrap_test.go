@@ -6,6 +6,7 @@ import (
 	"io"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strconv"
 	"syscall"
 	"testing"
@@ -52,13 +53,45 @@ func TestTmuxSessionCommands(t *testing.T) {
 		{"has", "hermod-k", session.has, []string{"sh", "-c", classifyScript, "tmux", "1", "2", "tmux", "has-session", "-t", "=hermod-k:"}},
 		{"pane dead", "hermod-k", session.paneDead, []string{"sh", "-c", classifyScript, "tmux", "1", "2", "tmux", "has-session", "-t", "=hermod-k:", ";", "display-message", "-p", "-t", "=hermod-k:", "#{pane_dead}"}},
 		{"kill", "hermod-k", session.kill, []string{"tmux", "kill-session", "-t", "=hermod-k:"}},
-		{"attach", "hermod-k", session.attach, []string{"tmux", "attach-session", "-t", "=hermod-k:"}},
+		{"attach", "hermod-k", func(s session) []string { return s.attach() }, []string{"tmux", "attach-session", "-t", "=hermod-k:"}},
 		{"keep a failed pane", "hermod-k", session.keepFailedPane, []string{"tmux", "set-option", "-w", "-t", "=hermod-k:", "remain-on-exit", "failed"}},
 		{"the name tmux stores", "dev.api:2", session.kill, []string{"tmux", "kill-session", "-t", "=dev_api_2:"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.command(newSession(tc.session)); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("command = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestTmuxAttachNotices checks the notices an attach shows once joined: one
+// line on the status line, labelled, kept until a key, and read literally by
+// tmux, whose formats expand '#' and whose argument parsing ends a command at
+// a trailing ';'.
+func TestTmuxAttachNotices(t *testing.T) {
+	attach := []string{"tmux", "attach-session", "-t", "=hermod-k:"}
+	cases := []struct {
+		name    string
+		notices []string
+		want    []string
+	}{
+		{"none", nil, attach},
+		{"one", []string{"no relay from remote port 8080"},
+			append(slices.Clone(attach), ";", "display-message", "-d", "0", "hermod: no relay from remote port 8080")},
+		{"two, on one line", []string{"no hooks: remote port 10000", "no relay from remote port 8080"},
+			append(slices.Clone(attach), ";", "display-message", "-d", "0", "hermod: no hooks: remote port 10000; no relay from remote port 8080")},
+		{"a line break", []string{"forward failed:\nport taken"},
+			append(slices.Clone(attach), ";", "display-message", "-d", "0", "hermod: forward failed: port taken")},
+		{"a format's '#'", []string{"#{session_name} #(id)"},
+			append(slices.Clone(attach), ";", "display-message", "-d", "0", "hermod: ##{session_name} ##(id)")},
+		{"a trailing ';'", []string{"port taken;"},
+			append(slices.Clone(attach), ";", "display-message", "-d", "0", `hermod: port taken\;`)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := newSession("hermod-k").attach(tc.notices...); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("command = %q, want %q", got, tc.want)
 			}
 		})

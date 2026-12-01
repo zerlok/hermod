@@ -72,6 +72,7 @@ hermod attach prod-box                     # relay cwd, attach to a worker named
 hermod attach prod-box -s my-session       # explicit worker name
 hermod attach prod-box -C ~/work/api       # work in a directory other than the current one
 hermod attach prod-box -R 8080:3000       # calls to port 8080 on the remote reach localhost:3000 here
+hermod attach prod-box --strict -R 8080:3000   # fail, rather than run without the relay, if it can't be set up
 hermod attach prod-box -- claude --model opus   # pass args through to the agent CLI on the remote
 hermod attach prod-box -n                  # dry run: print the commands that would change a state, run none
 ```
@@ -79,6 +80,12 @@ hermod attach prod-box -n                  # dry run: print the commands that wo
 `-R REMOTE_PORT:LOCAL_PORT` relays calls to a port on the remote to a port on this machine's
 loopback, for a listener you run yourself, the two ports in the order `kubectl port-forward`
 takes them; give it once per port. The relay lasts as long as the session.
+
+A relay that cannot be set up, such as a `-R` port another process took on the remote, does not
+stop the attach: the session runs without it, and the warning goes to stderr and to the worker's
+status line once you are in, where it stays until you press a key. `--strict` stops the attach
+on such a warning instead, before it joins the worker, and exits non-zero with the reason. The
+`claude` stand-in below takes no Hermod flags, so it never stops on a warning.
 
 The passthrough examples invoke a remote agent CLI (`claude` here), but Hermod is
 agent-agnostic — the remote command can be any program available on the remote.

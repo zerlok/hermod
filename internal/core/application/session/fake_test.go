@@ -66,6 +66,7 @@ type fake struct {
 	streamWaits  bool                 // a joined line stream serves until it is stopped, rather than ending at once
 	adapterSays  string               // what a joined line stream's process wrote to its stderr
 	joins        []string             // the form of each join, in order
+	shown        []string             // the notices a joined terminal showed, in order
 	ran          []string
 	cut          []string // the changes run with their context already ended
 }
@@ -207,6 +208,7 @@ func (f *fake) joinStdio(ctx context.Context, j workertest.Join) error {
 	case "attach":
 		f.mu.Lock()
 		f.joins = append(f.joins, workspace.Terminal.String())
+		f.shown = append(f.shown, j.Notices...)
 		f.mu.Unlock()
 		return f.join(ctx)
 	case "err":
@@ -239,6 +241,13 @@ func (f *fake) joined() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.joins...)
+}
+
+// notices are what the joined terminals showed, in order.
+func (f *fake) notices() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.shown...)
 }
 
 // startedForm is the form the worker of key was started in, "" for none.

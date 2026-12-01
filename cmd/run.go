@@ -35,6 +35,7 @@ type attachIntent struct {
 	args     []string
 	forwards []session.Forward
 	dryRun   bool
+	strict   bool          // fail on a warning rather than run without what it is about
 	teardown time.Duration // bounds the detach
 	once     bool          // a call that ends by itself: run once, with no worker and no relay
 }
@@ -110,6 +111,7 @@ func (a app) runAttach(ctx context.Context, in attachIntent, out attachOutput, m
 		session.WithIdentity(session.Identity{Name: identity.Name, Email: identity.Email}),
 		session.WithStreams(workspace.Streams{In: a.stdin, Out: a.stdout, Err: a.stderr}),
 		session.WithTeardown(a.teardown(in.teardown)),
+		session.WithStrict(in.strict),
 		session.WithLog(log.New(out.logs, "", 0)),
 	}, more...)...)
 }

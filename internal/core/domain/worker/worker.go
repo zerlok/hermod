@@ -55,7 +55,10 @@ type Worker interface {
 	Remove(ctx context.Context) error
 	// Stdio is how the worker's process's stdio is joined in form, which its
 	// caller started it with; a form Start refuses is refused here too.
-	Stdio(form Form) (Stdio, error)
+	// notices are shown on the joiner's screen once it joined, until a key is
+	// pressed: only a terminal has a screen, so a line stream refuses them as
+	// NoScreen.
+	Stdio(form Form, notices ...string) (Stdio, error)
 }
 
 // Failures a worker reports as values a caller branches on.
@@ -125,6 +128,12 @@ func (f Form) Valid() bool { return f == Terminal || f == LineStream }
 
 // UnknownForm is the error of a form that is not Valid.
 func UnknownForm(f Form) error { return fmt.Errorf("worker: unknown form %d", f) }
+
+// NoScreen is the error of notices for a join in form f, which shows its
+// joiner no screen of the worker's to show them on.
+func NoScreen(f Form) error {
+	return fmt.Errorf("worker: a %s join has no screen to show notices on", f)
+}
 
 // Key identifies a worker: it names the worker on the remote and its
 // directory.

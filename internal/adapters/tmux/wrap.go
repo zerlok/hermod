@@ -226,8 +226,19 @@ func (s session) paneDead() []string {
 // kill ends the session, hanging up on its process.
 func (s session) kill() []string { return []string{"tmux", "kill-session", "-t", s.target()} }
 
-// attach joins the session on the caller's tty; it creates nothing.
-func (s session) attach() []string { return []string{"tmux", "attach-session", "-t", s.target()} }
+// attach joins the session on the caller's tty; it creates nothing. Notices
+// follow in the same tmux call, so they reach the client the attach made once
+// it is attached, and stay on its status line until a key is pressed (`-d 0`,
+// tmux 3.2). A status line holds one line, so they are joined into one, and
+// labelled as Hermod's on a screen that is otherwise the worker's.
+func (s session) attach(notices ...string) []string {
+	args := []string{"tmux", "attach-session", "-t", s.target()}
+	if len(notices) == 0 {
+		return args
+	}
+	text := strings.ReplaceAll("hermod: "+strings.Join(notices, "; "), "\n", " ")
+	return append(args, ";", "display-message", "-d", "0", tmuxWord(formatLiteral(text)))
+}
 
 // clients prints the process ID and tty of each client joined to the session,
 // one client per line.

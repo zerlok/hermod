@@ -41,12 +41,14 @@ type Change struct {
 
 // Join is one command of a worker's stdio being played: Stream is "attach"
 // for a terminal, and "in", "out" or "err" for a line stream. In is what the
-// joiner writes to the command, Out its stdout.
+// joiner writes to the command, Out its stdout, and Notices what a terminal's
+// shows on its screen.
 type Join struct {
-	Key    string
-	Stream string
-	In     io.Reader
-	Out    io.Writer
+	Key     string
+	Stream  string
+	In      io.Reader
+	Out     io.Writer
+	Notices []string
 }
 
 // Remote is a fake worker.Remote. Set its fields before use; it is safe for
@@ -276,12 +278,17 @@ func (w fakeWorker) Remove(context.Context) error {
 	return nil
 }
 
-func (w fakeWorker) Stdio(form worker.Form) (worker.Stdio, error) {
-	cmd := func(stream string) worker.Command { return command{r: w.r, key: w.key.String(), stream: stream} }
+func (w fakeWorker) Stdio(form worker.Form, notices ...string) (worker.Stdio, error) {
+	cmd := func(stream string) command { return command{r: w.r, key: w.key.String(), stream: stream} }
 	switch form {
 	case worker.Terminal:
-		return worker.Attach{Command: attachCommand{cmd("attach").(command)}}, nil
+		attach := cmd("attach")
+		attach.notices = notices
+		return worker.Attach{Command: attachCommand{attach}}, nil
 	case worker.LineStream:
+		if len(notices) > 0 {
+			return nil, worker.NoScreen(form)
+		}
 		return worker.Lines{In: cmd("in"), Out: cmd("out"), Err: cmd("err")}, nil
 	}
 	return nil, worker.UnknownForm(form)
@@ -289,9 +296,10 @@ func (w fakeWorker) Stdio(form worker.Form) (worker.Stdio, error) {
 
 // command is one stdio command, played by the Remote's Joined.
 type command struct {
-	r      *Remote
-	key    string
-	stream string
+	r       *Remote
+	key     string
+	stream  string
+	notices []string
 }
 
 func (c command) Start(ctx context.Context, tty *os.File, out, _ io.Writer) worker.Started {
@@ -307,7 +315,7 @@ func (c command) Start(ctx context.Context, tty *os.File, out, _ io.Writer) work
 	}
 	go func() {
 		defer close(s.done)
-		j := Join{Key: c.key, Stream: c.stream, In: in, Out: out}
+		j := Join{Key: c.key, Stream: c.stream, In: in, Out: out, Notices: c.notices}
 		switch {
 		case c.r.Joined != nil:
 			s.err = c.r.Joined(ctx, j)

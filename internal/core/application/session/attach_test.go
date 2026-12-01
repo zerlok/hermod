@@ -467,6 +467,95 @@ func TestAttachNets(t *testing.T) {
 	}
 }
 
+// TestAttachWarnings checks what an attach does with what it set up without:
+// it logs each warning and shows them on the worker's screen once joined, and
+// a strict one fails with them instead, before joining, and gives its relays
+// up as a failed attach does.
+func TestAttachWarnings(t *testing.T) {
+	relays := []Forward{{RemotePort: 8080, LocalPort: 1}, {RemotePort: 8081, LocalPort: 2}}
+	recorded := map[string]string{portFile: "20001\n", tokenFile: "t", routesFile: "/air/hook?x=1\n"}
+	taken := "no relay from remote port 8080 to local port 1: relay: forward remote port 8080: exit status 255"
+	takenToo := "no relay from remote port 8081 to local port 2: relay: forward remote port 8081: exit status 255"
+	unrecorded := "no hooks: " + errNotRecorded.Error()
+	opened := []string{"create " + api, "flush " + api}
+	cases := []struct {
+		name         string
+		agent        bool // the command is a conversation's, of a running hooked worker
+		recorded     map[string]string
+		forwards     []Forward
+		forwardFails bool
+		strict       bool
+		wantErr      error
+		wantWarned   []string // in the failure of a strict attach, else in the log and on the screen
+		wantJoins    []string
+		wantChanges  []string
+	}{
+		{"no warning", false, nil, relays, false, false, nil, nil,
+			[]string{workspace.Terminal.String()}, append(slices.Clone(opened), "forward 8080", "forward 8081", "pause "+api)},
+		{"no warning, strict", false, nil, relays, false, true, nil, nil,
+			[]string{workspace.Terminal.String()}, append(slices.Clone(opened), "forward 8080", "forward 8081", "pause "+api)},
+		{"relays not set up", false, nil, relays, true, false, nil, []string{taken, takenToo},
+			[]string{workspace.Terminal.String()}, append(slices.Clone(opened), "forward 8080", "forward 8081", "pause "+api)},
+		{"relays not set up, strict", false, nil, relays, true, true, ErrWarned, []string{taken, takenToo},
+			nil, append(slices.Clone(opened), "forward 8080", "forward 8081", "pause "+api)},
+		{"hooks not recorded", true, nil, nil, false, false, nil, []string{unrecorded},
+			[]string{workspace.Terminal.String()}, append(slices.Clone(opened), "pause "+api)},
+		{"hooks not recorded, strict", true, nil, nil, false, true, ErrWarned, []string{unrecorded},
+			nil, append(slices.Clone(opened), "pause "+api)},
+		{"hooks recorded, strict", true, recorded, nil, false, true, nil, nil,
+			[]string{workspace.Terminal.String()}, append(slices.Clone(opened), "forward 20001", "pause "+api)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake()
+			f.attach, f.forwardFails = ends, tc.forwardFails
+			var logged bytes.Buffer
+			req := AttachRequest{
+				Remote: f.remote(), Local: testLocal(t), Dir: api, Args: []string{"vim"}, Name: "edit",
+				Forwards: tc.forwards, Strict: tc.strict, Log: log.New(&logged, "", 0), Teardown: unbounded,
+			}
+			key := "edit"
+			if tc.agent {
+				withConversation(f, agent.Running.String())
+				req, key = conversation(f, req, airHook), convW
+			}
+			f.put(key, workspace.WorkerRunning, tc.recorded)
+			err := Attach(context.Background(), req)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Attach: %v, want %v", err, tc.wantErr)
+			}
+			var gotLogged, gotFailed []string
+			for _, w := range tc.wantWarned {
+				if strings.Contains(logged.String(), w) {
+					gotLogged = append(gotLogged, w)
+				}
+				if err != nil && strings.Contains(err.Error(), w) {
+					gotFailed = append(gotFailed, w)
+				}
+			}
+			wantLogged, wantFailed, wantShown := tc.wantWarned, []string(nil), tc.wantWarned
+			if tc.wantErr != nil {
+				wantLogged, wantFailed, wantShown = nil, tc.wantWarned, nil
+			}
+			if !reflect.DeepEqual(gotLogged, wantLogged) {
+				t.Errorf("logged %q, want %q in log %q", gotLogged, wantLogged, logged.String())
+			}
+			if !reflect.DeepEqual(gotFailed, wantFailed) {
+				t.Errorf("failed with %q, want %q in %v", gotFailed, wantFailed, err)
+			}
+			if got := f.notices(); !reflect.DeepEqual(got, wantShown) {
+				t.Errorf("shown %q, want %q", got, wantShown)
+			}
+			if got := f.joined(); !reflect.DeepEqual(got, tc.wantJoins) {
+				t.Errorf("joins %q, want %q", got, tc.wantJoins)
+			}
+			if got := f.changes(); !reflect.DeepEqual(got, tc.wantChanges) {
+				t.Errorf("changes %q, want %q", got, tc.wantChanges)
+			}
+		})
+	}
+}
+
 // TestRejoinHooks checks the hooks a session serves for a running worker:
 // the port, worker's token and routes its directory records, carried to the
 // client's endpoint the caller's settings name now, whose token may differ
@@ -513,7 +602,7 @@ func TestRejoinHooks(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Look: %v", err)
 			}
-			got := rejoinHooks(req, ws, seen)
+			got := rejoinHooks(req, ws, seen, newWarnings(req))
 			if (got != nil) != tc.wantHooked {
 				t.Fatalf("hooks %v, want hooked %v", got, tc.wantHooked)
 			}

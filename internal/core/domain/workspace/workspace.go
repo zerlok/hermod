@@ -697,9 +697,10 @@ func (w *Workspace) Start(ctx context.Context, key Key, form Form, p Process, re
 // worker's stdio in form and streams, and returns when a relay it holds stops
 // serving, with why, or when ctx ends. The leases stay held for
 // Detach. A line stream has one reader: while another lease holds its relay
-// the attach fails with ErrInUse.
-func (w *Workspace) Attach(ctx context.Context, key Key, form Form, streams Streams) error {
-	wait, err := w.Join(ctx, key, form, streams)
+// the attach fails with ErrInUse. notices are shown on the worker's screen
+// once joined, which only a terminal has.
+func (w *Workspace) Attach(ctx context.Context, key Key, form Form, streams Streams, notices ...string) error {
+	wait, err := w.Join(ctx, key, form, streams, notices...)
 	if err != nil {
 		return err
 	}
@@ -710,11 +711,11 @@ func (w *Workspace) Attach(ctx context.Context, key Key, form Form, streams Stre
 // once they are connected, and wait returns when Attach would. A refused or
 // failed connect is Join's own error, so the caller learns it before it
 // hands the streams to anyone.
-func (w *Workspace) Join(ctx context.Context, key Key, form Form, streams Streams) (wait func() error, err error) {
+func (w *Workspace) Join(ctx context.Context, key Key, form Form, streams Streams, notices ...string) (wait func() error, err error) {
 	if err := w.connect(ctx); err != nil {
 		return nil, err
 	}
-	stdio, err := w.remote.Workers.Of(key).Stdio(form)
+	stdio, err := w.remote.Workers.Of(key).Stdio(form, notices...)
 	if err != nil {
 		return nil, err
 	}

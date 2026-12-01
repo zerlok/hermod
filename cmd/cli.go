@@ -246,6 +246,7 @@ func newAttachCmd(a app) *cobra.Command {
 		dir      string
 		forwards []string
 		dryRun   bool
+		strict   bool
 	)
 	cmd := &cobra.Command{
 		Use:   "attach [REMOTE] [flags] [-- COMMAND...]",
@@ -286,6 +287,7 @@ func newAttachCmd(a app) *cobra.Command {
 				args:     resolveCommand(passthrough),
 				forwards: fwds,
 				dryRun:   dryRun,
+				strict:   strict,
 				teardown: timeout,
 			}, attachOutput{plan: a.stdout, logs: a.stderr})
 		},
@@ -294,6 +296,7 @@ func newAttachCmd(a app) *cobra.Command {
 	cmd.Flags().StringVarP(&dir, "directory", "C", "", "the directory to work in (default: the current directory)")
 	cmd.Flags().StringArrayVarP(&forwards, "relay", "R", nil, "relay calls to REMOTE_PORT on the remote to LOCAL_PORT on this machine's loopback, as REMOTE_PORT:LOCAL_PORT; repeatable")
 	cmd.Flags().BoolVarP(&dryRun, "dry-run", "n", false, "print the commands that would change a state, and run none of them")
+	cmd.Flags().BoolVar(&strict, "strict", false, "fail before joining the worker on a warning, such as a relay that could not be set up, rather than run without it")
 	return cmd
 }
 

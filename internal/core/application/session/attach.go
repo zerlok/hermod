@@ -70,6 +70,11 @@ type AttachRequest struct {
 	// follows an open that failed.
 	Teardown workspace.Teardown
 
+	// Strict stops an attach on a warning, before it joins the worker, rather
+	// than running it without what the warning is about. Run sets nothing up
+	// that it could go without, so it finds none.
+	Strict bool
+
 	Log    *log.Logger // nil discards
 	Random io.Reader   // hook tokens and ports; nil is crypto/rand
 }
@@ -160,6 +165,43 @@ func (r AttachRequest) random() io.Reader {
 		return rand.Reader
 	}
 	return r.Random
+}
+
+// ErrWarned is the failure of a strict attach that found a warning: it
+// stopped before joining the worker, and its message carries the warnings.
+var ErrWarned = errors.New("stopped on a warning")
+
+// warnings are what an attach set up without, such as a Net relay whose
+// remote port another process took. Each is logged as it is found, and the
+// worker's screen shows them all once joined, since it hides the log from
+// then on; a strict attach stops on them before it joins, its failure
+// reporting them instead of the log. Anything else an attach would go on
+// without, such as an FS relay's conflicts, is added the same way.
+type warnings struct {
+	strict bool
+	log    *log.Logger
+	found  []string
+}
+
+func newWarnings(req AttachRequest) *warnings {
+	return &warnings{strict: req.Strict, log: req.logger()}
+}
+
+// add finds one warning.
+func (w *warnings) add(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	if !w.strict {
+		w.log.Print(msg)
+	}
+	w.found = append(w.found, msg)
+}
+
+// stop is the failure of a strict attach that found any, nil otherwise.
+func (w *warnings) stop() error {
+	if !w.strict || len(w.found) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", ErrWarned, strings.Join(w.found, "; "))
 }
 
 // ExitStatus is the exit code of a program run on the remote in the caller's
@@ -360,11 +402,15 @@ func run(ctx context.Context, req AttachRequest, ws *workspace.Workspace, key wo
 	if err != nil {
 		return err
 	}
+	warned := newWarnings(req)
 	if act == join && req.Conversation != nil {
-		aimed = rejoinHooks(req, ws, seen)
+		aimed = rejoinHooks(req, ws, seen, warned)
 	}
-	addNets(ctx, req, ws, aimed)
-	return left(ctx, ws.Attach(ctx, key, workspace.Terminal, req.Streams))
+	addNets(ctx, req, ws, aimed, warned)
+	if err := warned.stop(); err != nil {
+		return err
+	}
+	return left(ctx, ws.Attach(ctx, key, workspace.Terminal, req.Streams, warned.found...))
 }
 
 // carryOut carries out a decision on the worker of key: a join leaves it as it
@@ -450,11 +496,11 @@ func startWorker(ctx context.Context, req AttachRequest, ws *workspace.Workspace
 // address and token change with every run of the client, while the worker's
 // settings keep the port, token and routes they were started with. A worker
 // that records none, or settings that cannot be read now, run without the
-// hooks' Net relay.
-func rejoinHooks(req AttachRequest, ws *workspace.Workspace, seen workspace.Look) *hooks {
+// hooks' Net relay, which is a warning.
+func rejoinHooks(req AttachRequest, ws *workspace.Workspace, seen workspace.Look, warned *warnings) *hooks {
 	client, err := clientOf(req, ws)
 	if err != nil {
-		req.logger().Printf("no hooks: %v", err)
+		warned.add("no hooks: %v", err)
 		return nil
 	}
 	if client == nil {
@@ -462,7 +508,7 @@ func rejoinHooks(req AttachRequest, ws *workspace.Workspace, seen workspace.Look
 	}
 	rec, ok := readHook(seen)
 	if !ok {
-		req.logger().Printf("no hooks: %v", errNotRecorded)
+		warned.add("no hooks: %v", errNotRecorded)
 		return nil
 	}
 	return &hooks{recorded: rec, client: *client}
@@ -523,17 +569,16 @@ func readHook(seen workspace.Look) (recorded, bool) {
 // addNets adds the session's Net relays: the hooks' through their filter, and
 // the user's own. A relay that cannot be added costs only what it carries,
 // such as a port another process took on the remote: the session runs without
-// it, and the next session tries the same port again.
-func addNets(ctx context.Context, req AttachRequest, ws *workspace.Workspace, h *hooks) {
-	logger := req.logger()
+// it, which is a warning, and the next session tries the same port again.
+func addNets(ctx context.Context, req AttachRequest, ws *workspace.Workspace, h *hooks, warned *warnings) {
 	if h != nil {
 		if err := ws.AddNet(ctx, h.port, h.client.address, h.filter(ws.PathMap())); err != nil {
-			logger.Printf("no hooks: remote port %d: %v", h.port, err)
+			warned.add("no hooks: remote port %d: %v", h.port, err)
 		}
 	}
 	for _, f := range req.Forwards {
 		if err := ws.AddNet(ctx, f.RemotePort, f.local(), nil); err != nil {
-			logger.Printf("no relay from remote port %d to local port %d: %v", f.RemotePort, f.LocalPort, err)
+			warned.add("no relay from remote port %d to local port %d: %v", f.RemotePort, f.LocalPort, err)
 		}
 	}
 }
