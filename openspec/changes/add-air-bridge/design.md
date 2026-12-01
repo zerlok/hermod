@@ -18,10 +18,8 @@ chat UI speaks the Agent Client Protocol (ACP) to an agent it starts from `acp.j
 **Goals:**
 - One binary and one session flow. A person's `hermod attach`, Air's terminal tab and an Air chat run the same
   flow and differ only in what they hand it.
-- Every fact has one owner; no other part restates it or decides by it.
 - Chat mode registered with Air as one `acp.json` entry per remote, written by Hermod.
 - Each Hermod process reads its own arguments and environment once, an argument winning over the environment.
-- Everything Claude-specific in one place, testable offline, so a second agent is a second implementation.
 - A chat outlives its tab and the IDE: only "mark done" ends it.
 - One project attached to several remotes at once, and several sessions in one project sharing its relays.
 
@@ -192,6 +190,15 @@ project's adapter is offered Air's `initialize` when it starts, and must offer a
   the adapter it later starts may not match, and read the program's transcripts beside the adapter that already
   lists them.
 
+### Opening a chat again is a reload
+Air may ask for a chat it already shows, as a reload or as two quick loads of one chat. The chat opens for the
+later request; the answer to the earlier one still reaches Air but opens nothing, and a question held for the chat
+is delivered after the later answer. Refusing the later request instead would leave the chat unusable for the
+rest of the connection.
+
+Two chats opened at once in one directory attach its project once: the second waits for the first's attach, and
+attaches again only if that attach failed.
+
 ### A closed tab is a suspend
 ACP defines `session/close` as cancelling the session's work and freeing it, so an adapter that received it would
 stop the agent. Hermod answers it itself and the adapter never sees it: a closed tab or a quit IDE only hides a
@@ -256,7 +263,8 @@ The cost is that the stand-in cannot take Hermod's flags, since all its argument
 from the environment, and so would any other option it comes to need.
 
 ### Messages are typed; an unknown one is rejected
-`air acp` routes by what a message means, so every message is parsed in full and validated, or rejected. ACP's
+`air acp` routes by what a message means, so every message is parsed in full and validated against its method, or
+rejected. ACP's
 `_meta` is carried with its paths mapped, so Air's extensions reach the adapter and a path in them crosses mapped.
 
 A method neither ACP nor Air defines is rejected: a request is answered with JSON-RPC's `-32601`, method not found,
@@ -264,12 +272,6 @@ and a notification is logged and dropped. Routing only what Hermod understands k
 mapped one.
 
 - **Alternative — pass an unknown method on unparsed:** rejected. Hermod would carry paths it never maps.
-
-### Hermod's ACP code is its own
-ACP and JSON-RPC are Hermod's own code on the standard library.
-
-- **Alternative — a third-party ACP SDK (`github.com/coder/acp-go-sdk`):** rejected. Its trustworthiness cannot be
-  established, and Hermod's routing would be locked to its types and its release pace.
 
 ### Teardown is bounded
 A first signal ends the run; giving up the relays then has a deadline of its own, counted from that signal or the
@@ -411,8 +413,9 @@ The `add-notify-backchannel` and `add-remote-agent` changes are withdrawn with i
   adapter uses Claude's session UUID as the ACP session ID. → Verify on the ACP stream.
 - **Reopening a chat marked done gets an error for its `_session/unarchive`**, which names a chat no project holds
   any more. → Unguarded in this change.
-- **A chat opened, closed or marked done in a subdirectory of a project with a chat shown ends `air acp`.** It
-  asks for the same workspace's adapter a second time, which is refused. → Unguarded in this change.
+- **A chat opened, closed or marked done in a subdirectory of a project with a chat shown gets an error.** It asks
+  for the same workspace's adapter a second time, which is refused; `air acp` goes on serving every other chat.
+  → Unguarded in this change.
 - **A question asked while a project has no chat shown reaches Air before a new chat is open.** It waits in the
   adapter's stream and is delivered when a chat of the project opens, ahead of that open's answer. → Unguarded in
   this change.

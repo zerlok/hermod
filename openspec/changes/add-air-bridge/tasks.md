@@ -1,5 +1,5 @@
-The build itself, package by package, is in the git history of this change. The groups below are what the change
-delivers, in the capabilities of its specs.
+What the change delivers, grouped by the capabilities of its specs. How it is built is in
+[ARCHITECTURE](../../../docs/ARCHITECTURE.md) and the git history.
 
 ## 1. File relays and workers
 
@@ -19,7 +19,7 @@ delivers, in the capabilities of its specs.
 
 - [x] 3.1 `hermod air configure`: one `acp.json` entry per remote, and the terminal-mode setup printed
 - [x] 3.2 `hermod air acp`: each project's chats in one adapter on the remote, routed over Air's one connection
-- [x] 3.3 Hide, mark done, load and reopen as Air sends them; a project's adapter ended with its last running conversation
+- [x] 3.3 Hide, mark done, load and reopen as Air sends them, a second open of a shown chat as a reload; a project's adapter ended with its last running conversation
 - [x] 3.4 The notification back-channel removed
 
 ## 4. Documentation

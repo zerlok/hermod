@@ -6,9 +6,9 @@ package main
 import (
 	"os"
 
-	"github.com/zerlok/hermod/internal/cli"
+	"github.com/zerlok/hermod/cmd"
 )
 
 func main() {
-	os.Exit(cli.Run())
+	os.Exit(cmd.Run())
 }

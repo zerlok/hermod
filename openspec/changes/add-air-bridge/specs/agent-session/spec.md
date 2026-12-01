@@ -235,8 +235,9 @@ attaching that workspace and starting its adapter when none runs; every later me
 that opens it again (`session/load`, `session/resume`), SHALL be routed by the chat's session ID to the same
 adapter. Every message SHALL reach the adapter
 with its paths mapped to the remote, and the client with its paths mapped back. A line SHALL reach the adapter only
-whole. A second `hermod air acp` that opens a chat in a workspace whose adapter is already attached SHALL end
-with that error, and the first SHALL keep its adapter.
+whole. Chats opened at once in one directory SHALL attach its workspace once. A request that needs a workspace
+whose adapter another `hermod air acp` is attached to SHALL be answered with that error, and both SHALL go on
+serving their other chats; the first SHALL keep its adapter.
 
 #### Scenario: Two chats of one project
 - **WHEN** Air opens two chats in the same project
@@ -255,6 +256,10 @@ with that error, and the first SHALL keep its adapter.
 - **WHEN** a new `hermod air acp` opens a chat in a project whose adapter still runs
 - **THEN** the chat reaches that adapter and no new one is started
 
+#### Scenario: Two chats opened at once in one directory
+- **WHEN** Air opens a new chat and loads another in the same project directory before the project is attached
+- **THEN** the project's workspace is attached once, and both chats reach its one adapter
+
 #### Scenario: Later message found by its chat
 - **WHEN** Air sends a prompt that names only a chat's session ID
 - **THEN** it reaches the adapter of the workspace the chat was opened in
@@ -265,11 +270,12 @@ with that error, and the first SHALL keep its adapter.
 
 #### Scenario: Adapter held by another IDE
 - **WHEN** a second IDE's `hermod air acp` opens a chat in a project whose adapter the first one is attached to
-- **THEN** the second `hermod air acp` exits with the error, and the first keeps its adapter
+- **THEN** that request gets an error, the second `hermod air acp` keeps serving its other chats, and the first
+  keeps its adapter
 
 ### Requirement: Messages are parsed in full or rejected
-`hermod air acp` SHALL parse every ACP message, on the client's connection and on each adapter's, in full into the
-type of its method, keeping ACP's `_meta` with its paths mapped, and SHALL route, map or pass on only a message it has parsed. A request whose method neither
+`hermod air acp` SHALL parse every ACP message, on the client's connection and on each adapter's, in full and
+validate it against its method, keeping ACP's `_meta` with its paths mapped, and SHALL route, map or pass on only a message it has parsed. A request whose method neither
 ACP's standard messages nor Air's own include SHALL be answered with the JSON-RPC error `method not found`, and a
 request whose message does not parse with `invalid params`; neither SHALL reach the other side. Any other message
 that is rejected SHALL be logged and dropped.
@@ -360,6 +366,20 @@ resume is answered. A `session/close` of a loaded chat SHALL be answered as for 
 - **WHEN** Air sends a prompt to a chat it loaded
 - **THEN** the chat's workspace is attached, the chat is resumed in its project's adapter, and the prompt reaches
   that adapter after the resume is answered
+
+### Requirement: Opening a shown chat again is a reload
+Hermod SHALL open a chat for the later request when a request that opens it (`session/load`, `session/resume`)
+arrives while the chat is already being opened or is shown. The answer to the earlier request SHALL still reach Air and SHALL NOT
+open the chat; questions held for the chat SHALL be delivered after the later request's answer. Neither request
+SHALL end the chat or `hermod air acp`.
+
+#### Scenario: A shown chat opened again
+- **WHEN** Air sends `session/resume` for a chat it shows
+- **THEN** Air receives the answer, the chat stays open, and every other chat is served as before
+
+#### Scenario: Two quick opens of one chat
+- **WHEN** Air sends two requests that open the same chat before the first is answered
+- **THEN** Air receives an answer to each, and the chat is open for the second
 
 ### Requirement: A closed tab leaves its chat running
 `session/close`, which Air sends for every closed tab and for every open chat at an IDE quit, SHALL be answered by
