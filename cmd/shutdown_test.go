@@ -15,11 +15,16 @@ import (
 // and end of a teardown started before or after them.
 func TestShutdown(t *testing.T) {
 	const timeout = 10 * time.Second
+	var (
+		term   = syscall.SIGTERM
+		intr   = os.Interrupt
+		hangup = syscall.SIGHUP
+	)
 	cases := []struct {
 		name string
 		// signalAt and teardownAt are offsets from the test's start; a
 		// teardown that starts first is started before any signal.
-		signals       int
+		signals       []os.Signal
 		signalAt      time.Duration
 		teardownAt    time.Duration
 		teardownFirst bool
@@ -27,11 +32,17 @@ func TestShutdown(t *testing.T) {
 		wantDeadline  time.Duration // offset from the test's start
 		wantErr       error
 	}{
-		{"a teardown without a signal is bounded from its start", 0, 0, 2 * time.Second, false, false, 12 * time.Second, nil},
-		{"a teardown within the deadline after a signal", 1, 0, 2 * time.Second, false, true, timeout, nil},
-		{"a teardown cut by the deadline counted from the signal", 1, -time.Hour, 0, false, true, timeout - time.Hour, context.DeadlineExceeded},
-		{"a signal during a teardown keeps its deadline", 1, 2 * time.Second, 0, true, true, timeout, nil},
-		{"a second signal ends the teardown", 2, 0, time.Second, false, true, timeout, context.Canceled},
+		{"a teardown without a signal is bounded from its start", nil, 0, 2 * time.Second, false, false, 12 * time.Second, nil},
+		{"a teardown within the deadline after a signal", []os.Signal{term}, 0, 2 * time.Second, false, true, timeout, nil},
+		{"a teardown cut by the deadline counted from the signal", []os.Signal{term}, -time.Hour, 0, false, true, timeout - time.Hour, context.DeadlineExceeded},
+		{"a signal during a teardown keeps its deadline", []os.Signal{term}, 2 * time.Second, 0, true, true, timeout, nil},
+		{"a second signal ends the teardown", []os.Signal{term, term}, 0, time.Second, false, true, timeout, context.Canceled},
+		{"a hangup ends the run as a SIGTERM does", []os.Signal{hangup}, 0, 2 * time.Second, false, true, timeout, nil},
+		{"a hangup's deadline is counted from it", []os.Signal{hangup}, -time.Hour, 0, false, true, timeout - time.Hour, context.DeadlineExceeded},
+		{"a hangup sent again keeps the teardown", []os.Signal{hangup, hangup, hangup}, 0, time.Second, false, true, timeout, nil},
+		{"a hangup after a SIGINT keeps the teardown", []os.Signal{intr, hangup}, 0, time.Second, false, true, timeout, nil},
+		{"a SIGTERM after a hangup ends the teardown", []os.Signal{hangup, term}, 0, time.Second, false, true, timeout, context.Canceled},
+		{"a SIGINT after hangups ends the teardown", []os.Signal{hangup, hangup, intr}, 0, time.Second, false, true, timeout, context.Canceled},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -52,11 +63,15 @@ func TestShutdown(t *testing.T) {
 				ctx, cancel = startTeardown()
 			}
 			clock = start.Add(tc.signalAt)
-			for range tc.signals {
-				// An unbuffered send returns once the watcher took the signal.
-				signals <- syscall.SIGTERM
+			for _, sig := range tc.signals {
+				// An unbuffered send returns once the watcher took the signal; a
+				// forced teardown has no watcher left to take more.
+				select {
+				case signals <- sig:
+				case <-s.forced.Done():
+				}
 			}
-			if tc.signals > 0 {
+			if len(tc.signals) > 0 {
 				<-s.run.Done()
 			}
 			if !tc.teardownFirst {

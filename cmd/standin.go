@@ -63,7 +63,10 @@ func (a app) sessionLog(name string) (own io.Writer, finish func(error)) {
 	f, err := a.openLog(name)
 	if err != nil {
 		fmt.Fprintf(a.stderr, "hermod: %v\n", err)
-		return a.stderr, func(error) {}
+		// stderr alone, though still through a tee whose write never fails: a
+		// stderr whose terminal has gone would otherwise fail the Mutagen
+		// commands that print to it, the detach's pause among them.
+		return &logTee{log: io.Discard, err: a.stderr}, func(error) {}
 	}
 	tee := &logTee{log: &timestamped{w: f}, err: a.stderr}
 	return tee, func(err error) {

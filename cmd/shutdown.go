@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -17,11 +18,11 @@ import (
 const defaultTeardownTimeout = 10 * time.Second
 
 // shutdown is the contexts a command runs and tears down under: the run ends
-// at the first SIGINT or SIGTERM, and every teardown at its deadline or at a
-// second signal.
+// at the first SIGINT, SIGTERM or SIGHUP, and every teardown at its deadline
+// or at a second SIGINT or SIGTERM.
 type shutdown struct {
 	run    context.Context
-	forced context.Context // ended by a second signal
+	forced context.Context // ended by a second SIGINT or SIGTERM
 	now    func() time.Time
 
 	signal    chan struct{} // closed at the first signal
@@ -35,19 +36,23 @@ func newShutdown(signals <-chan os.Signal, now func() time.Time) (s *shutdown, s
 	s = &shutdown{run: run, forced: forced, now: now, signal: make(chan struct{})}
 	stopped := make(chan struct{})
 	go func() {
-		for first := true; ; first = false {
+		for first := true; ; {
+			var sig os.Signal
 			select {
-			case <-signals:
+			case sig = <-signals:
 			case <-stopped:
 				return
 			}
-			if !first {
+			switch {
+			case first:
+				first = false
+				s.signalled = now()
+				close(s.signal)
+				endRun()
+			case forces(sig):
 				force()
 				return
 			}
-			s.signalled = now()
-			close(s.signal)
-			endRun()
 		}
 	}()
 	return s, func() {
@@ -56,6 +61,12 @@ func newShutdown(signals <-chan os.Signal, now func() time.Time) (s *shutdown, s
 		force()
 	}
 }
+
+// forces reports whether sig, after the first signal, ends the teardown at
+// once. A hangup never does: closing a terminal sends it more than once, as
+// the shell passes it on to its jobs and the kernel sends it again once the
+// shell exits, and nobody is left at the terminal to ask twice.
+func forces(sig os.Signal) bool { return sig != syscall.SIGHUP }
 
 // teardown starts a teardown context whose deadline is timeout after the
 // start or after the first signal, whichever came first: a teardown that
