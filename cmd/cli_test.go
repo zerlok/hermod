@@ -460,6 +460,33 @@ func TestStandInOutput(t *testing.T) {
 	}
 }
 
+// TestSessionLogNeverFails checks that a write to the stand-in's own output
+// succeeds whether or not its log opened and its stderr still has a reader,
+// so a closed terminal fails none of the commands that print there.
+func TestSessionLogNeverFails(t *testing.T) {
+	cases := []struct {
+		name       string
+		line       string
+		logFails   bool
+		stderrGone bool
+	}{
+		{"a log and a stderr", "Pausing the session\n", false, false},
+		{"a log and no stderr", "Pausing the session\n", false, true},
+		{"no log and a stderr", "Pausing the session\n", true, false},
+		{"no log and no stderr", "Pausing the session\n", true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newApp(t, setup{logFails: tc.logFails, stderrGone: tc.stderrGone})
+			own, finish := a.sessionLog(testHome + "/.cache/hermod/air/dev-api.log")
+			defer finish(nil)
+			if n, err := io.WriteString(own, tc.line); err != nil || n != len(tc.line) {
+				t.Errorf("wrote %d of %d bytes, error %v, want all with none", n, len(tc.line), err)
+			}
+		})
+	}
+}
+
 // TestMutagenOutput checks where each command has the FS relays write
 // Mutagen's output: the stand-in to stderr and its log, and never to stdout,
 // which may be its caller's to read; attach leaves it to the core.

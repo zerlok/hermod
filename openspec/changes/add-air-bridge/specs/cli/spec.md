@@ -135,10 +135,11 @@ the same project.
 - **THEN** a connection to port 9000 on the remote no longer reaches `localhost:8080`
 
 ### Requirement: Graceful shutdown
-Every Hermod command SHALL stop its work at the first SIGINT or SIGTERM and then give up what it holds (the relay
+Every Hermod command SHALL stop its work at the first SIGINT, SIGTERM or SIGHUP and then give up what it holds (the relay
 leases, the attached workspaces) within a teardown deadline: `--teardown-timeout`, else `HERMOD_TEARDOWN_TIMEOUT`,
 else 10 seconds, counted from the first signal or from the start of the teardown, whichever is first. At the deadline, or at a second SIGINT or SIGTERM, the command
-SHALL exit at once with an error, abandoning what is left. The stand-in SHALL take the deadline from
+SHALL exit at once with an error, abandoning what is left; a SIGHUP after the first signal SHALL NOT end the teardown.
+A command started with SIGHUP ignored SHALL keep ignoring it. The stand-in SHALL take the deadline from
 `HERMOD_TEARDOWN_TIMEOUT` alone.
 
 #### Scenario: Teardown within the deadline
@@ -152,6 +153,11 @@ SHALL exit at once with an error, abandoning what is left. The stand-in SHALL ta
 #### Scenario: Teardown without a signal
 - **WHEN** `hermod air acp`'s stdin closes with no signal and detaching hangs
 - **THEN** it exits with an error at the teardown deadline, counted from the start of the teardown
+
+#### Scenario: Terminal closed
+- **WHEN** the terminal running `hermod attach prod-box` is closed while its worker runs
+- **THEN** the run detaches as at SIGTERM, though the terminal and its stderr are gone: the leases are suspended and
+  the workspace's file relays paused, and repeated hangups do not cut the detach short
 
 #### Scenario: Second signal
 - **WHEN** a run that is tearing down receives a second SIGINT

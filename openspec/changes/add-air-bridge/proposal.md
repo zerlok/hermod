@@ -29,8 +29,8 @@ hand.
   picking a winner; mirrors under path-only names are no longer found. A new relay creates both its roots first,
   and a failed status probe is never read as a missing relay (the `ensure-remote-sync-root` and
   `fix-mirror-status-error-swallow` changes, folded in here).
-- Every command ends in two steps: the first SIGINT or SIGTERM ends its work, and giving up what it holds then has
-  a deadline (`--teardown-timeout`, `HERMOD_TEARDOWN_TIMEOUT`, 10 s), cut short by a second signal.
+- Every command ends in two steps: the first SIGINT, SIGTERM or SIGHUP ends its work, and giving up what it holds then has
+  a deadline (`--teardown-timeout`, `HERMOD_TEARDOWN_TIMEOUT`, 10 s), cut short by a second SIGINT or SIGTERM.
 - **BREAKING** The notification back-channel (`hermod notify`, `-N`, `HERMOD_NOTIFY_SOCK`) is removed, and the
   `add-notify-backchannel` and `add-remote-agent` changes are withdrawn.
 

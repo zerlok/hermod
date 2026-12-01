@@ -53,7 +53,7 @@ claude ARGS…          (a link to hermod)  ≡  hermod attach -- claude ARGS…
 | `HERMOD_REMOTE`     | The remote when `REMOTE` is not given. A command with neither fails before doing anything.   |
 | `HERMOD_REMOTE_CMD` | `attach`'s command when no `-- COMMAND` is given: a command line run by the remote's shell.  |
 | `HERMOD_ORIGIN`     | The name this machine is given on the remote; the local hostname when unset. Set to empty, nothing on the remote names the machine. |
-| `HERMOD_TEARDOWN_TIMEOUT` | How long a command may take to give up what it holds, from the first SIGINT or SIGTERM or the start of its teardown, whichever is first; `--teardown-timeout` on every command, 10 s by default. |
+| `HERMOD_TEARDOWN_TIMEOUT` | How long a command may take to give up what it holds, from the first SIGINT, SIGTERM or SIGHUP or the start of its teardown, whichever is first; `--teardown-timeout` on every command, 10 s by default. |
 
 An argument always wins over the environment.
 
@@ -276,7 +276,8 @@ mapped one.
 ### Teardown is bounded
 A first signal ends the run; giving up the relays then has a deadline of its own, counted from that signal or the
 teardown's start, whichever is first, so the relays are settled when the network allows, and a second signal or
-the deadline exits at once. What the deadline cuts is left for the next session to settle.
+the deadline exits at once. A closed terminal's SIGHUP stops the run as SIGTERM does, but never as a second signal:
+one hangup arrives more than once. What the deadline cuts is left for the next session to settle.
 
 ### Two sources say what a conversation is doing
 Whether a conversation runs is the agent program's to say, and whether a process exists under Hermod's name is

@@ -586,8 +586,13 @@ it is handed.
 
 | Context  | Ends                                                                                   | Bounds                                     |
 |----------|----------------------------------------------------------------------------------------|--------------------------------------------|
-| run      | at the first SIGINT or SIGTERM                                                         | the command's work: an attach, a chat connection |
-| teardown | at its deadline, counted from the start of the teardown or the first signal, whichever is first, or at a second signal | giving up what the run holds: detaching, the last lines written to the client |
+| run      | at the first SIGINT, SIGTERM or SIGHUP                                                 | the command's work: an attach, a chat connection |
+| teardown | at its deadline, counted from the start of the teardown or the first signal, whichever is first, or at a second SIGINT or SIGTERM | giving up what the run holds: detaching, the last lines written to the client |
+
+SIGHUP is a closed terminal. It never ends a teardown, since one hangup arrives more than once: the shell passes it on
+to its jobs and the kernel sends it again as the shell exits. The ssh attached to the terminal dies of the same
+hangup; the detach reads which workers remain over connections of its own, and a write to the gone terminal fails
+only that write. Under nohup, which ignores SIGHUP, Hermod leaves it ignored.
 
 The deadline is `--teardown-timeout`, else `HERMOD_TEARDOWN_TIMEOUT`, else 10 s. What it cuts is abandoned: the
 kernel unlocks the process's leases, its FS and IO relays are left Disconnected, its Net relays end with it, and

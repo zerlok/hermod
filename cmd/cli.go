@@ -112,9 +112,17 @@ type app struct {
 }
 
 // Run runs this process's invocation and returns its exit code. The first
-// SIGINT or SIGTERM ends the command's run, so a session unwinds through its
-// detach rather than leaving its relays leased; the detach is bounded by the
-// teardown's deadline, and a second signal ends it at once.
+// SIGINT, SIGTERM or SIGHUP ends the command's run, so a session unwinds
+// through its detach rather than leaving its relays leased; the detach is
+// bounded by the teardown's deadline, and a second SIGINT or SIGTERM ends it
+// at once.
+//
+// SIGHUP is what closing the terminal sends, so the detach runs with no
+// terminal: a write to stderr fails with EIO, which costs only that line. The
+// ssh that attached the terminal ends with the same hangup, and the detach
+// reads which workers remain over connections of its own. A caller that
+// started Hermod with SIGHUP ignored, as nohup does, keeps it ignored:
+// catching it would undo the caller's choice.
 //
 // SIGPIPE is caught too. A caller such as the Agent SDK may stop reading
 // Hermod's stdout or stderr before Hermod is done, and Go kills a program that
@@ -124,7 +132,11 @@ type app struct {
 // starts, and a caught one does not.
 func Run() int {
 	signals := make(chan os.Signal, 2)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	stops := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		stops = append(stops, syscall.SIGHUP)
+	}
+	signal.Notify(signals, stops...)
 	defer signal.Stop(signals)
 	contexts, stop := newShutdown(signals, time.Now)
 	defer stop()
@@ -217,7 +229,7 @@ func newRootCmd(a app) *cobra.Command {
 		SilenceErrors: true,
 	}
 	cmd.PersistentFlags().Duration(teardownTimeoutFlag, defaultTeardownTimeout,
-		"how long to give up what the command holds, from the first SIGINT or SIGTERM or the start of its teardown ("+envTeardownTimeout+")")
+		"how long to give up what the command holds, from the first SIGINT, SIGTERM or SIGHUP or the start of its teardown ("+envTeardownTimeout+")")
 	cmd.AddCommand(newAttachCmd(a), newAirCmd(a))
 	return cmd
 }
