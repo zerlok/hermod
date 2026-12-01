@@ -60,10 +60,9 @@ The command line, what Air expects and the decisions are in [design.md](design.m
 
 ## Impact
 
-- Code: Hermod is rebuilt on the packages in [ARCHITECTURE](../../../docs/ARCHITECTURE.md#packages); `control`,
-  `sandbox`, `mirror` and `hook` are replaced, and `notify` is removed.
+- Code: Hermod is rebuilt as [ARCHITECTURE](../../../docs/ARCHITECTURE.md) describes; `hermod notify` is removed.
 - Files: `~/.jetbrains/acp.json` locally, and a private directory per worker on the remote.
-- Dependencies: no new Go module; ACP and JSON-RPC are Hermod's own code on the standard library. The remote needs what
+- Dependencies: no new Go module; Hermod uses no third-party ACP SDK. The remote needs what
   [docs/air-integration.md](../../../docs/air-integration.md#nothing-of-hermods-runs-on-the-remote) lists, and
   `claude-agent-acp` for chat mode. Nothing of Hermod's is installed on the remote.
-- Docs: README.md, docs/ARCHITECTURE.md and docs/air-integration.md follow the new command line and packages.
+- Docs: README.md, docs/ARCHITECTURE.md and docs/air-integration.md follow the new command line.
