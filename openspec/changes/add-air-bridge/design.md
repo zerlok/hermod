@@ -42,7 +42,7 @@ chat UI speaks the Agent Client Protocol (ACP) to an agent it starts from `acp.j
 ## Command line
 
 ```
-hermod attach         [REMOTE] [-s NAME] [-C DIR] [-R PORT:ADDRESS]… [-n] [--teardown-timeout=DURATION] [-- COMMAND…]
+hermod attach         [REMOTE] [-s NAME] [-C DIR] [-R REMOTE_PORT:LOCAL_PORT]… [-n] [--teardown-timeout=DURATION] [-- COMMAND…]
 hermod air configure  {claude} [REMOTE] [--name=NAME] [--origin=NAME] [-n] [--teardown-timeout=DURATION]
 hermod air acp        {claude} [REMOTE] [--teardown-timeout=DURATION]
 claude ARGS…          (a link to hermod)  ≡  hermod attach -- claude ARGS…
@@ -62,8 +62,9 @@ Runs a session: the workspace the directory belongs to, a worker in it running `
 caller attached to both. It replaces the bare `hermod <sandbox>` form.
 
 - `-s` names the worker, `-C` gives the directory, `-n` prints the plan and changes nothing.
-- `-R PORT:ADDRESS` relays calls to `PORT` on the remote to `ADDRESS` locally, unfiltered, for a listener the user
-  runs themselves. It may be given more than once.
+- `-R REMOTE_PORT:LOCAL_PORT` relays calls to `REMOTE_PORT` on the remote to `LOCAL_PORT` on the local loopback,
+  unfiltered, for a listener the user runs themselves. The ports come in the order `kubectl port-forward` takes them;
+  a relay to another host is out of scope. It may be given more than once.
 
 ### The stand-in: `hermod` named `claude`
 

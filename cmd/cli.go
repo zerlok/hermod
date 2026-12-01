@@ -283,7 +283,7 @@ func newAttachCmd(a app) *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&name, "session", "s", "", "the worker's name, for a command that is no agent's conversation (default: the directory's slug)")
 	cmd.Flags().StringVarP(&dir, "directory", "C", "", "the directory to work in (default: the current directory)")
-	cmd.Flags().StringArrayVarP(&forwards, "relay", "R", nil, "relay calls to PORT on the remote to ADDRESS here, as PORT:ADDRESS; repeatable")
+	cmd.Flags().StringArrayVarP(&forwards, "relay", "R", nil, "relay calls to REMOTE_PORT on the remote to LOCAL_PORT on this machine's loopback, as REMOTE_PORT:LOCAL_PORT; repeatable")
 	cmd.Flags().BoolVarP(&dryRun, "dry-run", "n", false, "print the commands that would change a state, and run none of them")
 	return cmd
 }

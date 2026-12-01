@@ -106,30 +106,34 @@ can be pasted, and SHALL run none of them.
 
 ## ADDED Requirements
 
-### Requirement: Relay a remote port to a local address
-`hermod attach` SHALL accept a `-R <port>:<address>` flag, any number of times. For each one, while the run is
-attached, a connection to `<port>` on the remote SHALL reach `<address>` on the local workstation, passed through
-unfiltered. The relayed port SHALL belong to the run that asked for it and SHALL NOT be shared with another run in
-the same project. A port another process listens on on the remote, over IPv4, IPv6 or both, SHALL NOT be relayed,
-and the run SHALL say so.
+### Requirement: Relay a remote port to a local port
+`hermod attach` SHALL accept a `-R <remote-port>:<local-port>` flag, any number of times. For each one, while the run
+is attached, a connection to `<remote-port>` on the remote SHALL reach `<local-port>` on the local workstation's
+loopback, passed through unfiltered. A `-R` naming a local host or address SHALL fail before anything starts. The
+relayed port SHALL belong to the run that asked for it and SHALL NOT be shared with another run in the same project.
+A port another process listens on on the remote, over IPv4, IPv6 or both, SHALL NOT be relayed, and the run SHALL
+say so.
 
 #### Scenario: A local listener reached from the remote
-- **WHEN** the user runs `hermod attach prod-box -R 9000:localhost:8080` and a process on the remote connects to
-  port 9000
+- **WHEN** the user runs `hermod attach prod-box -R 9000:8080` and a process on the remote connects to port 9000
 - **THEN** the connection reaches `localhost:8080` on the local workstation
 
 #### Scenario: Several ports
-- **WHEN** the user runs `hermod attach prod-box -R 9000:localhost:8080 -R 9001:localhost:8081`
+- **WHEN** the user runs `hermod attach prod-box -R 9000:8080 -R 9001:8081`
 - **THEN** both ports are relayed for the run
 
 #### Scenario: A port taken over one address family
 - **WHEN** a process on the remote listens on port 9000 over IPv4 alone, and the user runs
-  `hermod attach prod-box -R 9000:localhost:8080`
+  `hermod attach prod-box -R 9000:8080`
 - **THEN** port 9000 is not relayed, for IPv6's callers either, and the run says so
 
 #### Scenario: Port gone with the run
-- **WHEN** the run that asked for `-R 9000:localhost:8080` detaches
+- **WHEN** the run that asked for `-R 9000:8080` detaches
 - **THEN** a connection to port 9000 on the remote no longer reaches `localhost:8080`
+
+#### Scenario: A relay to another host
+- **WHEN** the user runs `hermod attach prod-box -R 9000:db.internal:5432`
+- **THEN** Hermod fails, naming the `REMOTE_PORT:LOCAL_PORT` form, before any relay, sync or worker starts
 
 ### Requirement: Graceful shutdown
 Every Hermod command SHALL stop its work at the first SIGINT, SIGTERM or SIGHUP and then give up what it holds (the relay
