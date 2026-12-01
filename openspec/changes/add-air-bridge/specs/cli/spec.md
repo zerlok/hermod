@@ -119,7 +119,8 @@ can be pasted, and SHALL run none of them.
 `hermod attach` SHALL accept a `-R <port>:<address>` flag, any number of times. For each one, while the run is
 attached, a connection to `<port>` on the remote SHALL reach `<address>` on the local workstation, passed through
 unfiltered. The relayed port SHALL belong to the run that asked for it and SHALL NOT be shared with another run in
-the same project.
+the same project. A port another process listens on on the remote, over IPv4, IPv6 or both, SHALL NOT be relayed,
+and the run SHALL say so.
 
 #### Scenario: A local listener reached from the remote
 - **WHEN** the user runs `hermod attach prod-box -R 9000:localhost:8080` and a process on the remote connects to
@@ -129,6 +130,11 @@ the same project.
 #### Scenario: Several ports
 - **WHEN** the user runs `hermod attach prod-box -R 9000:localhost:8080 -R 9001:localhost:8081`
 - **THEN** both ports are relayed for the run
+
+#### Scenario: A port taken over one address family
+- **WHEN** a process on the remote listens on port 9000 over IPv4 alone, and the user runs
+  `hermod attach prod-box -R 9000:localhost:8080`
+- **THEN** port 9000 is not relayed, for IPv6's callers either, and the run says so
 
 #### Scenario: Port gone with the run
 - **WHEN** the run that asked for `-R 9000:localhost:8080` detaches

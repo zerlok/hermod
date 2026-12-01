@@ -94,8 +94,8 @@ rather than executed. The interactive attach SHALL NOT take over the terminal in
 
 ### Requirement: Read-only probes stay real under dry-run
 Even in a dry-run, Hermod SHALL run for real the commands that only read a state: git-identity reads, Mutagen
-status queries, and the reading of the workspace's workers and of a conversation's state, so the dry-run plan
-reflects the true identity, sync state and workers.
+status queries, the reading of the workspace's workers and of a conversation's state, and the check of whether a
+remote port to relay is taken, so the dry-run plan reflects the true identity, sync state and workers.
 
 #### Scenario: Probes run for real in dry-run
 - **WHEN** Hermod runs a dry-run

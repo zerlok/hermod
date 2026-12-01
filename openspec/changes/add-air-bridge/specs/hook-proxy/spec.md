@@ -69,7 +69,7 @@ When the worker's remote port cannot be bound for the relay, the session SHALL r
 next session attached to the worker SHALL try the same port again.
 
 #### Scenario: Port taken
-- **WHEN** another process holds the worker's hook port on the remote
+- **WHEN** another process holds the worker's hook port on the remote, over IPv4, IPv6 or both
 - **THEN** the session attaches without hooks and the failure is logged
 
 ### Requirement: Tokens never print

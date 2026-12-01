@@ -7,7 +7,9 @@ package openssh
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/zerlok/hermod/internal/adapters/shell"
@@ -19,6 +21,7 @@ import (
 // Host is a remote host reached over ssh.
 type Host struct {
 	exec shell.Executor
+	read shell.Executor
 	host string
 }
 
@@ -27,8 +30,11 @@ var (
 	_ workspace.Runner = Host{}
 )
 
-// New is host, its ssh run on exec: the dry-run leaf in a dry run.
-func New(exec shell.Executor, host string) Host { return Host{exec: exec, host: host} }
+// New is host: exec runs what changes the remote, the dry-run leaf in a dry
+// run, and read what only reads a state, which always runs.
+func New(exec, read shell.Executor, host string) Host {
+	return Host{exec: exec, read: read, host: host}
+}
 
 // readyLine is what the remote command of a forward's connection prints once
 // it runs, by which time the forward is bound: ssh requests its forwards before
@@ -36,8 +42,37 @@ func New(exec shell.Executor, host string) Host { return Host{exec: exec, host: 
 // ExitOnForwardFailure a refused forward ends ssh before the line can arrive.
 const readyLine = "hermod-net-ready"
 
-// Forward runs `ssh -R` on a connection of its own, which lasts until ctx ends.
+// errPortTaken is a remote port another process listens on.
+var errPortTaken = errors.New("another process listens on it on the remote")
+
+// takenStatus is what the listening script exits with for a port taken.
+const takenStatus = 3
+
+// socketTables are where Linux lists its TCP sockets, IPv4's and IPv6's.
+var socketTables = []string{"/proc/net/tcp", "/proc/net/tcp6"}
+
+// listening exits with its first argument when a socket in the tables after
+// the second argument listens on the port the second names, and with 0
+// otherwise. A socket listening on the port on any address counts: one on an
+// address other than the loopback leaves the forward free to bind, but telling
+// them apart means decoding each table's addresses in the remote's byte order,
+// and such a port is in use on the remote all the same. A table that is
+// missing, as on a remote that is no Linux, lists nothing, so ssh's own report
+// is all there is there.
+const listening = `taken=$1 port=$(printf '%04X' "$2")
+shift 2
+for t; do
+  [ -r "$t" ] || continue
+  awk -v p=":$port" -v taken="$taken" 'FNR > 1 && $4 == "0A" && substr($2, length($2) - 4) == p { exit taken }' "$t" || exit
+done
+exit 0`
+
+// Forward checks that no process listens on remotePort, then runs `ssh -R` on
+// a connection of its own, which lasts until ctx ends.
 func (h Host) Forward(ctx context.Context, remotePort, localPort int) (relay.Forwarding, error) {
+	if err := h.free(ctx, remotePort); err != nil {
+		return nil, err
+	}
 	ssh := NewSSH(h.exec, h.host, WithoutSharedMaster(), WithExitOnForwardFailure(), WithReverseForward(remotePort, localPort))
 	var stderr bytes.Buffer
 	lines := make(chan string)
@@ -85,6 +120,31 @@ func (h Host) Forward(ctx context.Context, remotePort, localPort int) (relay.For
 		return nil, ctx.Err()
 	}
 	return forwarding{ex: ex}, nil
+}
+
+// free fails when another process listens on port on the remote. ssh asks
+// sshd to listen on localhost, both 127.0.0.1 and ::1, and sshd counts the
+// forward set up once either address binds, so a port taken on one family
+// alone passes ExitOnForwardFailure, and the forward reaches only the callers
+// that pick the other. A bind address per family would not help: sshd ignores
+// the address a client asks for unless its GatewayPorts lets the client choose,
+// and it does not by default. A process can still take the port between the
+// check and the bind; the forward's own failure covers that once it takes
+// both families.
+func (h Host) free(ctx context.Context, port int) error {
+	var stderr bytes.Buffer
+	_, err := shell.Run(ctx, NewSSH(h.read, h.host),
+		shell.WithArgs("sh", "-c", listening, "sh", strconv.Itoa(takenStatus), strconv.Itoa(port)),
+		shell.WithArgs(socketTables...),
+		shell.WithStderrWriter(&stderr),
+	)
+	if code, ok := shell.ExitCode(err); ok && code == takenStatus {
+		return errPortTaken
+	}
+	if err != nil {
+		return fmt.Errorf("read the remote's sockets: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
 }
 
 type forwarding struct{ ex shell.Execution }
