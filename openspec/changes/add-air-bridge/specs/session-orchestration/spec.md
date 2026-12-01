@@ -84,13 +84,22 @@ stop the others from being given up, and every such error SHALL be reported.
 
 ### Requirement: Dry-run prints instead of executing side effects
 Under dry-run, side-effecting commands SHALL be printed as copy-pasteable shell lines and treated as successful
-rather than executed. The interactive attach SHALL NOT take over the terminal in a dry-run.
+rather than executed. The interactive attach SHALL NOT take over the terminal in a dry-run. A command that runs a
+script embedded in Hermod SHALL be printed with the script's file name in the repository and its arguments, quoted
+once, in place of the script's text, so its line shows what runs rather than being one to paste; a real run SHALL
+send the script as it does without dry-run.
 
 #### Scenario: Side-effecting commands are printed
 - **WHEN** Hermod runs in dry-run mode
 - **THEN** each side-effecting command (relay connect, flush, pause and removal, worker start, the attach) is
   printed as a shell line
 - **AND** none of them are actually executed
+
+#### Scenario: Embedded scripts are printed by name
+- **WHEN** a dry run prints a command that runs one of the remote scripts, such as `write.sh` or `keep.sh`
+- **THEN** the line shows the script's file name followed by its arguments, e.g.
+  `ssh REMOTE 'write.sh .hermod/s/.STAGING env 164'`
+- **AND** a script nested in another's arguments, such as `pane.sh` within `keep.sh`'s, is printed by name too
 
 ### Requirement: Read-only probes stay real under dry-run
 Even in a dry-run, Hermod SHALL run for real the commands that only read a state: git-identity reads, Mutagen

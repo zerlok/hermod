@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +27,12 @@ type Command struct {
 	Args []string  // the program and its arguments, run with no intermediate shell
 	Dir  string    // working directory; "" is the current one
 	Env  envs.Vars // variables added to the process environment
+
+	// Plan is Args as a dry run prints them, nil when it prints Args. It names
+	// a program that Args carry as text, such as a script handed to `sh -c`,
+	// so a plan shows which script runs, with its arguments quoted once,
+	// rather than the script itself quoted as deep as it is nested.
+	Plan []string
 
 	// The streams, each nil for the null device. A wrapper hands them to the
 	// leaf as they are, and only the leaf opens them.
@@ -60,7 +67,30 @@ func (cmd Command) Inline() string {
 // plan is the Command's line as a dry run prints it: a secret prints as its
 // mask, so a plan shows that a credential is passed and never the credential.
 func (cmd Command) plan() string {
-	return cmd.render(func(v envs.Value) string { return QuoteWord(v.String()) })
+	return cmd.planned().render(func(v envs.Value) string { return QuoteWord(v.String()) })
+}
+
+// planned is the Command as a dry run prints it: its Plan in place of its
+// Args.
+func (cmd Command) planned() Command {
+	if cmd.Plan != nil {
+		cmd.Args, cmd.Plan = cmd.Plan, nil
+	}
+	return cmd
+}
+
+// appendArgs adds args to the arguments and plan to the plan, the plan
+// written out once it differs from the arguments.
+func (cmd *Command) appendArgs(args, plan []string) {
+	if cmd.Plan == nil && slices.Equal(args, plan) {
+		cmd.Args = append(cmd.Args, args...)
+		return
+	}
+	if cmd.Plan == nil {
+		cmd.Plan = slices.Clone(cmd.Args)
+	}
+	cmd.Args = append(cmd.Args, args...)
+	cmd.Plan = append(cmd.Plan, plan...)
 }
 
 func (cmd Command) render(render func(envs.Value) string) string {
@@ -128,6 +158,7 @@ func WithRewrapped(orig Command) CommandOption {
 	return commandOptionFunc(func(cmd *Command) {
 		orig.apply(cmd)
 		cmd.Args = nil
+		cmd.Plan = nil
 		cmd.Dir = ""
 		cmd.Env = envs.Vars{}
 	})
@@ -138,6 +169,7 @@ func WithDefaults(opts ...CommandOption) CommandOption {
 	return commandOptionFunc(func(cmd *Command) {
 		if cmd.Args == nil {
 			cmd.Args = command.Args
+			cmd.Plan = command.Plan
 		}
 		if cmd.Dir == "" {
 			cmd.Dir = command.Dir
@@ -164,11 +196,29 @@ func WithDefaults(opts ...CommandOption) CommandOption {
 }
 
 func WithArgs(args ...string) CommandOption {
-	return commandOptionFunc(func(cmd *Command) { cmd.Args = append(cmd.Args, args...) })
+	return commandOptionFunc(func(cmd *Command) { cmd.appendArgs(args, args) })
+}
+
+// WithWrappedArgs adds wrap of orig to the arguments, and wrap of orig as a
+// dry run prints it to the plan, for a wrapper that folds orig into its own
+// arguments: a program orig's plan names stays named inside the wrapper's.
+func WithWrappedArgs(orig Command, wrap func(Command) []string) CommandOption {
+	return commandOptionFunc(func(cmd *Command) { cmd.appendArgs(wrap(orig), wrap(orig.planned())) })
+}
+
+// WithArgsOf adds the arguments of other, and its plan to the plan.
+func WithArgsOf(other Command) CommandOption {
+	return WithWrappedArgs(other, func(c Command) []string { return c.Args })
+}
+
+// WithPlan prints the arguments so far as plan in a dry run; the arguments
+// added after it are printed as they are.
+func WithPlan(plan ...string) CommandOption {
+	return commandOptionFunc(func(cmd *Command) { cmd.Plan = slices.Clone(plan) })
 }
 
 func WithArgsReset(args ...string) CommandOption {
-	return commandOptionFunc(func(cmd *Command) { cmd.Args = args })
+	return commandOptionFunc(func(cmd *Command) { cmd.Args, cmd.Plan = args, nil })
 }
 
 func WithDir(dir string) CommandOption {

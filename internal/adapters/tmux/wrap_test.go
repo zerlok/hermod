@@ -321,6 +321,33 @@ func TestNestingWithTmux(t *testing.T) {
 			false,
 		},
 		{
+			"inlined script over ssh",
+			func(leaf shell.Executor) shell.Executor { return openssh.NewSSH(leaf, "prod") },
+			writeSh.inlined("STAGING", "env", "11"),
+			[]string{"ssh", "prod", shell.JoinArgs([]string{"sh", "-c", string(writeScript), "write", "STAGING", "env", "11"})},
+			"ssh prod 'write.sh STAGING env 11'\n",
+			false,
+		},
+		{
+			"piped script over ssh",
+			func(leaf shell.Executor) shell.Executor { return openssh.NewSSH(leaf, "prod") },
+			streamSh.piped("STAGING", "in.fifo"),
+			[]string{"ssh", "prod", "sh -s -- STAGING in.fifo"},
+			"ssh prod 'stream.sh STAGING in.fifo'\n",
+			false,
+		},
+		{
+			"inlined script under login over tmux over ssh",
+			func(leaf shell.Executor) shell.Executor {
+				return openssh.NewLogin(newWrapper(openssh.NewSSH(leaf, "prod"), "api", detached()))
+			},
+			paneSh.inlined("dir", "claude"),
+			[]string{"ssh", "prod", shell.JoinArgs([]string{"tmux", "new-session", "-d", "-s", "api", "--",
+				"sh", "-c", `exec "$SHELL" -lc "$1"`, "sh", shell.JoinArgs([]string{"sh", "-c", string(paneScript), "pane", "dir", "claude"})})},
+			`ssh prod 'tmux new-session -d -s api -- sh -c '\''exec "$SHELL" -lc "$1"'\'' sh '\''pane.sh dir claude'\'''` + "\n",
+			false,
+		},
+		{
 			"tmux over ssh refuses a secret",
 			func(leaf shell.Executor) shell.Executor {
 				return newWrapper(openssh.NewSSH(leaf, "prod", openssh.WithTty()), "api")

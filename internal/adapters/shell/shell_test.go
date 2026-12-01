@@ -86,6 +86,8 @@ func TestPlan(t *testing.T) {
 			Command{Args: []string{"claude"}, Env: envs.New(envs.VarSecret("ANTHROPIC_API_KEY", "sk-ant-secret"))},
 			"ANTHROPIC_API_KEY='secret.Token(redacted)' claude",
 		},
+		{"plan in place of args", Command{Args: []string{"sh", "-c", `echo "$1"`, "say", "it's"}, Plan: []string{"say.sh", "it's"}}, `say.sh 'it'\''s'`},
+		{"plan with dir", Command{Args: []string{"sh", "-c", "pwd", "where"}, Plan: []string{"where.sh"}, Dir: "/srv"}, "cd /srv && where.sh"},
 		{"dir without a command", Command{Dir: "/srv"}, "cd /srv"},
 		{"env without a command", Command{Env: envs.New(envs.VarPlain("A", "1"))}, "A=1"},
 		{"dir and env without a command", Command{Dir: "/srv", Env: envs.New(envs.VarPlain("A", "1"))}, "cd /srv && A=1"},
@@ -95,6 +97,42 @@ func TestPlan(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.cmd.plan(); got != tc.want {
 				t.Errorf("plan() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestPlannedArgs checks that the options build the arguments a command runs
+// and, apart from them, the plan a dry run prints.
+func TestPlannedArgs(t *testing.T) {
+	script := NewCommand(WithArgs("sh", "-c", "echo hi", "hi"), WithPlan("hi.sh"), WithArgs("a b"))
+	cases := []struct {
+		name     string
+		opts     []CommandOption
+		wantArgs []string
+		wantPlan string
+	}{
+		{"args are the plan", []CommandOption{WithArgs("ls", "-l")}, []string{"ls", "-l"}, "ls -l"},
+		{"plan replaces the args so far", []CommandOption{WithArgs("sh", "-c", "echo hi"), WithPlan("hi.sh")}, []string{"sh", "-c", "echo hi"}, "hi.sh"},
+		{"args after the plan extend both", []CommandOption{WithArgs("sh", "-s", "--"), WithPlan("hi.sh"), WithArgs("a b")}, []string{"sh", "-s", "--", "a b"}, "hi.sh 'a b'"},
+		{"args of a planned command", []CommandOption{WithArgs("run"), WithArgsOf(script)}, []string{"run", "sh", "-c", "echo hi", "hi", "a b"}, "run hi.sh 'a b'"},
+		{
+			"wrapped args keep the plan named",
+			[]CommandOption{WithArgs("ssh", "prod"), WithWrappedArgs(script, func(c Command) []string { return []string{JoinArgs(c.Args)} })},
+			[]string{"ssh", "prod", `sh -c 'echo hi' hi 'a b'`},
+			`ssh prod 'hi.sh '\''a b'\'''`,
+		},
+		{"reset drops the plan", []CommandOption{script, WithArgsReset("ls")}, []string{"ls"}, "ls"},
+		{"rewrapped drops the plan", []CommandOption{WithRewrapped(script), WithArgs("ls")}, []string{"ls"}, "ls"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := NewCommand(tc.opts...)
+			if !reflect.DeepEqual(cmd.Args, tc.wantArgs) {
+				t.Errorf("Args = %q, want %q", cmd.Args, tc.wantArgs)
+			}
+			if got := cmd.plan(); got != tc.wantPlan {
+				t.Errorf("plan() = %q, want %q", got, tc.wantPlan)
 			}
 		})
 	}

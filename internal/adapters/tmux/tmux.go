@@ -42,6 +42,43 @@ var (
 	actScript []byte
 )
 
+// The embedded scripts by the names of their files.
+var (
+	writeSh  = embedded{file: "write.sh", text: writeScript}
+	streamSh = embedded{file: "stream.sh", text: streamScript}
+	keepSh   = embedded{file: "keep.sh", text: keepScript}
+	paneSh   = embedded{file: "pane.sh", text: paneScript}
+	actSh    = embedded{file: "act.sh", text: actScript}
+)
+
+// embedded is a script embedded here. A dry run prints the name of its file
+// in place of its text, which is in the repository under that name.
+type embedded struct {
+	file string
+	text []byte
+}
+
+// inlined is the command that runs the script with args, its text an argument
+// of `sh -c` and its $0 the file's name without `.sh`.
+func (e embedded) inlined(args ...string) shell.Command {
+	return shell.NewCommand(
+		shell.WithArgs("sh", "-c", string(e.text), strings.TrimSuffix(e.file, ".sh")),
+		shell.WithPlan(e.file),
+		shell.WithArgs(args...),
+	)
+}
+
+// piped is the command that runs the script with args: sh reads it from
+// stdin and takes args as its positional parameters.
+func (e embedded) piped(args ...string) shell.Command {
+	return shell.NewCommand(
+		shell.WithArgs("sh", "-s", "--"),
+		shell.WithPlan(e.file),
+		shell.WithArgs(args...),
+		shell.WithStdinEncoder(serder.Bytes, e.text),
+	)
+}
+
 // New is the tmux of the remote host, reached over ssh: exec runs what
 // changes the remote, so a dry run prints it, and read what only reads a
 // state, which always runs.
@@ -120,10 +157,9 @@ func staging(key worker.Key) (string, error) {
 // argument, not stdin, since attaching and feeding the FIFO take the caller's
 // stdin.
 func act(op string, args ...string) shell.Command {
-	return shell.Command{Args: append([]string{
-		"sh", "-c", string(actScript), "act",
+	return actSh.inlined(append([]string{
 		strconv.Itoa(refusedStatus), strconv.Itoa(lingersStatus), strconv.Itoa(readFailed), strconv.Itoa(absentStatus), op,
-	}, args...)}
+	}, args...)...)
 }
 
 // Start writes the worker's directory and starts spec's process in it. The
@@ -154,7 +190,7 @@ func (r remote) Start(ctx context.Context, spec worker.Spec) (worker.Worker, err
 		return nil, err
 	}
 	if spec.Form == worker.LineStream {
-		if err := w.exec(ctx, "make the line stream of", script(streamScript, staging, fifo, outLog, errLog)); err != nil {
+		if err := w.exec(ctx, "make the line stream of", streamSh.piped(staging, fifo, outLog, errLog)); err != nil {
 			return nil, err
 		}
 	}
@@ -163,19 +199,21 @@ func (r remote) Start(ctx context.Context, spec worker.Spec) (worker.Worker, err
 	for i, t := range spec.Tags {
 		options[i] = sessionOption{Name: option(t), Value: t.Value()}
 	}
-	pane := append([]string{
-		"sh", "-c", string(paneScript), "pane",
+	pane := paneSh.inlined(append([]string{
 		spec.Key.UnderHome(), staging, spec.Process.Dir, worker.EnvDir, pidFile, envFile,
 		spec.Form.String(), fifo, outLog, errLog, shell.JoinArgs(s.keepFailedPane()),
-	}, spec.Process.Args...)
+	}, spec.Process.Args...)...)
 	made, err := handed(ctx, func(in shell.Executor) shell.Executor {
 		return openssh.NewLogin(newWrapper(in, spec.Key.String(), detached(), withSessionOptions(options...)))
 	}, pane)
 	if err != nil {
 		return nil, fmt.Errorf("start worker %s: %w", spec.Key, err)
 	}
-	keep := append([]string{spec.Key.UnderHome(), staging, strconv.Itoa(refusedStatus), shell.JoinArgs(s.has())}, made...)
-	err = w.exec(ctx, "start", script(keepScript, keep...))
+	keep := shell.NewCommand(
+		keepSh.piped(spec.Key.UnderHome(), staging, strconv.Itoa(refusedStatus), shell.JoinArgs(s.has())),
+		shell.WithArgsOf(made),
+	)
+	err = w.exec(ctx, "start", keep)
 	if refused(err) {
 		return nil, fmt.Errorf("start %s: %w", spec.Key, worker.ErrPresent)
 	}
@@ -185,22 +223,22 @@ func (r remote) Start(ctx context.Context, spec worker.Spec) (worker.Worker, err
 	return w, nil
 }
 
-// handed is args as the executors wrap makes hand them inward, run nowhere,
-// for a script on the remote that decides whether to run them.
-func handed(ctx context.Context, wrap func(shell.Executor) shell.Executor, args []string) ([]string, error) {
+// handed is the arguments of cmd as the executors wrap makes hand them inward,
+// run nowhere, for a script on the remote that decides whether to run them.
+func handed(ctx context.Context, wrap func(shell.Executor) shell.Executor, cmd shell.Command) (shell.Command, error) {
 	var c capture
-	if err := wrap(&c).Exec(ctx, shell.Command{Args: args}).Wait(); err != nil {
-		return nil, err
+	if err := wrap(&c).Exec(ctx, cmd).Wait(); err != nil {
+		return shell.Command{}, err
 	}
-	return c.args, nil
+	return shell.NewCommand(shell.WithArgsOf(c.cmd)), nil
 }
 
-// capture is an executor that records the arguments of the command it is
-// handed and runs nothing.
-type capture struct{ args []string }
+// capture is an executor that records the command it is handed and runs
+// nothing.
+type capture struct{ cmd shell.Command }
 
 func (c *capture) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
-	c.args = cmd.Args
+	c.cmd = cmd
 	return shell.NewExecError(ctx, cmd, nil)
 }
 
@@ -341,7 +379,7 @@ func (w tmuxWorker) Key() worker.Key { return w.key }
 // on stdin.
 func (w tmuxWorker) writeDir(ctx context.Context, staging string, spec worker.Spec) error {
 	files := append([]worker.File{{Name: envFile, Content: envDocument(spec.Process.Vars)}}, spec.Files...)
-	opts := []shell.CommandOption{shell.WithArgs("sh", "-c", string(writeScript), "write", staging)}
+	opts := []shell.CommandOption{writeSh.inlined(staging)}
 	var contents []byte
 	for _, f := range files {
 		opts = append(opts, shell.WithArgs(f.Name, strconv.Itoa(len(f.Content))))
@@ -476,16 +514,6 @@ func (c command) Start(ctx context.Context, tty *os.File, out, errOut io.Writer)
 func refused(err error) bool {
 	code, ok := shell.ExitCode(err)
 	return ok && code == refusedStatus
-}
-
-// script is the command that runs a remote script: sh reads it from stdin and
-// takes args as its positional parameters.
-func script(text []byte, args ...string) shell.Command {
-	return shell.NewCommand(
-		shell.WithArgs("sh", "-s", "--"),
-		shell.WithArgs(args...),
-		shell.WithStdinEncoder(serder.Bytes, text),
-	)
 }
 
 // exec runs one command that changes the remote, collecting its output so a
