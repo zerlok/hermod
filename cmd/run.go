@@ -257,7 +257,9 @@ func claudeAgent(runs workspace.Runner) claude.Agent { return claude.New(claude.
 // remoteClaude is Claude answering for the remote host, asked under the remote
 // user's login shell. It only reads, or runs the adapter that serves no
 // project, so it runs in a dry run too.
-func (a app) remoteClaude(host string) claude.Agent { return a.newClaude(openssh.New(a.local, host)) }
+func (a app) remoteClaude(host string) claude.Agent {
+	return a.newClaude(openssh.New(a.local, a.local, host))
+}
 
 // localClaude is Claude answering for this workstation.
 func (a app) localClaude() claude.Agent { return a.newClaude(shell.NewHost(a.local)) }
@@ -299,7 +301,7 @@ func (a app) readRemote(ctx context.Context, host string, exec shell.Executor, s
 	if !path.IsAbs(home) {
 		return workspace.Remote{}, fmt.Errorf("read the home on %s: unexpected answer %q", host, lines)
 	}
-	ssh := openssh.New(exec, host)
+	ssh := openssh.New(exec, a.local, host)
 	return workspace.Remote{
 		Host: host, Home: home,
 		Workers:  tmux.New(exec, a.local, host),
