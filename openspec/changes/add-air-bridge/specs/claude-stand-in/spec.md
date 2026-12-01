@@ -19,7 +19,6 @@ The stand-in SHALL take none of Hermod's flags: all its arguments are Claude's.
 
 ### Requirement: The stand-in resolves its remote from the environment
 The stand-in SHALL take its remote from `HERMOD_REMOTE`, and SHALL fail before doing anything when it is unset.
-`HERMOD_REMOTE_CMD` SHALL NOT apply to the stand-in, whose command is always given.
 
 #### Scenario: Remote from the environment
 - **WHEN** the stand-in starts with `HERMOD_REMOTE=prod-box`
@@ -28,10 +27,6 @@ The stand-in SHALL take its remote from `HERMOD_REMOTE`, and SHALL fail before d
 #### Scenario: No remote
 - **WHEN** the stand-in starts with `HERMOD_REMOTE` unset
 - **THEN** it exits non-zero without running ssh, Mutagen or tmux
-
-#### Scenario: Remote command ignored
-- **WHEN** the stand-in starts with `HERMOD_REMOTE_CMD` set
-- **THEN** the command it runs is still `claude` with its own arguments
 
 ### Requirement: A conversation needs a terminal
 The stand-in SHALL run a conversation only when its caller is on a terminal. Without a terminal it SHALL still run

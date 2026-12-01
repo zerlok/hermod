@@ -44,20 +44,12 @@ func notInAlias(r rune) bool {
 	return unicode.IsSpace(r) || unicode.IsControl(r) || r == '"' || r == '\''
 }
 
-// userShellLine runs its one argument as a command line of the remote user's
-// shell, so the line means there what it means in a terminal of that user.
-const userShellLine = `exec "$SHELL" -c "$1"`
-
-// resolveCommand is the worker's command: the words after `--`, else the
-// environment's command line run by the remote user's shell, else none, which
-// is that user's login shell. A blank line is none: run as a line, it would
-// exit at once and end the worker as it starts.
-func resolveCommand(passthrough []string, lookupEnv func(string) (string, bool)) []string {
+// resolveCommand is the worker's command: the words after `--`, else none,
+// which is the remote user's login shell. No variable supplies a command: an
+// inherited one would run in place of the shell the user typed attach for.
+func resolveCommand(passthrough []string) []string {
 	if len(passthrough) > 0 {
 		return passthrough
-	}
-	if line, _ := lookupEnv(envRemoteCmd); strings.TrimSpace(line) != "" {
-		return []string{"sh", "-c", userShellLine, "sh", line}
 	}
 	return nil
 }

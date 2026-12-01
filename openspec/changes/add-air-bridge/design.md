@@ -51,7 +51,6 @@ claude ARGS…          (a link to hermod)  ≡  hermod attach -- claude ARGS…
 | Variable            | Meaning                                                                                     |
 |---------------------|---------------------------------------------------------------------------------------------|
 | `HERMOD_REMOTE`     | The remote when `REMOTE` is not given. A command with neither fails before doing anything.   |
-| `HERMOD_REMOTE_CMD` | `attach`'s command when no `-- COMMAND` is given: a command line run by the remote's shell.  |
 | `HERMOD_ORIGIN`     | The name this machine is given on the remote; the local hostname when unset. Set to empty, nothing on the remote names the machine. |
 | `HERMOD_TEARDOWN_TIMEOUT` | How long a command may take to give up what it holds, from the first SIGINT or SIGTERM or the start of its teardown, whichever is first; `--teardown-timeout` on every command, 10 s by default. |
 
@@ -74,7 +73,6 @@ put in front. So Hermod is given the name: a symlink called `claude` points to `
 line.
 
 - The stand-in has no `REMOTE` argument, so its remote is `HERMOD_REMOTE`.
-- Its command is given, so `HERMOD_REMOTE_CMD` does not apply.
 - It runs a conversation on a terminal only. Without one it runs calls that end by themselves and refuses a
   conversation, naming `hermod air acp` as the way a program holds one.
 - Its stdout belongs to Claude's caller: Hermod's own output goes to stderr and a log.

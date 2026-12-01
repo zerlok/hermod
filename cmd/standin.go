@@ -18,9 +18,9 @@ import (
 
 // standIn runs `attach -- claude ARGS…` with the options Claude's command
 // line asks for on top. Every argument is Claude's, so the remote comes from
-// the environment alone, and HERMOD_REMOTE_CMD does not apply: the command is
-// given. stdout belongs to Claude's caller, so all of Hermod's own output, the
-// dry-run plan included, goes to stderr and the session's log.
+// the environment alone. stdout belongs to Claude's caller, so all of
+// Hermod's own output, the dry-run plan included, goes to stderr and the
+// session's log.
 //
 // A caller that is not on a terminal is a program, which holds a
 // conversation through `hermod air acp`: Claude runs for it only a call that
