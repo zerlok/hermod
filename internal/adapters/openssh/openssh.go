@@ -1,7 +1,7 @@
 // Package openssh reaches a remote with the OpenSSH client: the ssh and login
 // wrappers every adapter that runs a command there builds on, the hosts the
 // user's ssh configuration names, and a remote host as the relay.Forwards of
-// its Net relays and the workspace.Runs of a run once.
+// its Net relays and the workspace.Runner of a run once.
 package openssh
 
 import (
@@ -23,8 +23,8 @@ type Host struct {
 }
 
 var (
-	_ relay.Forwards = Host{}
-	_ workspace.Runs = Host{}
+	_ relay.Forwards   = Host{}
+	_ workspace.Runner = Host{}
 )
 
 // New is host, its ssh run on exec: the dry-run leaf in a dry run.

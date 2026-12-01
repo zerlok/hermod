@@ -92,11 +92,11 @@ type Remote struct {
 	Workers  worker.Remote  // where the workspace's workers live
 	Syncs    relay.Syncs    // what keeps the FS relays to the remote
 	Forwards relay.Forwards // what carries a Net relay's port from the remote
-	Runs     Runs           // what runs a program once on the remote
+	Runner   Runner         // what runs a program once on the remote
 }
 
-// Runs runs a program once on the remote.
-type Runs interface {
+// Runner runs a program once on the remote.
+type Runner interface {
 	// Run runs args under the remote user's login shell, in dir, or in the
 	// remote user's home when dir does not exist there, with streams as its
 	// stdio, and returns once it ended. A program that ran and failed is its
@@ -672,7 +672,7 @@ type File struct {
 // when that does not exist there. No worker takes part, so nothing of the run
 // outlives it.
 func (w *Workspace) Run(ctx context.Context, dir string, args []string, streams Streams) (Exit, error) {
-	return w.remote.Runs.Run(ctx, w.paths.ToRemote(dir), args, streams)
+	return w.remote.Runner.Run(ctx, w.paths.ToRemote(dir), args, streams)
 }
 
 // Start starts the worker under key as one of the workspace's, running p with

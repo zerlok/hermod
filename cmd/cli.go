@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-
 	"github.com/zerlok/hermod/internal/adapters/air"
 	"github.com/zerlok/hermod/internal/adapters/claude"
 	"github.com/zerlok/hermod/internal/adapters/shell"
@@ -100,8 +99,8 @@ type app struct {
 	lookupEnv  func(key string) (string, bool)
 	environ    func() []string
 	executable func() (string, error)
-	// newClaude builds the Claude that answers through exec.
-	newClaude func(exec shell.Executor) claude.Agent
+	// newClaude builds the Claude that answers through runs.
+	newClaude func(runs workspace.Runner) claude.Agent
 	// terminal reports whether the caller is on a terminal.
 	terminal func() bool
 	// openLog opens a log for appending, creating it private.

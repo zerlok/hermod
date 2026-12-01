@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"sync"
+
+	"github.com/zerlok/hermod/internal/core/foundation/iosync"
 )
 
 // Stdio is how an IO relay reaches one remote process's stdio: a Terminal or
@@ -106,7 +108,7 @@ func (r *IO) serve(ctx context.Context) (*serving, error) {
 	// own command. A nil writer is the null device.
 	var errOut io.Writer
 	if r.local.Err != nil {
-		errOut = synced(r.local.Err)
+		errOut = iosync.Writer(r.local.Err)
 	}
 	tty, isFile := r.local.In.(*os.File)
 	switch remote := r.remote.(type) {

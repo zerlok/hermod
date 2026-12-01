@@ -4,25 +4,27 @@
 // for, which AttachOptions builds; and the Server, a proxy.Agent that serves a
 // chat client through Claude's ACP adapter. It follows
 // Claude's command line, files and settings format and changes when they do.
-// It runs every command through the shell.Executor it is built with, or the
-// one it is handed for a start, and knows nothing of which workstation that
-// reaches.
+// It runs every command through the workspace.Runner it is built with, and
+// knows nothing of which workstation that reaches.
 package claude
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
-	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/core/domain/agent"
+	"github.com/zerlok/hermod/internal/core/domain/workspace"
 )
 
 // Config is what Claude is built with.
 type Config struct {
-	// Exec runs the commands that ask Claude about its conversations and its
-	// config directory, on the workstation this Agent answers for.
-	Exec shell.Executor
+	// Runner runs the commands that ask Claude about its conversations and its
+	// config directory, and the home adapter, on the workstation this Agent
+	// answers for.
+	Runner workspace.Runner
 }
 
 // Agent is Claude Code's contract.
@@ -38,6 +40,14 @@ const Program = "claude"
 
 // New is Claude as cfg builds it.
 func New(cfg Config) Agent { return Agent{cfg: cfg} }
+
+// run runs args in the home of the workstation this Agent answers for.
+func (a Agent) run(ctx context.Context, args []string, streams workspace.Streams) (workspace.Exit, error) {
+	if a.cfg.Runner == nil {
+		return workspace.Exit{}, errors.New("claude: nothing to run Claude's commands with")
+	}
+	return a.cfg.Runner.Run(ctx, "", args, streams)
+}
 
 // isSessionID accepts a UUID in its canonical 8-4-4-4-12 hexadecimal form,
 // the only form Claude stores a conversation under, and safe as a file name.

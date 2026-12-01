@@ -289,13 +289,13 @@ Each group of the [dependencies](#package-dependencies) is a directory: `cmd/`, 
 | `acp`       | adapters    | the ACP wire format: every message parsed in full into a type of its own, or rejected |
 | `air`       | adapters    | JetBrains Air's own facts: `acp.json`, the stand-in link, its hook endpoint, its own ACP messages |
 | `claude`    | adapters    | Claude Code: its command line, files, settings and ACP adapter                   |
-| `shell`     | adapters    | [Workstation](#workstation): how a command runs (real or dry run), the library the other adapters build on; the only package that starts a process |
-| `openssh`   | adapters    | the remote over ssh: the ssh and login wrappers, the hosts the user's ssh configuration names, a Net relay's forward and a run once |
+| `shell`     | adapters    | how a command runs (real or dry run), the library the other adapters build on; the only package that starts a process; the local [Workstation](#workstation) as a run once's `Runner` |
+| `openssh`   | adapters    | the remote [Workstation](#workstation) over ssh: the ssh and login wrappers, the hosts the user's ssh configuration names, a Net relay's forward and a run once |
 | `tmux`      | adapters    | the remote's workers as tmux sessions, reached over ssh, and the scripts each runs there |
 | `mutagen`   | adapters    | the FS relays' syncs as Mutagen sessions of the local daemon                     |
 | `session`   | application | [Session](#session): decides from the agent's and the worker's states            |
 | `proxy`     | application | [Proxy](#proxy): between an ACP client and an agent, routing each chat           |
-| `workspace` | domain      | [Workspace](#workspace): the only package that puts relays and workers together, and names them; a run once as the `Runs` port |
+| `workspace` | domain      | [Workspace](#workspace): the only package that puts relays and workers together, and names them; a run once as the `Runner` port |
 | `relay`     | domain      | [Relay](#relay) and its [leases](#leases); what an FS and a Net relay need as the `Syncs` and `Forwards` ports |
 | `worker`    | domain      | [Worker](#worker): its model, and the remote it needs as the `Remote` port       |
 | `agent`     | domain      | [Agent](#agent): the contract an agent program offers                            |
@@ -304,6 +304,7 @@ Each group of the [dependencies](#package-dependencies) is a directory: `cmd/`, 
 | `fsm`       | foundation  | the state pattern                                                                |
 | `envs`      | foundation  | variables as `KEY=VALUE` pairs                                                   |
 | `secret`    | foundation  | a value that must not be printed                                                 |
+| `iosync`    | foundation  | a writer several goroutines share                                                |
 
 ### Package dependencies
 
@@ -344,6 +345,7 @@ flowchart TD
             pathmap
             serder
             fsm
+            iosync
         end
     end
     cmd --> git
@@ -361,7 +363,7 @@ flowchart TD
     claude --> session
     claude --> proxy
     claude --> agent
-    claude --> shell
+    claude --> workspace
     git --> shell
     session --> workspace
     session --> agent
@@ -376,6 +378,7 @@ flowchart TD
     openssh --> relay
     openssh --> workspace
     openssh --> shell
+    shell --> workspace
     domain --> foundation
 ```
 

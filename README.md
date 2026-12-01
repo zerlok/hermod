@@ -232,5 +232,5 @@ internal/
   core/
     application/  session/ proxy/
     domain/       workspace/ relay/ worker/ agent/
-    foundation/   envs/ fsm/ pathmap/ secret/ serder/
+    foundation/   envs/ fsm/ iosync/ pathmap/ secret/ serder/
 ```

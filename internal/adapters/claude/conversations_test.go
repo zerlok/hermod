@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/core/domain/agent"
 )
 
@@ -231,7 +232,7 @@ func TestList(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ex := answering(string(tc.out), tc.fails)
-			got, err := New(Config{Exec: ex}).List(context.Background(), tc.dir)
+			got, err := New(Config{Runner: shell.NewHost(ex)}).List(context.Background(), tc.dir)
 			if want := [][]string{tc.wantCommand}; !reflect.DeepEqual(ex.Snapshot().Args(), want) {
 				t.Errorf("commands %q, want %q", ex.Snapshot().Args(), want)
 			}
@@ -345,7 +346,7 @@ func TestLookup(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ex := answering(string(tc.out), tc.fails)
-			got, err := New(Config{Exec: ex}).Lookup(context.Background(), tc.id)
+			got, err := New(Config{Runner: shell.NewHost(ex)}).Lookup(context.Background(), tc.id)
 			if want := [][]string{tc.wantCommand}; !reflect.DeepEqual(ex.Snapshot().Args(), want) {
 				t.Errorf("commands %q, want %q", ex.Snapshot().Args(), want)
 			}

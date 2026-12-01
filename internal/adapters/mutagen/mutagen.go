@@ -13,6 +13,7 @@ import (
 	"github.com/zerlok/hermod/internal/adapters/openssh"
 	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/core/domain/relay"
+	"github.com/zerlok/hermod/internal/core/foundation/iosync"
 	"github.com/zerlok/hermod/internal/core/foundation/serder"
 )
 
@@ -23,7 +24,7 @@ import (
 func New(exec, probe shell.Executor, output io.Writer) relay.Syncs {
 	if output != nil {
 		// Mutagen writes stdout and stderr at once, and output receives both.
-		output = shell.Synced(output)
+		output = iosync.Writer(output)
 	}
 	return syncs{exec: exec, probe: probe, output: output}
 }

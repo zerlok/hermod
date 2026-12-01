@@ -139,7 +139,7 @@ func unbounded() (context.Context, context.CancelFunc) {
 }
 
 func (f *fake) remote() workspace.Remote {
-	return workspace.Remote{Host: testHost, Home: testRemoteHome, Workers: f.workers, Syncs: f.syncs, Forwards: f, Runs: f}
+	return workspace.Remote{Host: testHost, Home: testRemoteHome, Workers: f.workers, Syncs: f.syncs, Forwards: f, Runner: f}
 }
 
 func testLocal(t *testing.T) workspace.Local {

@@ -1,10 +1,10 @@
 package claude
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -12,10 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/core/domain/agent"
+	"github.com/zerlok/hermod/internal/core/domain/workspace"
 	"github.com/zerlok/hermod/internal/core/foundation/pathmap"
-	"github.com/zerlok/hermod/internal/core/foundation/serder"
 )
 
 // conversationsScript reports Claude's config directory, its transcripts and
@@ -29,23 +28,23 @@ var conversationsScript string
 // Agent answers for, where it reads Claude's config directory as Claude there
 // does, and returns the lines the script printed.
 func (a Agent) conversations(ctx context.Context, args ...string) ([]string, error) {
-	if a.cfg.Exec == nil {
-		return nil, errors.New("claude: no executor to ask Claude with")
+	var stdout, stderr bytes.Buffer
+	exit, err := a.run(ctx, append([]string{"sh", "-c", conversationsScript, "conversations"}, args...),
+		workspace.Streams{Out: &stdout, Err: &stderr})
+	if err == nil && exit.Code != 0 {
+		err = fmt.Errorf("exit status %d", exit.Code)
 	}
-	var (
-		lines  []string
-		stderr string
-	)
-	_, err := shell.Run(ctx, a.cfg.Exec,
-		shell.WithArgs("sh", "-c", conversationsScript, "conversations"), shell.WithArgs(args...),
-		shell.WithStdoutStrings(&lines), shell.WithStderrDecode(serder.Strings, &stderr))
 	if err != nil {
-		if detail := strings.TrimSpace(stderr); detail != "" {
+		if detail := strings.TrimSpace(stderr.String()); detail != "" {
 			err = fmt.Errorf("%w: %s", err, detail)
 		}
 		return nil, fmt.Errorf("claude: conversations %s: %w", args[0], err)
 	}
-	return lines, nil
+	out := strings.TrimSuffix(stdout.String(), "\n")
+	if out == "" {
+		return nil, nil
+	}
+	return strings.Split(out, "\n"), nil
 }
 
 // StateDir is where Claude keeps the transcripts of the conversations run in

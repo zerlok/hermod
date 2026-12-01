@@ -9,7 +9,6 @@ import (
 	"path"
 
 	"github.com/zerlok/hermod/internal/adapters/acp"
-	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/core/application/proxy"
 	"github.com/zerlok/hermod/internal/core/application/session"
 	"github.com/zerlok/hermod/internal/core/domain/agent"
@@ -101,14 +100,22 @@ func NewServer(a Agent, cfg ServerConfig) Server {
 // the remote's home. It serves no project: it answers the client's hello and
 // lists chats, so it is given none of the caller's variables.
 func (s Server) startHome(ctx context.Context) (io.WriteCloser, io.Reader, func() error, error) {
-	ex := s.agent.cfg.Exec.Exec(ctx, shell.NewCommand(
-		shell.WithArgs("sh", "-c", adapterScript, "adapter"),
-		shell.WithStdinPipe(), shell.WithStdoutPipe(), shell.WithStderrWriter(s.log.Writer()),
-	))
-	if ex.Stdin() == nil || ex.Stdout() == nil {
-		return nil, nil, nil, errors.Join(errors.New("claude: the adapter's stdio is not piped"), ex.Wait())
-	}
-	return ex.Stdin(), ex.Stdout(), ex.Wait, nil
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		exit, err := s.agent.run(ctx, []string{"sh", "-c", adapterScript, "adapter"},
+			workspace.Streams{In: inR, Out: outW, Err: s.log.Writer()})
+		if err == nil && exit.Code != 0 {
+			err = fmt.Errorf("claude: the adapter exited with status %d", exit.Code)
+		}
+		// The adapter's output ends with it, and what is still written to it
+		// fails rather than waits for a reader that is gone.
+		_ = outW.CloseWithError(err)
+		_ = inR.CloseWithError(io.ErrClosedPipe)
+		done <- err
+	}()
+	return inW, outR, func() error { return <-done }, nil
 }
 
 // Connect starts the adapter in the remote's home for one client, for as long

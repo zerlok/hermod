@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/adapters/shell/shelltest"
 	"github.com/zerlok/hermod/internal/core/domain/agent"
 	"github.com/zerlok/hermod/internal/core/foundation/envs"
@@ -471,7 +472,7 @@ func TestStateDir(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ex := answering(tc.out, tc.fails)
-			got, err := New(Config{Exec: ex}).StateDir(context.Background(), tc.dir)
+			got, err := New(Config{Runner: shell.NewHost(ex)}).StateDir(context.Background(), tc.dir)
 			if !matches(err, tc.wantErr) {
 				t.Fatalf("StateDir() error = %v, want %v", err, tc.wantErr)
 			}

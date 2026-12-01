@@ -1,4 +1,4 @@
-package relay
+package iosync
 
 import (
 	"bytes"
@@ -8,9 +8,9 @@ import (
 	"testing"
 )
 
-// TestSynced asserts writes from several goroutines reach a shared writer
+// TestWriter asserts writes from several goroutines reach a shared writer
 // whole.
-func TestSynced(t *testing.T) {
+func TestWriter(t *testing.T) {
 	cases := []struct {
 		name    string
 		writers int
@@ -21,7 +21,7 @@ func TestSynced(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			w := synced(&buf)
+			w := Writer(&buf)
 			var wg sync.WaitGroup
 			for i := range tc.writers {
 				wg.Go(func() {

@@ -108,7 +108,7 @@ func (p planner) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
 // when they run: a command run once through it is planned or run.
 func (r *recorder) planOf(remote workspace.Remote) (plan io.Writer, ok bool) {
 	before := len(r.planned)
-	_, _ = remote.Runs.Run(context.Background(), "/", []string{"true"}, workspace.Streams{})
+	_, _ = remote.Runner.Run(context.Background(), "/", []string{"true"}, workspace.Streams{})
 	if len(r.planned) == before {
 		return nil, false
 	}
