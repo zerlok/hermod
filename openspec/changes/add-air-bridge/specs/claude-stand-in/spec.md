@@ -46,7 +46,8 @@ SHALL refuse a conversation with an error that names `hermod air acp` as the way
 ### Requirement: Stdout belongs to Claude's caller
 The stand-in SHALL write nothing of Hermod's own to stdout. Hermod's own output, its log lines, its warnings, its
 dry-run plan and what its setup commands print, SHALL go to stderr and to a per-session log file created with
-mode `0600`. A stderr that can no longer be written SHALL cost the log nothing and SHALL NOT end the run.
+mode `0600`; its log lines SHALL also go to Hermod's own logs, as every Hermod process's do. A stderr that can no
+longer be written SHALL cost the log nothing and SHALL NOT end the run.
 
 #### Scenario: Hermod's output on stderr and in the log
 - **WHEN** the stand-in runs a conversation

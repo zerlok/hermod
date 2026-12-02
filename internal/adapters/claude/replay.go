@@ -3,6 +3,7 @@ package claude
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/zerlok/hermod/internal/adapters/acp"
 	"github.com/zerlok/hermod/internal/core/application/proxy"
@@ -263,7 +264,7 @@ func (r *replay) fromHomeAdapter(in proxy.Inbound) {
 		r.toLoop = append(r.toLoop, replayCall{replay: r, out: &end})
 	case homeEnd:
 		if in.Err != nil {
-			r.conn.server.log.Printf("chat %q: closing the replay in the remote's home: %v", r.id, in.Err)
+			r.conn.server.log.Warn(fmt.Sprintf("chat %q: closing the replay in the remote's home: %v", r.id, in.Err))
 		}
 		r.toLoop = append(r.toLoop, replayCall{replay: r, unwatch: true})
 		r.dormant()
@@ -381,7 +382,7 @@ func (r *replay) fromProject(in proxy.Inbound) {
 	if in.Answers != 0 && in.Answers == r.resume {
 		r.resume = 0
 		if in.Err != nil {
-			r.conn.server.log.Printf("chat %q: resuming it in its project: %v", r.id, in.Err)
+			r.conn.server.log.Warn(fmt.Sprintf("chat %q: resuming it in its project: %v", r.id, in.Err))
 		}
 		r.resumed()
 		return

@@ -13,7 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"math/rand/v2"
 	"reflect"
 
@@ -40,7 +40,7 @@ const cancelMethod = "$/cancel_request"
 type Conn struct {
 	reg  *Registry
 	peer Peer // the side that writes what the connection reads
-	log  *log.Logger
+	log  *slog.Logger
 
 	ctx context.Context // ends with the connection
 	end context.CancelFunc
@@ -69,7 +69,8 @@ type call struct {
 	token proxy.Token
 	name  string
 	m     method
-	stop  func() bool // ends the watch on the request's context
+	chat  proxy.ChatID // the chat the request names, which its answer is traced under
+	stop  func() bool  // ends the watch on the request's context
 }
 
 // request is one of the peer's requests waiting for its answer.
@@ -77,6 +78,7 @@ type request struct {
 	id        ID
 	name      string
 	m         method
+	chat      proxy.ChatID // the chat the request names, which its answer is traced under
 	cancelCtx context.CancelFunc
 }
 
@@ -112,8 +114,13 @@ func firstID(peer Peer) int64 {
 // reg. It ends when in ends or ctx does. It writes every message as it is
 // given: what a message says is its sender's to decide. Whoever puts on its
 // Out closes it once done; until then the connection takes from it, and drops
-// what it takes once it has ended.
-func NewConn(ctx context.Context, in io.Reader, out io.Writer, reg *Registry, peer Peer, logger *log.Logger) *Conn {
+// what it takes once it has ended. It logs what it drops to logger, and at
+// the debug level every message it reads and writes, its secrets masked; nil
+// discards.
+func NewConn(ctx context.Context, in io.Reader, out io.Writer, reg *Registry, peer Peer, logger *slog.Logger) *Conn {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	ctx, end := context.WithCancel(ctx)
 	c := &Conn{
 		reg:     reg,
@@ -242,7 +249,7 @@ func (c *Conn) run() {
 			if cl, ok := c.calls[id]; ok {
 				l, err := c.encode(frame{Method: cancelMethod}, cancelParams{RequestID: &id})
 				if err != nil {
-					c.log.Printf("acp: cancel %s %s: %v", cl.name, id.String(), err)
+					c.log.Warn(fmt.Sprintf("acp: cancel %s %s: %v", cl.name, id.String(), err))
 					continue
 				}
 				q.lines = append(q.lines, line{data: l, what: "a cancel of " + cl.name})
@@ -260,7 +267,7 @@ func (c *Conn) take(q *queues, o proxy.Outbound) {
 	case o.Answers != 0:
 		l, err := c.answer(o)
 		if err != nil {
-			c.log.Printf("acp: %v", err)
+			c.log.Warn(fmt.Sprintf("acp: %v", err))
 			return
 		}
 		q.lines = append(q.lines, l)
@@ -274,7 +281,7 @@ func (c *Conn) take(q *queues, o proxy.Outbound) {
 	default:
 		data, err := c.notification(o.Message)
 		if err != nil {
-			c.log.Printf("acp: %v", err)
+			c.log.Warn(fmt.Sprintf("acp: %v", err))
 			return
 		}
 		q.lines = append(q.lines, line{data: data, what: "a notification"})
@@ -295,7 +302,7 @@ func (c *Conn) request(o proxy.Outbound) (line, error) {
 	if err != nil {
 		return line{}, err
 	}
-	cl := &call{token: o.Request, name: name, m: m}
+	cl := &call{token: o.Request, name: name, m: m, chat: o.Message.Chat()}
 	if o.Context != nil {
 		cl.stop = context.AfterFunc(o.Context, func() {
 			select {
@@ -305,6 +312,7 @@ func (c *Conn) request(o proxy.Outbound) (line, error) {
 		})
 	}
 	c.calls[id] = cl
+	c.trace(sent, name, &id, cl.chat, params)
 	return line{data: data, request: &id, what: name}, nil
 }
 
@@ -328,6 +336,7 @@ func (c *Conn) notification(msg proxy.Message) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.trace(sent, name, nil, msg.Chat(), params)
 	return c.encode(frame{Method: name}, params)
 }
 
@@ -345,9 +354,12 @@ func (c *Conn) answer(o proxy.Outbound) (line, error) {
 	what := "the answer to " + r.name
 	result, err := c.result(r, o)
 	if err != nil {
-		data, err := c.encode(frame{ID: &r.id, Error: errorOf(err)}, nil)
+		e := errorOf(err)
+		c.trace(sent, r.name, &r.id, r.chat, e)
+		data, err := c.encode(frame{ID: &r.id, Error: e}, nil)
 		return line{data: data, what: what}, err
 	}
+	c.trace(sent, r.name, &r.id, chatOf(r.chat, o.Message), result)
 	data, err := c.encode(frame{ID: &r.id}, result)
 	return line{data: data, what: what}, err
 }
@@ -441,7 +453,7 @@ func (c *Conn) writeAll(w io.Writer) {
 		}
 		err = fmt.Errorf("acp: send %s: %w", l.what, err)
 		if l.request == nil {
-			c.log.Print(err)
+			c.log.Warn(err.Error())
 			continue
 		}
 		select {
@@ -485,7 +497,8 @@ func (c *Conn) serve(q *queues, l []byte) {
 		err = fmt.Errorf("version %q", f.JSONRPC)
 	}
 	if err != nil {
-		c.log.Printf("acp: dropped a line from the %s that is no JSON-RPC %s message: %v: %.200s", c.peer, jsonrpcVersion, err, l)
+		// NOTE: the line itself is left out, as it may carry a credential.
+		c.log.Warn(fmt.Sprintf("acp: dropped a line of %d bytes from the %s that is no JSON-RPC %s message: %v", len(l), c.peer, jsonrpcVersion, err))
 		return
 	}
 	switch {
@@ -508,7 +521,7 @@ func (c *Conn) buildAnswer(q *queues, f frame) {
 	var err error
 	switch {
 	case cl == nil:
-		c.log.Printf("acp: dropped an answer from the %s to %v, which this side does not wait for", c.peer, f.ID)
+		c.log.Warn(fmt.Sprintf("acp: dropped an answer from the %s to %v, which this side does not wait for", c.peer, f.ID))
 		return
 	case f.Error != nil && f.Result == nil:
 		err = f.Error
@@ -522,7 +535,11 @@ func (c *Conn) buildAnswer(q *queues, f frame) {
 			err = fmt.Errorf("acp: the answer to %s: %w", cl.name, rerr)
 		} else {
 			in.Message = msg
+			c.trace(received, cl.name, f.ID, chatOf(cl.chat, msg), carried(msg))
 		}
+	}
+	if f.Error != nil {
+		c.trace(received, cl.name, f.ID, cl.chat, f.Error)
 	}
 	in.Err = err
 	q.in = append(q.in, in)
@@ -533,7 +550,7 @@ func (c *Conn) buildAnswer(q *queues, f frame) {
 func (c *Conn) cancel(params json.RawMessage) {
 	var p cancelParams
 	if err := decode(params, &p); err != nil {
-		c.log.Printf("acp: dropped a cancel from the %s of no request: %v: %s", c.peer, err, params)
+		c.log.Warn(fmt.Sprintf("acp: dropped a cancel from the %s of no request: %v: %s", c.peer, err, params))
 		return
 	}
 	if t, ok := c.byID[*p.RequestID]; ok {
@@ -556,11 +573,12 @@ func (c *Conn) dispatch(q *queues, f frame) {
 		c.reject(q, f, codeInvalidParams, fmt.Errorf("invalid params of %q: %w", f.Method, err))
 		return
 	}
+	c.trace(received, f.Method, f.ID, msg.Chat(), carried(msg))
 	in := proxy.Inbound{Message: msg}
 	if isRequest {
 		ctx, cancel := context.WithCancel(c.ctx)
 		token := proxy.NewToken()
-		c.served[token] = &request{id: *f.ID, name: f.Method, m: m, cancelCtx: cancel}
+		c.served[token] = &request{id: *f.ID, name: f.Method, m: m, chat: msg.Chat(), cancelCtx: cancel}
 		c.byID[*f.ID] = token
 		in.Context, in.Request = ctx, token
 	}
@@ -577,14 +595,54 @@ func kindOf(isRequest bool) string {
 // reject logs a message that is not delivered, and answers it when it is a
 // request: nothing undecoded reaches the other side.
 func (c *Conn) reject(q *queues, f frame, code int, err error) {
-	c.log.Printf("acp: dropped a message from the %s: %v", c.peer, err)
+	c.log.Warn(fmt.Sprintf("acp: dropped a message from the %s: %v", c.peer, err))
 	if f.ID == nil {
 		return
 	}
 	data, err := c.encode(frame{ID: f.ID, Error: &Error{Code: code, Message: err.Error()}}, nil)
 	if err != nil {
-		c.log.Printf("acp: could not answer the rejected request %s: %v", f.ID.String(), err)
+		c.log.Warn(fmt.Sprintf("acp: could not answer the rejected request %s: %v", f.ID.String(), err))
 		return
 	}
 	q.lines = append(q.lines, line{data: data, what: "a rejection of " + f.Method})
+}
+
+// direction is which way a traced message went.
+type direction string
+
+const (
+	received direction = "received"
+	sent     direction = "sent"
+)
+
+// trace logs one message at the debug level: which way it went, its method,
+// its ID when it is a request or an answer, the chat it is of, and what it
+// carries, every value tagged secret masked. It costs nothing when the log
+// leaves the debug level out.
+func (c *Conn) trace(dir direction, method string, id *ID, chat proxy.ChatID, v any) {
+	if !c.log.Enabled(c.ctx, slog.LevelDebug) {
+		return
+	}
+	attrs := []slog.Attr{slog.String("peer", c.peer.String()), slog.String("method", method)}
+	if id != nil {
+		attrs = append(attrs, slog.String("id", id.String()))
+	}
+	if chat != "" {
+		attrs = append(attrs, slog.String("chat", string(chat)))
+	}
+	body, err := serder.MarshalJSON(masked(v))
+	if err != nil {
+		body = []byte(fmt.Sprintf("(%T: %v)", v, err))
+	}
+	attrs = append(attrs, slog.String("message", string(body)))
+	c.log.LogAttrs(c.ctx, slog.LevelDebug, "acp: "+string(dir), attrs...)
+}
+
+// chatOf is the chat an answer is traced under: its request's, else the one it
+// names itself, as the answer that opens a chat does.
+func chatOf(request proxy.ChatID, answer proxy.Message) proxy.ChatID {
+	if request == "" && answer != nil {
+		return answer.Chat()
+	}
+	return request
 }

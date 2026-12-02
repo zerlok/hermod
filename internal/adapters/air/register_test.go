@@ -4,8 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
-	"log"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +64,7 @@ func TestRegister(t *testing.T) {
 					wantCode = tc.airCode
 				}
 				out := make(lineWriter, 1)
-				c := acp.NewConn(context.Background(), strings.NewReader(tc.line+"\n"), out, reg, acp.Client, log.New(io.Discard, "", 0))
+				c := acp.NewConn(context.Background(), strings.NewReader(tc.line+"\n"), out, reg, acp.Client, slog.New(slog.DiscardHandler))
 				var got []proxy.Message
 				for in := range c.Channel().In {
 					got = append(got, in.Message)

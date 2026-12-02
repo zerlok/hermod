@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"path"
 
 	"github.com/zerlok/hermod/internal/adapters/acp"
@@ -13,6 +13,7 @@ import (
 	"github.com/zerlok/hermod/internal/core/application/session"
 	"github.com/zerlok/hermod/internal/core/domain/agent"
 	"github.com/zerlok/hermod/internal/core/domain/workspace"
+	"github.com/zerlok/hermod/internal/core/foundation/loglines"
 	"github.com/zerlok/hermod/internal/core/foundation/pathmap"
 )
 
@@ -35,7 +36,7 @@ type ServerConfig struct {
 	// Errors opens the log of what a project's adapter writes to its stderr,
 	// by its worker's key; nil leaves those lines to the log.
 	Errors func(key workspace.Key) (io.WriteCloser, error)
-	Log    *log.Logger // nil discards
+	Log    *slog.Logger // nil discards
 }
 
 // Server is Claude serving a chat client through its ACP adapter: one adapter
@@ -46,7 +47,7 @@ type Server struct {
 	agent Agent
 	cfg   ServerConfig
 	base  session.AttachRequest
-	log   *log.Logger
+	log   *slog.Logger
 	deps  serverDeps
 }
 
@@ -71,7 +72,7 @@ var _ proxy.Agent = Server{}
 func NewServer(a Agent, cfg ServerConfig) Server {
 	s := Server{agent: a, cfg: cfg, base: session.NewAttachRequest(cfg.Attach...), log: cfg.Log}
 	if s.log == nil {
-		s.log = log.New(io.Discard, "", 0)
+		s.log = slog.New(slog.DiscardHandler)
 	}
 	s.deps = serverDeps{
 		home:  s.startHome,
@@ -104,8 +105,10 @@ func (s Server) startHome(ctx context.Context) (io.WriteCloser, io.Reader, func(
 	outR, outW := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
+		errs := loglines.New(s.log, slog.LevelInfo)
+		defer func() { _ = errs.Close() }()
 		exit, err := s.agent.run(ctx, []string{"sh", "-c", adapterScript, "adapter"},
-			workspace.Streams{In: inR, Out: outW, Err: s.log.Writer()})
+			workspace.Streams{In: inR, Out: outW, Err: errs})
 		if err == nil && exit.Code != 0 {
 			err = fmt.Errorf("claude: the adapter exited with status %d", exit.Code)
 		}
@@ -492,7 +495,7 @@ func (c *connection) homeGone() {
 func (c *connection) homeEnded(stdin io.Closer, wait func() error) {
 	_ = stdin.Close()
 	if err := wait(); err != nil {
-		c.server.log.Printf("the adapter in the remote's home: %v", err)
+		c.server.log.Warn(fmt.Sprintf("the adapter in the remote's home: %v", err))
 	}
 	c.cancel()
 }

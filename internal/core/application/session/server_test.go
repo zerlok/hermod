@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log"
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/zerlok/hermod/internal/core/domain/workspace"
+	"github.com/zerlok/hermod/internal/core/foundation/loglines"
 )
 
 // adapterWord stands, in a table, for the key of the adapter worker of api's
@@ -108,7 +109,7 @@ func TestServe(t *testing.T) {
 			base := []AttachOption{WithRemote(f.remote()), WithLocal(local), WithDir(api, workspace.Worktree{}), WithTeardown(unbounded)}
 			if tc.held {
 				ctx, cancel := context.WithCancel(context.Background())
-				ready := make(chan bool, 1)
+				ready := make(chan Ready, 1)
 				done := make(chan error, 1)
 				go func() {
 					done <- Serve(ctx, Server{Process: fakeAgent{f: f}.Adapter, Ready: ready}, append(base,
@@ -120,7 +121,7 @@ func TestServe(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancelCause(context.Background())
 			defer cancel(nil)
-			ready := make(chan bool, 1)
+			ready := make(chan Ready, 1)
 			in, toServer := io.Pipe()
 			fromServer, out := io.Pipe()
 			done := make(chan error, 1)
@@ -169,8 +170,8 @@ func TestServe(t *testing.T) {
 	}
 }
 
-func describeReady(started bool) string {
-	if started {
+func describeReady(r Ready) string {
+	if r.Started {
 		return "started"
 	}
 	return "joined"
@@ -215,7 +216,7 @@ func TestAttachServerErrors(t *testing.T) {
 				}
 			}
 			err := Serve(context.Background(), server, WithRemote(f.remote()), WithLocal(testLocal(t)), WithDir(api, workspace.Worktree{}),
-				WithTeardown(unbounded), WithLog(log.New(&logged, "", 0)),
+				WithTeardown(unbounded), WithLog(slog.New(loglines.Plain(&logged, slog.LevelDebug))),
 				WithStreams(workspace.Streams{In: strings.NewReader(""), Out: io.Discard}))
 			if err != nil {
 				t.Fatalf("Serve: %v", err)

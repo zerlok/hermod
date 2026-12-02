@@ -6,7 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"log"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -19,6 +19,7 @@ import (
 	"github.com/zerlok/hermod/internal/core/domain/relay"
 	"github.com/zerlok/hermod/internal/core/domain/workspace"
 	"github.com/zerlok/hermod/internal/core/foundation/envs"
+	"github.com/zerlok/hermod/internal/core/foundation/loglines"
 	"github.com/zerlok/hermod/internal/core/foundation/pathmap"
 	"github.com/zerlok/hermod/internal/core/foundation/secret"
 )
@@ -332,7 +333,7 @@ func TestAttachWorkerDirectory(t *testing.T) {
 				Remote: f.remote(), Local: testLocal(t), Dir: api, Teardown: unbounded,
 				Env:      envs.New(envs.VarPlain("AGENT_X", "1"), envs.VarSecret("SECRET", "s")),
 				Identity: Identity{Name: "Me"},
-				Log:      log.New(&logged, "", 0),
+				Log:      slog.New(loglines.Plain(&logged, slog.LevelDebug)),
 				Random:   bytes.NewReader(make([]byte, 1024)),
 			}, tc.hooks...)
 			placing := req.Conversation.Agent.(fakeAgent)
@@ -425,7 +426,7 @@ func TestAttachNets(t *testing.T) {
 			var logged bytes.Buffer
 			req := AttachRequest{
 				Remote: f.remote(), Local: testLocal(t), Dir: api, Args: []string{"vim"}, Name: "edit",
-				Forwards: tc.forwards, Log: log.New(&logged, "", 0), Random: bytes.NewReader(make([]byte, 1024)),
+				Forwards: tc.forwards, Log: slog.New(loglines.Plain(&logged, slog.LevelDebug)), Random: bytes.NewReader(make([]byte, 1024)),
 				Teardown: unbounded,
 			}
 			key := "edit"
@@ -524,7 +525,7 @@ func TestAttachWarnings(t *testing.T) {
 			var logged bytes.Buffer
 			req := AttachRequest{
 				Remote: f.remote(), Local: testLocal(t), Dir: api, Args: []string{"vim"}, Name: "edit",
-				Forwards: tc.forwards, Strict: tc.strict, Log: log.New(&logged, "", 0), Teardown: unbounded,
+				Forwards: tc.forwards, Strict: tc.strict, Log: slog.New(loglines.Plain(&logged, slog.LevelDebug)), Teardown: unbounded,
 			}
 			key := "edit"
 			if tc.agent {
@@ -785,7 +786,7 @@ func TestRun(t *testing.T) {
 			err := Run(context.Background(), AttachRequest{
 				Remote: f.remote(), Local: testLocal(t), Dir: tc.dir, Args: tc.args,
 				Env: tc.env,
-				Log: log.New(&logged, "", 0),
+				Log: slog.New(loglines.Plain(&logged, slog.LevelDebug)),
 			})
 			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil) != (err == nil) {
 				t.Errorf("Run: %v, want %v", err, tc.wantErr)

@@ -12,9 +12,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -22,6 +24,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/zerlok/hermod/internal/adapters/air"
 	"github.com/zerlok/hermod/internal/adapters/claude"
+	"github.com/zerlok/hermod/internal/adapters/logfile"
 	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/core/application/proxy"
 	"github.com/zerlok/hermod/internal/core/application/session"
@@ -48,6 +51,17 @@ const (
 	// envTeardownTimeout is how long a command may take to give up what it
 	// holds when --teardown-timeout is not given, as a Go duration.
 	envTeardownTimeout = "HERMOD_TEARDOWN_TIMEOUT"
+	// envLogDir is the directory of Hermod's own logs; hermod/log under the
+	// XDG cache base when unset.
+	envLogDir = "HERMOD_LOG_DIR"
+	// envLogMaxSize is the size past which a log rotates: bytes, or a number
+	// of KiB, MiB or GiB.
+	envLogMaxSize = "HERMOD_LOG_MAX_SIZE"
+	// envLogKeep is how many rotated files of a log are kept.
+	envLogKeep = "HERMOD_LOG_KEEP"
+	// envLogLevel is the lowest level a log file records: debug, info, warn
+	// or error. debug records every ACP message of `air acp`.
+	envLogLevel = "HERMOD_LOG_LEVEL"
 )
 
 // teardownTimeoutFlag is the flag every command takes its teardown's deadline
@@ -100,8 +114,14 @@ type app struct {
 	newClaude func(runs workspace.Runner) claude.Agent
 	// terminal reports whether the caller is on a terminal.
 	terminal func() bool
-	// openLog opens a log for appending, creating it private.
+	// openLog opens a session's log for appending, creating it private.
 	openLog func(name string) (io.WriteCloser, error)
+	// openRotating opens one of Hermod's own logs, rotated by limits.
+	openRotating func(path string, limits logfile.Limits) (io.WriteCloser, error)
+	// pid is the process's ID, which every line of its log names.
+	pid func() int
+	// logs is the process's own log, which execute opens.
+	logs *logs
 
 	stdin  io.Reader
 	stdout io.Writer
@@ -155,8 +175,8 @@ func Run() int {
 		lookupEnv: os.LookupEnv, environ: os.Environ, executable: os.Executable,
 		newClaude: claudeAgent, readFile: readOnce(os.ReadFile),
 		terminal: func() bool { return isTerminal(os.Stdin) && isTerminal(os.Stdout) },
-		openLog:  openLog,
-		stdin:    os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
+		openLog:  openLog, openRotating: openRotating, pid: os.Getpid,
+		stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
 	}
 	restore := keepTerminal(fileAttrs{os.Stdin})
 	err := execute(contexts.run, a, os.Args)
@@ -194,9 +214,20 @@ func readOnce(read func(name string) ([]byte, error)) func(name string) ([]byte,
 
 // execute dispatches on the program name in argv[0]: started under Claude's
 // program name, the binary is the stand-in; under any other name it runs
-// Hermod's command line.
-func execute(ctx context.Context, a app, argv []string) error {
-	if len(argv) > 0 && filepath.Base(argv[0]) == claude.Program {
+// Hermod's command line. It opens the process's own log first, and records
+// in it the command's start and how it ended.
+func execute(ctx context.Context, a app, argv []string) (err error) {
+	standIn := len(argv) > 0 && filepath.Base(argv[0]) == claude.Program
+	// The command line is built again below, once it can hand the commands
+	// the log.
+	if a.logs, err = a.openLogs(commandName(newRootCmd(a), argv, standIn)); err != nil {
+		return err
+	}
+	defer a.logs.close()
+	log := a.logs.general(nil)
+	log.Info("started")
+	defer func() { logEnd(log, err) }()
+	if standIn {
 		return a.standIn(ctx, argv[1:])
 	}
 	cmd := newRootCmd(a)
@@ -207,6 +238,50 @@ func execute(ctx context.Context, a app, argv []string) error {
 		cmd.SetArgs(argv[1:])
 	}
 	return cmd.ExecuteContext(ctx)
+}
+
+// standInCommand is the command the stand-in's lines name.
+const standInCommand = "stand-in"
+
+// commandName is the command argv runs, as its lines name it: the subcommand's
+// path under hermod, such as "air acp", or the stand-in.
+func commandName(root *cobra.Command, argv []string, standIn bool) string {
+	if standIn {
+		return standInCommand
+	}
+	var args []string
+	if len(argv) > 0 {
+		args = argv[1:]
+	}
+	sub, _, err := root.Find(args)
+	if err != nil || sub == root {
+		return root.Name()
+	}
+	return strings.TrimPrefix(sub.CommandPath(), root.Name()+" ")
+}
+
+// openLogs opens the process's own log for command, as the environment says.
+func (a app) openLogs(command string) (*logs, error) {
+	home, _ := a.home()
+	cfg, err := resolveLogConfig(home, a.lookupEnv)
+	if err != nil {
+		return nil, err
+	}
+	return newLogs(cfg, a.openRotating, a.pid(), command, a.stderr), nil
+}
+
+// logEnd records how a command ended: a program run in the caller's place
+// passes its own exit code on.
+func logEnd(log *slog.Logger, err error) {
+	var status session.ExitStatus
+	switch {
+	case err == nil:
+		log.Info("ended")
+	case errors.As(err, &status):
+		log.Info("ended", slog.Int("exit", int(status)))
+	default:
+		log.Error("ended", slog.Any("err", err))
+	}
 }
 
 // exitCode maps a run's error to the process exit code, printing it to

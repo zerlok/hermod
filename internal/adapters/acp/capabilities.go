@@ -159,7 +159,7 @@ type AuthMethodTerminal struct {
 	Name        string            `json:"name" acp:"required"`
 	Description *string           `json:"description,omitzero"`
 	Args        []string          `json:"args,omitzero"`
-	Env         map[string]string `json:"env,omitzero"`
+	Env         map[string]string `json:"env,omitzero" acp:"secret"`
 	Extensible
 }
 
@@ -213,7 +213,7 @@ type MCPServerHTTP struct {
 // HTTPHeader is one header of a request to an MCP server.
 type HTTPHeader struct {
 	Name  string `json:"name" acp:"required"`
-	Value string `json:"value"`
+	Value string `json:"value" acp:"secret"`
 	Extensible
 }
 
@@ -231,7 +231,7 @@ type MCPServerStdio struct {
 // EnvVariable is one variable of a program's environment.
 type EnvVariable struct {
 	Name  string `json:"name" acp:"required"`
-	Value string `json:"value"`
+	Value string `json:"value" acp:"secret"`
 	Extensible
 }
 

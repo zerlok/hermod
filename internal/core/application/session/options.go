@@ -2,7 +2,7 @@ package session
 
 import (
 	"io"
-	"log"
+	"log/slog"
 	"net/url"
 
 	"github.com/zerlok/hermod/internal/core/domain/agent"
@@ -109,9 +109,16 @@ func WithStrict(strict bool) AttachOption {
 	return attachOptionFunc(func(r *AttachRequest) { r.Strict = strict })
 }
 
-// WithLog is where the session writes its log lines; nil discards.
-func WithLog(l *log.Logger) AttachOption {
+// WithLog is where the session logs until it knows its workspace; nil
+// discards.
+func WithLog(l *slog.Logger) AttachOption {
 	return attachOptionFunc(func(r *AttachRequest) { r.Log = l })
+}
+
+// WithProjectLog is where the session logs once it knows its workspace, by the
+// workspace's name.
+func WithProjectLog(project func(workspace string) *slog.Logger) AttachOption {
+	return attachOptionFunc(func(r *AttachRequest) { r.ProjectLog = project })
 }
 
 // WithRandom is the source of hook tokens and ports; nil is crypto/rand.

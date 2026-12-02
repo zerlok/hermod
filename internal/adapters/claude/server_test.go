@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -286,7 +286,7 @@ func (w *world) server() Server {
 			if w.hold != nil {
 				<-w.hold
 			}
-			srv.Ready <- started
+			srv.Ready <- session.Ready{Started: started}
 			<-ctx.Done()
 			if errors.Is(context.Cause(ctx), session.ErrServed) {
 				w.note("end " + req.Dir)
@@ -321,7 +321,7 @@ func (w *world) serve() *peer {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		client := acp.NewConn(ctx, fromAir, toAir, reg, acp.Client, log.New(io.Discard, "", 0))
+		client := acp.NewConn(ctx, fromAir, toAir, reg, acp.Client, slog.New(slog.DiscardHandler))
 		done <- proxy.Serve(ctx, proxy.WithClient(client.Channel()), proxy.WithAgent(w.server()))
 		_ = toAir.Close()
 	}()

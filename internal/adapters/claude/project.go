@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"reflect"
 
 	"github.com/zerlok/hermod/internal/adapters/acp"
@@ -22,6 +23,7 @@ import (
 type project struct {
 	conn  *connection
 	dir   proxy.Path
+	log   *slog.Logger // the project's log, once its attach is ready
 	paths pathmap.Map
 	adapt proxy.Channel
 	stop  context.CancelCauseFunc // ends the attach: nil detaches, session.ErrServed ends the adapter too
@@ -87,7 +89,7 @@ func (c *connection) attach(ctx context.Context, dir proxy.Path, hello proxy.Mes
 	actx, stop := context.WithCancelCause(c.ctx)
 	in, toAdapter := io.Pipe()
 	fromAdapter, out := io.Pipe()
-	ready := make(chan bool, 1)
+	ready := make(chan session.Ready, 1)
 	p := &project{
 		conn: c, dir: dir, stop: stop, done: make(chan struct{}),
 		joins: make(chan joinChat), stopped: make(chan struct{}),
@@ -112,9 +114,9 @@ func (c *connection) attach(ctx context.Context, dir proxy.Path, hello proxy.Mes
 		_ = out.CloseWithError(io.EOF)
 		_ = in.Close()
 	}()
-	var started bool
+	var r session.Ready
 	select {
-	case started = <-ready:
+	case r = <-ready:
 	case <-p.done:
 		stop(nil)
 		return nil, errors.Join(errors.New("claude: the project's adapter ended before it served"), p.err)
@@ -130,7 +132,11 @@ func (c *connection) attach(ctx context.Context, dir proxy.Path, hello proxy.Mes
 		return nil, err
 	}
 	p.paths = paths
-	p.adapt = acp.NewConn(actx, fromAdapter, toAdapter, s.cfg.ACP, acp.Agent, s.log).Channel()
+	p.log = r.Log
+	if p.log == nil {
+		p.log = s.log
+	}
+	p.adapt = acp.NewConn(actx, fromAdapter, toAdapter, s.cfg.ACP, acp.Agent, p.log).Channel()
 	joined = true
 	if !c.join(p) {
 		stop(nil)
@@ -138,7 +144,7 @@ func (c *connection) attach(ctx context.Context, dir proxy.Path, hello proxy.Mes
 		<-p.done
 		return nil, errClosed
 	}
-	if started {
+	if r.Started {
 		if err := p.greet(ctx, hello, offered); err != nil {
 			// NOTE: the loop still runs, to end the project as any other:
 			// given up from the start, no chat joins it.
@@ -178,7 +184,7 @@ func (p *project) greet(ctx context.Context, hello proxy.Message, offered proxy.
 				}
 				return nil
 			case in.Answers != 0:
-				p.conn.server.log.Printf("adapter of %s: dropped an answer to a request it was not passed", p.dir)
+				p.log.Warn(fmt.Sprintf("adapter of %s: dropped an answer to a request it was not passed", p.dir))
 			default:
 				p.conn.fromProjects <- p.inbound(in)
 			}
@@ -319,7 +325,7 @@ func (p *project) fromAdapter(in proxy.Inbound) {
 func (p *project) answered(in proxy.Inbound) {
 	c, ok := p.calls[in.Answers]
 	if !ok {
-		p.conn.server.log.Printf("adapter of %s: dropped an answer to a request it was not passed", p.dir)
+		p.log.Warn(fmt.Sprintf("adapter of %s: dropped an answer to a request it was not passed", p.dir))
 		return
 	}
 	delete(p.calls, in.Answers)
@@ -397,7 +403,7 @@ func (p *project) ended() {
 	}
 	p.stop(nil)
 	if err := p.adapt.Ended(); err != nil {
-		p.conn.server.log.Printf("adapter of %s: %v", p.dir, err)
+		p.log.Warn(fmt.Sprintf("adapter of %s: %v", p.dir, err))
 	}
 }
 
@@ -467,7 +473,7 @@ func (p *project) giveUp(end bool) {
 		runs, err := p.conn.server.deps.runs(ctx, remoteDirOf(p.paths, p.dir))
 		cancel()
 		if err != nil {
-			p.conn.server.log.Printf("adapter of %s: keeping it: %v", p.dir, err)
+			p.log.Warn(fmt.Sprintf("adapter of %s: keeping it: %v", p.dir, err))
 		}
 		if err == nil && !runs {
 			cause = session.ErrServed

@@ -104,6 +104,27 @@ export HERMOD_REMOTE=prod-box
 hermod attach -- claude --model opus       # same as: hermod attach prod-box -- claude --model opus
 ```
 
+### Logs
+
+Every Hermod process (`attach`, the `claude` stand-in, `air acp`, `air configure`) also logs to a
+file, besides wherever it reports now, so what it did can be read after the fact. The logs live in
+`~/.cache/hermod/log/` (under `$XDG_CACHE_HOME` when set): one per project, named as its
+workspace is (`hermod-<project>-<hash>.log`), which every process of that project shares, and
+`hermod.log` for what concerns no single project, such as each process's start and end and
+`air acp`'s connection to Air. Every line is timestamped and names the process that wrote it, by
+`pid` and `command`. A log past its size is moved to `.1`, the older ones shifted up and the oldest
+past the count dropped.
+
+| Variable              | Default | What it sets                                                                    |
+|-----------------------|---------|---------------------------------------------------------------------------------|
+| `HERMOD_LOG_DIR`      | `~/.cache/hermod/log` | the directory of the logs, an absolute path                       |
+| `HERMOD_LOG_MAX_SIZE` | `10MiB` | the size past which a log rotates: bytes, or a number of `KiB`, `MiB` or `GiB`  |
+| `HERMOD_LOG_KEEP`     | `3`     | how many rotated files of each log are kept; `0` keeps none                     |
+| `HERMOD_LOG_LEVEL`    | `info`  | the lowest level the files record: `debug`, `info`, `warn` or `error`. `debug` records every ACP message `air acp` reads and writes, tagged with its project and chat, environment and header values masked |
+
+A value that cannot be read fails the command, as `HERMOD_TEARDOWN_TIMEOUT` does. The level sets
+the files only: what a command writes to its terminal or to Air is as before.
+
 Every worker Hermod starts is tagged with its workspace and the machine it came from, in the tmux
 session options `@hermod-workspace` and `@hermod-origin` (this machine, reduced to letters,
 digits, dots and dashes):
@@ -158,9 +179,10 @@ reopening it returns to it. When a project has no chat shown, its workspace deta
 done** in chat mode ends the chat; when that leaves the project with no chat shown and no
 conversation running, its adapter is closed, and the project's relays are released unless another
 worker of the project still runs ([Close](docs/ARCHITECTURE.md#close)). Terminal mode has no such
-signal: end a session there with `tmux kill-session -t hermod-<uuid>` on the remote. Steps are
-logged to `~/.cache/hermod/air/` (under `$XDG_CACHE_HOME` when set), one file per worker named by
-its key: `<uuid>.log` for a terminal session, `hermod-acp-<project>-<hash>.log` for an adapter
+signal: end a session there with `tmux kill-session -t hermod-<uuid>` on the remote. Besides
+[Hermod's own logs](#logs), each worker's own output is logged to `~/.cache/hermod/air/` (under
+`$XDG_CACHE_HOME` when set), one file per worker named by its key: what the stand-in printed of a
+terminal session in `<uuid>.log`, an adapter's stderr in `hermod-acp-<project>-<hash>.log`
 ([Names and tags](docs/ARCHITECTURE.md#names-and-tags)).
 
 The command line and what `configure` writes, with the reasons, are in the
@@ -236,9 +258,9 @@ The packages, what each represents and its constraints are in
 main.go           calls cmd.Run
 cmd/              the commands and the composition root
 internal/
-  adapters/       acp/ air/ claude/ git/ mutagen/ openssh/ shell/ tmux/
+  adapters/       acp/ air/ claude/ git/ logfile/ mutagen/ openssh/ shell/ tmux/
   core/
     application/  session/ proxy/
     domain/       workspace/ relay/ worker/ agent/
-    foundation/   envs/ fsm/ iosync/ pathmap/ secret/ serder/
+    foundation/   envs/ fsm/ iosync/ loglines/ pathmap/ secret/ serder/
 ```

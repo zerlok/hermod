@@ -14,6 +14,7 @@ import (
 
 	"github.com/zerlok/hermod/internal/adapters/air"
 	"github.com/zerlok/hermod/internal/adapters/claude"
+	"github.com/zerlok/hermod/internal/adapters/logfile"
 	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/adapters/shell/shelltest"
 	"github.com/zerlok/hermod/internal/core/application/proxy"
@@ -23,6 +24,8 @@ import (
 )
 
 const (
+	testPid        = 4242
+	testWorkspace  = "hermod-api-1e5fdea7"
 	testCwd        = "/home/me/dev/api"
 	testHome       = "/home/me"
 	testHostname   = "laptop"
@@ -148,10 +151,14 @@ type recorder struct {
 	// teardowns are the deadlines each command's teardown was built with.
 	teardowns []time.Duration
 	logs      map[string]*memLog
-	stdout    bytes.Buffer
-	stderr    bytes.Buffer
-	local     *workstation
-	stdin     io.Reader
+	// rotating are Hermod's own logs by path, and the limits each was opened
+	// with.
+	rotating map[string]*memLog
+	limits   map[string]logfile.Limits
+	stdout   bytes.Buffer
+	stderr   bytes.Buffer
+	local    *workstation
+	stdin    io.Reader
 }
 
 // builtServer is one Server a command built for a chat.
@@ -185,6 +192,11 @@ type setup struct {
 	say string
 	// logFails makes the stand-in's log impossible to open.
 	logFails bool
+	// ownLogFails makes Hermod's own logs impossible to open.
+	ownLogFails bool
+	// projectSay is written by the core to the log of the project
+	// testWorkspace when a command hands it a request.
+	projectSay string
 	// stderrGone makes every write to stderr fail, as when its reader has
 	// gone.
 	stderrGone bool
@@ -201,9 +213,11 @@ type setup struct {
 func newApp(t *testing.T, s setup) (app, *recorder) {
 	t.Helper()
 	r := &recorder{
-		logs:  map[string]*memLog{},
-		local: &workstation{remoteOut: testRemoteHome + "\n", answers: withMutagen(s.answers, s.mutagenSays)},
-		stdin: strings.NewReader(s.stdin),
+		logs:     map[string]*memLog{},
+		rotating: map[string]*memLog{},
+		limits:   map[string]logfile.Limits{},
+		local:    &workstation{remoteOut: testRemoteHome + "\n", answers: withMutagen(s.answers, s.mutagenSays)},
+		stdin:    strings.NewReader(s.stdin),
 	}
 	a := app{
 		attach: r.session(s, false),
@@ -251,6 +265,15 @@ func newApp(t *testing.T, s setup) (app, *recorder) {
 			r.logs[name] = l
 			return l, nil
 		},
+		openRotating: func(path string, limits logfile.Limits) (io.WriteCloser, error) {
+			if s.ownLogFails {
+				return nil, errors.New("log " + path + ": read-only file system")
+			}
+			l := &memLog{}
+			r.rotating[path], r.limits[path] = l, limits
+			return l, nil
+		},
+		pid: func() int { return testPid },
 	}
 	a.stdin, a.stdout, a.stderr = r.stdin, &r.stdout, &r.stderr
 	if s.stderrGone {
@@ -268,7 +291,10 @@ func (r *recorder) session(s setup, once bool) func(context.Context, ...session.
 		r.attached = append(r.attached, req)
 		r.once = append(r.once, once)
 		if s.say != "" {
-			req.Log.Print(s.say)
+			req.Log.Info(s.say)
+		}
+		if s.projectSay != "" && req.ProjectLog != nil {
+			req.ProjectLog(testWorkspace).Info(s.projectSay)
 		}
 		if s.mutagenSays != "" {
 			// A flush through the remote's syncs, which the workstation

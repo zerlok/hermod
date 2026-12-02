@@ -205,3 +205,38 @@ attach, as a detach from the keyboard does: in the mode it had, with no mouse tr
 #### Scenario: Deadline from the environment
 - **WHEN** the user runs `hermod attach prod-box` with `HERMOD_TEARDOWN_TIMEOUT=30s` and no `--teardown-timeout`
 - **THEN** the run's teardown deadline is 30 seconds
+
+### Requirement: Every Hermod process logs to a size-rotated file
+Every Hermod process, `hermod attach`, the stand-in, `hermod air acp` and `hermod air configure`, SHALL log to a
+file besides wherever it reports, each line timestamped and naming the process's PID and command. Each project SHALL
+have a log of its own, named after its workspace and shared by every process of the project; what concerns no
+single project SHALL go to a general log beside them. A log SHALL be rotated once it passes a maximum size, keeping a
+number of rotated files. The directory, the maximum size, the number kept and the level SHALL default to
+`~/.cache/hermod/log` (under `$XDG_CACHE_HOME` when set), 10 MiB, 3 and `info`, each overridden by
+`HERMOD_LOG_DIR`, `HERMOD_LOG_MAX_SIZE`, `HERMOD_LOG_KEEP` and `HERMOD_LOG_LEVEL`; a value that cannot be read SHALL
+fail the command before it runs. At the `debug` level, `hermod air acp` SHALL log every ACP message it reads and
+writes, tagged with its project and chat, with every environment variable's and header's value masked. A log that
+cannot be opened SHALL cost only that log, and no command SHALL print where the logs are.
+
+#### Scenario: A project's lines in its own log
+- **WHEN** `hermod attach prod-box` runs in a project
+- **THEN** what its session logs is written to that project's log, each line naming its PID and `attach`
+- **AND** its start and its end are written to the general log
+
+#### Scenario: Several processes share a project's log
+- **WHEN** two Hermod processes of one project log while the log passes its maximum size
+- **THEN** the log is rotated once, and every line of either process is whole in the log or a rotated file
+
+#### Scenario: ACP messages at the debug level
+- **WHEN** `hermod air acp` runs with `HERMOD_LOG_LEVEL=debug` and Air opens a chat whose MCP server carries an
+  environment variable
+- **THEN** the messages of the open are logged with the chat they belong to
+- **AND** the variable's value is logged masked
+
+#### Scenario: A log that cannot be opened
+- **WHEN** the log directory cannot be written
+- **THEN** the command says so on stderr and runs as it would with its logs
+
+#### Scenario: A variable that cannot be read
+- **WHEN** a command runs with `HERMOD_LOG_LEVEL=loud`
+- **THEN** it exits non-zero naming the variable, without starting any sync or remote process

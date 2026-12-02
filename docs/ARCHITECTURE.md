@@ -274,8 +274,9 @@ nothing to drift, and no local database of sessions, workspaces or chats.
 | A relay's leases                                   | the kernel, as locks on local files     | Relay         |
 | What a Disconnected IO relay buffers               | tmux's screen, or a worker's logs       | Relay         |
 
-The only files Hermod writes itself are the lock files, which hold nothing, and a worker's directory on the remote,
-which holds what its process was started with ([A worker's directory](#a-workers-directory)).
+The only files Hermod writes itself are the lock files, which hold nothing, a worker's directory on the remote,
+which holds what its process was started with ([A worker's directory](#a-workers-directory)), and the
+[logs](#logs), which nothing reads back.
 
 ## Packages
 
@@ -286,6 +287,7 @@ Each group of the [dependencies](#package-dependencies) is a directory: `cmd/`, 
 |-------------|-------------|----------------------------------------------------------------------------------|
 | `cmd`       | —           | the commands and the composition root: the only package that reads arguments, environment and streams, makes a root context and builds the adapters |
 | `git`       | adapters    | the developer's git facts, read-only                                             |
+| `logfile`   | adapters    | Hermod's own log files: rotated by size, written by several processes at once    |
 | `acp`       | adapters    | the ACP wire format: every message parsed in full into a type of its own, or rejected |
 | `air`       | adapters    | JetBrains Air's own facts: `acp.json`, the stand-in link, its hook endpoint, its own ACP messages |
 | `claude`    | adapters    | Claude Code: its command line, files, settings and ACP adapter                   |
@@ -305,6 +307,7 @@ Each group of the [dependencies](#package-dependencies) is a directory: `cmd/`, 
 | `envs`      | foundation  | variables as `KEY=VALUE` pairs                                                   |
 | `secret`    | foundation  | a value that must not be printed                                                 |
 | `iosync`    | foundation  | a writer several goroutines share                                                |
+| `loglines`  | foundation  | a log between lines of text and `log/slog` records                               |
 
 ### Package dependencies
 
@@ -327,6 +330,7 @@ flowchart TD
         mutagen
         openssh
         shell
+        logfile
     end
     subgraph core["Core"]
         subgraph app["Application"]
@@ -346,9 +350,11 @@ flowchart TD
             serder
             fsm
             iosync
+            loglines
         end
     end
     cmd --> git
+    cmd --> logfile
     cmd --> acp
     cmd --> air
     cmd --> claude
@@ -651,7 +657,8 @@ Everything of a workspace is found again from its name, with the tool that owns 
 | Workspace | the name of its project FS relay | — |
 | FS relay (Mutagen, local) | `hermod-<project>-<hash>`: the local end's base name, and a hash of the remote and both ends | labels `hermod-remote`, `hermod-workspace` |
 | Worker (tmux, remote) | `hermod-<uuid>` for a conversation, `hermod-acp-<project>-<hash>` for an adapter; a plain `attach` keeps its name | options `@hermod-workspace`, `@hermod-origin` |
-| Log (local) | `~/.cache/hermod/air/<worker key>.log` | — |
+| Log of a project (local) | the workspace's name, `.log` | `pid`, `command`, `project` on every line |
+| Log of a worker's own output (local) | `~/.cache/hermod/air/<worker key>.log` | — |
 
 - **The hash tells relays apart.** One project attached to two remotes has a relay to each, and two projects of
   one base name have one each. Connecting a relay checks its remote end first.
@@ -700,5 +707,30 @@ started under. It resolves each value once, an argument winning over its variabl
 and calls one use case. Started as `claude`, the binary builds what `hermod attach -- claude ARGS…` builds. Nothing
 below `cmd` reads the environment.
 
-Started as `claude`, stdout belongs to Claude's caller: all of Hermod's own output goes to stderr and to the
-[log](#names-and-tags).
+Started as `claude`, stdout belongs to Claude's caller: all of Hermod's own output goes to stderr, to the log of
+the worker's own output and to the project's [log](#logs).
+
+## Logs
+
+Every Hermod process logs with `log/slog` to the stream it reports on, as it always has, and to files in one
+directory shared by every Hermod process: one per project, named as its workspace, and a general one, `hermod.log`,
+for what concerns no single project, such as each process's start and end, `air acp`'s connection to the client
+and `air configure`. `cmd` resolves the directory, the size limit, the number of rotated files kept and the level
+from the environment, and attaches the process's PID and command to every line once, with `With`.
+
+- **A session logs to its project once it knows it.** It is handed a log and a way to the project's log by the
+  workspace's name; after the workspace opens, what it logs goes to the project's. A served program's log reaches
+  its caller with the server's readiness, so the project's ACP connection logs there too.
+- **The stream keeps its lines.** A command's stream gets each line at the info level and above as the message
+  alone; the file gets every line at the level asked for, with its time, level and fields.
+- **The debug level traces ACP.** A connection logs every message it reads and writes with its peer, method, ID
+  and chat, what it carries encoded with each field tagged `secret` masked as a `secret.Token` prints. A line it
+  drops is logged by its size, never its content.
+- **Writers share a file without a lock per line.** Each file is opened with `O_APPEND` and a line is written whole
+  in one `write`, so lines of several processes interleave whole. A writer that sees the file past its limit, by
+  `fstat`, takes `flock` on it to rotate, and rotates only when the path still names that file; one that finds the
+  path naming another file reopens it before it writes. A library that counts its own writes would rotate late
+  under several writers, and keep writing into the renamed file.
+- **A worker's own output stays in its own log.** What the stand-in prints of a terminal session and what an
+  adapter writes to its stderr are the worker's output, kept under `~/.cache/hermod/air/` by the worker's key:
+  they are no lines of Hermod's.
