@@ -104,16 +104,19 @@ func (t wrapper) newSession(cmd shell.Command) ([]shell.CommandOption, error) {
 	for _, e := range cmd.Env.ToSlice(envs.Value.Reveal) {
 		args = append(args, "-e", tmuxWord(e))
 	}
-	args = append(args, commandWords(cmd.Args)...)
+	opts := []shell.CommandOption{
+		shell.WithRewrapped(cmd), shell.WithArgs(args...),
+		shell.WithWrappedArgs(cmd, func(c shell.Command) []string { return commandWords(c.Args) }),
+	}
 	// A lone ";" word separates tmux commands. Each option names its session:
 	// without one, tmux sets it on the session of the client's $TMUX, when
 	// there is one, rather than on the session just created. -q keeps an
 	// option that is already set from failing the sequence and showing an
 	// error in the client.
 	for _, o := range t.options {
-		args = append(args, ";", "set-option", "-t", t.session.target(), "-qo", o.Name, tmuxWord(o.Value))
+		opts = append(opts, shell.WithArgs(";", "set-option", "-t", t.session.target(), "-qo", o.Name, tmuxWord(o.Value)))
 	}
-	return []shell.CommandOption{shell.WithRewrapped(cmd), shell.WithArgs(args...)}, nil
+	return opts, nil
 }
 
 // checkSessionOption checks an option before any session is made with it: its

@@ -631,6 +631,62 @@ func TestCloseAndRemoveCommands(t *testing.T) {
 	}
 }
 
+// TestDryRunPlan checks that a dry run's plan names each embedded script with
+// its arguments in place of the script's text, a script nested in another's
+// arguments included.
+func TestDryRunPlan(t *testing.T) {
+	cases := []struct {
+		name string
+		run  func(ctx context.Context, r remote, key worker.Key) error
+		want []string // the plan's lines
+	}{
+		{
+			"start a line stream",
+			func(ctx context.Context, r remote, key worker.Key) error {
+				_, err := r.Start(ctx, worker.Spec{Key: key, Process: worker.Process{Dir: "proj", Args: []string{"claude"}}, Form: worker.LineStream})
+				return err
+			},
+			[]string{
+				shell.JoinArgs([]string{"write.sh", staged, "env", "0"}),
+				shell.JoinArgs([]string{"stream.sh", staged, "in.fifo", "out.log", "err.log"}),
+				shell.JoinArgs([]string{"keep.sh", ".hermod/s/hermod-k", staged, "3", hasK,
+					"tmux", "new-session", "-d", "-s", "hermod-k", "--", "sh", "-c", `exec "$SHELL" -lc "$1"`, "sh",
+					shell.JoinArgs([]string{"pane.sh", ".hermod/s/hermod-k", staged, "proj", "HERMOD_WORKER_DIR", "pid", "env",
+						"stream", "in.fifo", "out.log", "err.log", "tmux set-option -w -t =hermod-k: remain-on-exit failed", "claude"}),
+				}),
+			},
+		},
+		{
+			"close",
+			func(ctx context.Context, r remote, key worker.Key) error { return r.of(key).Close(ctx) },
+			[]string{shell.JoinArgs([]string{"act.sh", "3", "4", "5", "1", "close", deadK, killK, ".hermod/s/hermod-k", "pid", "HERMOD_WORKER_DIR"})},
+		},
+		{
+			"attach",
+			func(ctx context.Context, r remote, key worker.Key) error {
+				stdio, err := r.of(key).Stdio(worker.Terminal)
+				if err != nil {
+					return err
+				}
+				return stdio.(worker.Attach).Command.Start(ctx, nil, io.Discard, io.Discard).Wait()
+			},
+			[]string{shell.JoinArgs([]string{"act.sh", "3", "4", "5", "1", "attach", hasK, "tmux attach-session -t =hermod-k:"})},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var plan bytes.Buffer
+			if err := tc.run(context.Background(), testRemote(shell.NewDryRun(&plan), &fakeRemote{}), mustKey(t, "hermod-k")); err != nil {
+				t.Fatal(err)
+			}
+			want := strings.Join(tc.want, "\n") + "\n"
+			if got := stagingName.ReplaceAllString(plan.String(), staged); got != want {
+				t.Errorf("plan =\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
+}
+
 // TestReadsAndChangesGoApart checks that a read runs on the Read executor and
 // a change on the Exec one, so a dry run still reads the remote.
 func TestReadsAndChangesGoApart(t *testing.T) {

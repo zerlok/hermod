@@ -89,6 +89,7 @@ func (s ssh) Exec(ctx context.Context, cmd shell.Command) shell.Execution {
 	if s.failFast {
 		opts = append(opts, shell.WithArgs("-o", "ExitOnForwardFailure=yes"))
 	}
-	opts = append(opts, shell.WithArgs(s.reverse...), shell.WithArgs(s.host, cmd.Inline()))
+	opts = append(opts, shell.WithArgs(s.reverse...), shell.WithArgs(s.host),
+		shell.WithWrappedArgs(cmd, func(c shell.Command) []string { return []string{c.Inline()} }))
 	return s.inner.Exec(ctx, shell.NewCommand(opts...))
 }

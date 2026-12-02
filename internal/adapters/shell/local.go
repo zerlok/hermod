@@ -58,15 +58,16 @@ type dryRun struct {
 }
 
 // NewDryRun is the leaf Executor for a dry run: it prints each command to plan
-// as a line that can be pasted into a shell, and runs nothing. A command that
-// only reads a state is given a NewLocal leaf instead, so it stays real.
+// as a shell line, its Plan in place of its arguments, and runs nothing. A
+// command that only reads a state is given a NewLocal leaf instead, so it
+// stays real.
 func NewDryRun(plan io.Writer) Executor { return dryRun{plan: plan} }
 
 // Exec prints the command; the execution ran nothing and succeeded unless the
 // plan could not be written.
 func (d dryRun) Exec(ctx context.Context, cmd Command) Execution {
 	// A plan line that a shell would parse differently is refused rather than
-	// printed as one that can be pasted.
+	// printed as a command other than the one that would run.
 	if err := RefuseBadKeys("dry-run", cmd); err != nil {
 		return NewExecError(ctx, cmd, err)
 	}

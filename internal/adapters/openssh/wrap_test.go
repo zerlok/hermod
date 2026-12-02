@@ -135,6 +135,14 @@ func TestNesting(t *testing.T) {
 			false,
 		},
 		{
+			"login over ssh keeps a planned name",
+			func(leaf shell.Executor) shell.Executor { return openssh.NewLogin(openssh.NewSSH(leaf, "prod")) },
+			shell.Command{Args: []string{"sh", "-c", "echo hi", "hi"}, Plan: []string{"hi.sh"}},
+			[]string{"ssh", "prod", `sh -c 'exec "$SHELL" -lc "$1"' sh 'sh -c '\''echo hi'\'' hi'`},
+			`ssh prod 'sh -c '\''exec "$SHELL" -lc "$1"'\'' sh hi.sh'` + "\n",
+			false,
+		},
+		{
 			"ssh with remote dir",
 			func(leaf shell.Executor) shell.Executor { return openssh.NewSSH(leaf, "prod") },
 			shell.Command{Dir: "/home/u/api", Args: []string{"ls"}},
