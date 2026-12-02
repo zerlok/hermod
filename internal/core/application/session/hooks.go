@@ -1,6 +1,7 @@
 package session
 
 import (
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -115,7 +116,7 @@ func (a *aimer) drop(u *url.URL, reason string) {
 		return
 	}
 	a.dropped = append(a.dropped, e)
-	a.req.logger().Printf("left out the hook to %s: %s", e, reason)
+	a.req.logger().Warn(fmt.Sprintf("left out the hook to %s: %s", e, reason))
 }
 
 // record is the worker's record once the agent has rewritten its hooks: the

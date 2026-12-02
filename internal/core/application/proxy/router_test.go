@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
-	"log"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zerlok/hermod/internal/core/foundation/loglines"
 )
 
 // sideName names one end the proxy talks to in a table: the client, the
@@ -200,7 +201,7 @@ func TestServe(t *testing.T) {
 				done <- Serve(context.Background(),
 					WithClient(client.channel()),
 					WithAgent(fakeAgent{conn: conn, refuse: tc.refuseConnect}),
-					WithLog(log.New(&logged, "", 0)))
+					WithLog(slog.New(loglines.Plain(&logged, slog.LevelDebug))))
 			}()
 			sides := func(s sideName) *fakeSide {
 				switch s {
@@ -285,7 +286,7 @@ func TestServeWaitsOnNoSlowSide(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				done <- Serve(context.Background(), WithClient(client.channel()), WithAgent(fakeAgent{conn: conn}),
-					WithLog(log.New(io.Discard, "", 0)))
+					WithLog(slog.New(slog.DiscardHandler)))
 			}()
 			client.send(hello, true)
 			conn.answer("c1", msg("handshake", ""), false)

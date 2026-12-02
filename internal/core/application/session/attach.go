@@ -16,7 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"net/url"
 	"path"
@@ -26,6 +26,7 @@ import (
 	"github.com/zerlok/hermod/internal/core/domain/agent"
 	"github.com/zerlok/hermod/internal/core/domain/workspace"
 	"github.com/zerlok/hermod/internal/core/foundation/envs"
+	"github.com/zerlok/hermod/internal/core/foundation/loglines"
 	"github.com/zerlok/hermod/internal/core/foundation/pathmap"
 	"github.com/zerlok/hermod/internal/core/foundation/secret"
 )
@@ -75,8 +76,13 @@ type AttachRequest struct {
 	// that it could go without, so it finds none.
 	Strict bool
 
-	Log    *log.Logger // nil discards
-	Random io.Reader   // hook tokens and ports; nil is crypto/rand
+	// Log is where the session logs until it knows its workspace; nil
+	// discards.
+	Log *slog.Logger
+	// ProjectLog is where it logs from then on, by the workspace's name; nil
+	// keeps Log.
+	ProjectLog func(workspace string) *slog.Logger
+	Random     io.Reader // hook tokens and ports; nil is crypto/rand
 }
 
 // Conversation is an agent's conversation that an attach runs: the agent
@@ -95,12 +101,21 @@ type Server struct {
 	// the workspace starts when none runs it.
 	Process func(launch agent.Launch) (agent.Process, error)
 	// Ready is sent, once the caller's Streams reach the program, whether
-	// Start started it: a program that already ran was not.
-	Ready chan<- bool
+	// Start started it and the project's log.
+	Ready chan<- Ready
 	// Errors opens the log of what the program writes to its stderr, by its
 	// worker's key. nil, or a log that cannot be opened, leaves those lines
 	// to the request's Log.
 	Errors func(key workspace.Key) (io.WriteCloser, error)
+}
+
+// Ready is a server that reaches the caller.
+type Ready struct {
+	// Started is whether Serve started the program: one that already ran was
+	// not.
+	Started bool
+	// Log is the log of the server's project.
+	Log *slog.Logger
 }
 
 // ErrServed is the cause a caller cancels the context of a server's attach
@@ -150,14 +165,20 @@ func (i Identity) record() workspace.Record {
 	return workspace.Record{Vars: envs.New(i.vars()...)}
 }
 
-func (r AttachRequest) logger() *log.Logger { return orDiscardLog(r.Log) }
-
-// orDiscardLog is l, or a logger that discards when l is nil.
-func orDiscardLog(l *log.Logger) *log.Logger {
-	if l == nil {
-		return log.New(io.Discard, "", 0)
+func (r AttachRequest) logger() *slog.Logger {
+	if r.Log == nil {
+		return slog.New(slog.DiscardHandler)
 	}
-	return l
+	return r.Log
+}
+
+// in is the request once its workspace is open: it logs to the project's log
+// from then on.
+func (r AttachRequest) in(ws *workspace.Workspace) AttachRequest {
+	if r.ProjectLog != nil {
+		r.Log = r.ProjectLog(ws.Name())
+	}
+	return r
 }
 
 func (r AttachRequest) random() io.Reader {
@@ -179,7 +200,7 @@ var ErrWarned = errors.New("stopped on a warning")
 // without, such as an FS relay's conflicts, is added the same way.
 type warnings struct {
 	strict bool
-	log    *log.Logger
+	log    *slog.Logger
 	found  []string
 }
 
@@ -191,7 +212,7 @@ func newWarnings(req AttachRequest) *warnings {
 func (w *warnings) add(format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
 	if !w.strict {
-		w.log.Print(msg)
+		w.log.Warn(msg)
 	}
 	w.found = append(w.found, msg)
 }
@@ -248,8 +269,9 @@ func Attach(ctx context.Context, opts ...AttachOption) error {
 	if err != nil {
 		return err
 	}
+	req = req.in(ws)
 	for _, p := range ws.Nested() {
-		req.logger().Printf("workspace %s holds the workspace of %s, whose files are now carried twice", ws.Root(), p.Local)
+		req.logger().Warn(fmt.Sprintf("workspace %s holds the workspace of %s, whose files are now carried twice", ws.Root(), p.Local))
 	}
 	started, err := run(ctx, req, ws, key)
 	if started && errors.Is(err, ErrWarned) {
@@ -270,8 +292,9 @@ func Serve(ctx context.Context, s Server, opts ...AttachOption) error {
 	if err != nil {
 		return err
 	}
+	req = req.in(ws)
 	for _, p := range ws.Nested() {
-		req.logger().Printf("workspace %s holds the workspace of %s, whose files are now carried twice", ws.Root(), p.Local)
+		req.logger().Warn(fmt.Sprintf("workspace %s holds the workspace of %s, whose files are now carried twice", ws.Root(), p.Local))
 	}
 	key, err := ws.AdapterKey()
 	if err == nil {
@@ -297,7 +320,7 @@ func hostServer(ctx context.Context, req AttachRequest, s Server, ws *workspace.
 	if err != nil {
 		return fmt.Errorf("%s: %w", key, err)
 	}
-	req.logger().Printf("server %s: %s", key, act)
+	req.logger().Info(fmt.Sprintf("server %s: %s", key, act))
 	started := false
 	err = carryOut(ctx, ws, key, act, func() error {
 		started = true
@@ -320,7 +343,7 @@ func hostServer(ctx context.Context, req AttachRequest, s Server, ws *workspace.
 	}
 	if s.Ready != nil {
 		select {
-		case s.Ready <- started:
+		case s.Ready <- Ready{Started: started, Log: req.logger()}:
 		case <-ctx.Done():
 		}
 	}
@@ -332,15 +355,15 @@ func hostServer(ctx context.Context, req AttachRequest, s Server, ws *workspace.
 // itself: the lines go to the request's log instead.
 func serverErrors(req AttachRequest, s Server, key workspace.Key) (io.Writer, func()) {
 	logger := req.logger()
-	if s.Errors == nil {
-		return logger.Writer(), func() {}
+	if s.Errors != nil {
+		f, err := s.Errors(key)
+		if err == nil {
+			return f, func() { _ = f.Close() }
+		}
+		logger.Warn(fmt.Sprintf("server %s: %v", key, err))
 	}
-	f, err := s.Errors(key)
-	if err != nil {
-		logger.Printf("server %s: %v", key, err)
-		return logger.Writer(), func() {}
-	}
-	return f, func() { _ = f.Close() }
+	lines := loglines.New(logger, slog.LevelInfo)
+	return lines, func() { _ = lines.Close() }
 }
 
 // workerKey is the key of the request's worker: its conversation's, else the
@@ -360,11 +383,12 @@ func Run(ctx context.Context, opts ...AttachOption) error {
 	req := NewAttachRequest(opts...)
 	ws, err := workspace.Open(ctx, req.Remote, req.Local, req.Dir, req.Tree, req.Teardown,
 		workspace.WithoutRelays(func(err error) {
-			req.logger().Printf("running outside the project's remote directory: %v", err)
+			req.logger().Warn(fmt.Sprintf("running outside the project's remote directory: %v", err))
 		}))
 	if err != nil {
 		return err
 	}
+	req = req.in(ws)
 	exit, err := ws.Run(ctx, req.Dir, req.Args, req.Streams)
 	switch {
 	case err != nil:
@@ -400,7 +424,7 @@ func run(ctx context.Context, req AttachRequest, ws *workspace.Workspace, key wo
 	if err != nil {
 		return false, fmt.Errorf("%s: %w", key, err)
 	}
-	req.logger().Printf("worker %s: %s", key, act)
+	req.logger().Info(fmt.Sprintf("worker %s: %s", key, act))
 
 	started := false
 	var aimed *hooks

@@ -6,13 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"log"
+	"log/slog"
 	"reflect"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/zerlok/hermod/internal/core/application/proxy"
+	"github.com/zerlok/hermod/internal/core/foundation/loglines"
 	"github.com/zerlok/hermod/internal/core/foundation/serder"
 )
 
@@ -82,14 +83,21 @@ type farEnd struct {
 	log   *safeBuffer
 }
 
-// dial is a Conn to peer, of the standard registry, and its far end.
+// dial is a Conn to peer, of the standard registry, and its far end; the
+// Conn logs from the debug level up.
 func dial(t *testing.T, peer Peer) *farEnd {
+	t.Helper()
+	return dialAt(t, peer, slog.LevelDebug)
+}
+
+// dialAt is dial with the Conn logging from level up.
+func dialAt(t *testing.T, peer Peer, level slog.Level) *farEnd {
 	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	e := &farEnd{w: inW, lines: make(chan string, 64), log: &safeBuffer{}}
 	ctx, cancel := context.WithCancel(context.Background())
-	e.conn = NewConn(ctx, inR, outW, Standard(), peer, log.New(e.log, "", 0))
+	e.conn = NewConn(ctx, inR, outW, Standard(), peer, slog.New(loglines.Plain(e.log, level)))
 	go func() {
 		sc := bufio.NewScanner(outR)
 		for sc.Scan() {
@@ -164,4 +172,4 @@ type discardWriter struct{}
 
 func (discardWriter) Write(p []byte) (int, error) { return len(p), nil }
 
-func testLogger() *log.Logger { return log.New(io.Discard, "", 0) }
+func testLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }

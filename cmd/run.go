@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"path"
 	"path/filepath"
 	"slices"
@@ -112,7 +111,8 @@ func (a app) runAttach(ctx context.Context, in attachIntent, out attachOutput, m
 		session.WithStreams(workspace.Streams{In: a.stdin, Out: a.stdout, Err: a.stderr}),
 		session.WithTeardown(a.teardown(in.teardown)),
 		session.WithStrict(in.strict),
-		session.WithLog(log.New(out.logs, "", 0)),
+		session.WithLog(a.logs.general(out.logs)),
+		session.WithProjectLog(a.logs.project(out.logs)),
 	}, more...)...)
 }
 
@@ -128,7 +128,7 @@ func (a app) runProxy(ctx context.Context, host string, teardown time.Duration) 
 	if err != nil {
 		return err
 	}
-	logger := log.New(a.stderr, "", 0)
+	logger := a.logs.general(a.stderr)
 	tearDown := a.teardown(teardown)
 	registry := acp.Standard()
 	air.Register(registry)
@@ -140,6 +140,7 @@ func (a app) runProxy(ctx context.Context, host string, teardown time.Duration) 
 			session.WithEnv(envs.Parse(a.environ())),
 			session.WithTeardown(tearDown),
 			session.WithLog(logger),
+			session.WithProjectLog(a.logs.project(a.stderr)),
 		},
 		Identity: func(ctx context.Context, dir string) session.Identity {
 			id := git.Read(ctx, a.local, dir)
@@ -231,6 +232,7 @@ func (a app) runConfigure(in configureIntent, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "Dry run: %s is left as it is. The entry:\n%s", air.ACPPath(home), doc)
 	} else {
+		a.logs.general(nil).Info(fmt.Sprintf("wrote the Air agent %q to %s", res.Entry.Name(), air.ACPPath(home)))
 		fmt.Fprintf(out, "Air agent %q written to %s\n", res.Entry.Name(), air.ACPPath(home))
 	}
 	standIn := res.StandIn

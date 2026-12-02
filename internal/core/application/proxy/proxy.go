@@ -3,8 +3,7 @@ package proxy
 import (
 	"context"
 	"errors"
-	"io"
-	"log"
+	"log/slog"
 )
 
 // Agent connects the proxy to an agent program.
@@ -31,7 +30,7 @@ type Connection interface {
 type Request struct {
 	Client Channel
 	Agent  Agent
-	Log    *log.Logger // nil discards
+	Log    *slog.Logger // nil discards
 }
 
 // Option sets one part of a Request.
@@ -44,7 +43,7 @@ func WithClient(c Channel) Option { return func(r *Request) { r.Client = c } }
 func WithAgent(a Agent) Option { return func(r *Request) { r.Agent = a } }
 
 // WithLog is where the proxy says what it drops; nil discards.
-func WithLog(l *log.Logger) Option { return func(r *Request) { r.Log = l } }
+func WithLog(l *slog.Logger) Option { return func(r *Request) { r.Log = l } }
 
 // NewRequest is the Request opts build.
 func NewRequest(opts ...Option) Request {
@@ -53,7 +52,7 @@ func NewRequest(opts ...Option) Request {
 		o(&r)
 	}
 	if r.Log == nil {
-		r.Log = log.New(io.Discard, "", 0)
+		r.Log = slog.New(slog.DiscardHandler)
 	}
 	return r
 }

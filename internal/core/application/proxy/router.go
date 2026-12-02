@@ -345,13 +345,13 @@ func (r *router) pass(in Inbound, from, to *side, kind callKind, c *chat) {
 func (r *router) answered(on *side, in Inbound) {
 	p, ok := r.pending[in.Answers]
 	if !ok || p.to != on {
-		r.req.Log.Printf("dropped an answer from the %s to a request it was not asked", on.name)
+		r.req.Log.Warn(fmt.Sprintf("dropped an answer from the %s to a request it was not asked", on.name))
 		return
 	}
 	delete(r.pending, in.Answers)
 	if p.kind == openCall && !p.chat.closed {
 		if err := r.opened(p, in); err != nil {
-			r.req.Log.Printf("chat %q: %v", p.chat.ctl.ID(), err)
+			r.req.Log.Warn(fmt.Sprintf("chat %q: %v", p.chat.ctl.ID(), err))
 		}
 		return
 	}
@@ -375,12 +375,12 @@ func (r *router) opened(p pending, in Inbound) error {
 	id := c.ctl.ID()
 	if id == "" {
 		// A new chat whose open failed has no ID the client could name.
-		r.req.Log.Printf("the answer to an open names no chat; the chat cannot be reached")
+		r.req.Log.Warn("the answer to an open names no chat; the chat cannot be reached")
 		c.cancel()
 		return nil
 	}
 	if held, ok := r.chats[id]; ok && held != c {
-		r.req.Log.Printf("chat %q opened again in another chat of the agent's; the later one is kept", id)
+		r.req.Log.Warn(fmt.Sprintf("chat %q opened again in another chat of the agent's; the later one is kept", id))
 	}
 	r.chats[id] = c
 	return nil
@@ -534,7 +534,7 @@ func (r *router) chatEnded(s *side) {
 	s.ended = true
 	c := s.chat
 	if err := s.ch.Ended(); err != nil {
-		r.req.Log.Printf("chat %q ended: %v", c.ctl.ID(), err)
+		r.req.Log.Warn(fmt.Sprintf("chat %q ended: %v", c.ctl.ID(), err))
 	}
 	for t, p := range r.pending {
 		switch {
@@ -568,7 +568,7 @@ func (r *router) chatEnded(s *side) {
 // its failure is only logged.
 func (r *router) fail(in Inbound, err error) {
 	if in.Request == 0 {
-		r.req.Log.Printf("dropped a %s of chat %q: %v", in.Message.Kind(), in.Message.Chat(), err)
+		r.req.Log.Warn(fmt.Sprintf("dropped a %s of chat %q: %v", in.Message.Kind(), in.Message.Chat(), err))
 		return
 	}
 	delete(r.reclosing, in.Request)
