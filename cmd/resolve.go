@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -54,22 +53,32 @@ func resolveCommand(passthrough []string) []string {
 	return nil
 }
 
-// parseForwards reads each `-R PORT:ADDRESS`: a port on the remote and a
-// host:port on this workstation.
+// parseForwards reads each `-R REMOTE_PORT:LOCAL_PORT`, the order `kubectl
+// port-forward` and `ssh -R` give the two ends in.
 func parseForwards(specs []string) ([]session.Forward, error) {
 	var fwds []session.Forward
 	for _, spec := range specs {
-		port, address, found := strings.Cut(spec, ":")
-		n, err := strconv.Atoi(port)
-		if !found || err != nil || n < 1 || n > 65535 {
-			return nil, fmt.Errorf("-R %q: want PORT:ADDRESS, PORT a port number on the remote", spec)
+		remote, local, found := strings.Cut(spec, ":")
+		if !found {
+			return nil, fmt.Errorf("-R %q: want REMOTE_PORT:LOCAL_PORT", spec)
 		}
-		if _, _, err := net.SplitHostPort(address); err != nil {
-			return nil, fmt.Errorf("-R %q: want PORT:ADDRESS, ADDRESS a local host:port: %w", spec, err)
+		remotePort, ok := parsePort(remote)
+		if !ok {
+			return nil, fmt.Errorf("-R %q: want REMOTE_PORT:LOCAL_PORT, REMOTE_PORT a port number on the remote", spec)
 		}
-		fwds = append(fwds, session.Forward{Port: n, Address: address})
+		localPort, ok := parsePort(local)
+		if !ok {
+			return nil, fmt.Errorf("-R %q: want REMOTE_PORT:LOCAL_PORT, LOCAL_PORT a port number here", spec)
+		}
+		fwds = append(fwds, session.Forward{RemotePort: remotePort, LocalPort: localPort})
 	}
 	return fwds, nil
+}
+
+// parsePort reads a TCP port number, 1 to 65535.
+func parsePort(s string) (int, bool) {
+	n, err := strconv.Atoi(s)
+	return n, err == nil && n >= 1 && n <= 65535
 }
 
 // resolveEntryOrigin is the HERMOD_ORIGIN an Air entry carries: the flag when

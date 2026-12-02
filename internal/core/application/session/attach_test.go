@@ -410,8 +410,8 @@ func TestAttachNets(t *testing.T) {
 		{"a running worker the caller's settings hook to no client", true, []agent.Hook{webHook}, workspace.WorkerRunning, false, recorded, nil, false, nil, ""},
 		{"a new worker with no hook to the client", true, []agent.Hook{webHook}, workspace.WorkerAbsent, false, nil, nil, false, nil, ""},
 		{"a hook port taken on the remote", true, []agent.Hook{airHook}, workspace.WorkerAbsent, false, nil, nil, true, []string{"forward 10000"}, "no hooks: remote port 10000"},
-		{"the user's own relay", false, nil, workspace.WorkerAbsent, false, nil, []Forward{{Port: 8080, Address: "127.0.0.1:1"}}, false, []string{"forward 8080"}, ""},
-		{"the user's port taken", false, nil, workspace.WorkerAbsent, false, nil, []Forward{{Port: 8080, Address: "127.0.0.1:1"}}, true, []string{"forward 8080"}, "no relay from remote port 8080"},
+		{"the user's own relay", false, nil, workspace.WorkerAbsent, false, nil, []Forward{{RemotePort: 8080, LocalPort: 1}}, false, []string{"forward 8080"}, ""},
+		{"the user's port taken", false, nil, workspace.WorkerAbsent, false, nil, []Forward{{RemotePort: 8080, LocalPort: 1}}, true, []string{"forward 8080"}, "no relay from remote port 8080"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

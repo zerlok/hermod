@@ -71,13 +71,14 @@ hosts). Everything after `--` is passed straight through to the remote command.
 hermod attach prod-box                     # relay cwd, attach to a worker named after the directory
 hermod attach prod-box -s my-session       # explicit worker name
 hermod attach prod-box -C ~/work/api       # work in a directory other than the current one
-hermod attach prod-box -R 8080:localhost:3000   # calls to port 8080 on the remote reach localhost:3000 here
+hermod attach prod-box -R 8080:3000       # calls to port 8080 on the remote reach localhost:3000 here
 hermod attach prod-box -- claude --model opus   # pass args through to the agent CLI on the remote
 hermod attach prod-box -n                  # dry run: print the commands that would change a state, run none
 ```
 
-`-R PORT:ADDRESS` relays calls to a port on the remote to an address on this machine, for a
-listener you run yourself; give it once per port. The relay lasts as long as the session.
+`-R REMOTE_PORT:LOCAL_PORT` relays calls to a port on the remote to a port on this machine's
+loopback, for a listener you run yourself, the two ports in the order `kubectl port-forward`
+takes them; give it once per port. The relay lasts as long as the session.
 
 The passthrough examples invoke a remote agent CLI (`claude` here), but Hermod is
 agent-agnostic — the remote command can be any program available on the remote.

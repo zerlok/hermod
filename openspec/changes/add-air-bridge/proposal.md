@@ -10,8 +10,8 @@ hand.
 ## What Changes
 
 - **BREAKING** `hermod attach [REMOTE] [-- COMMAND…]` replaces the bare `hermod <sandbox>` form. The remote falls
-  back to `HERMOD_REMOTE`, and the command to the remote user's login shell; an argument always wins. `-R PORT:ADDRESS` relays a
-  remote port to a local address.
+  back to `HERMOD_REMOTE`, and the command to the remote user's login shell; an argument always wins.
+  `-R REMOTE_PORT:LOCAL_PORT` relays a remote port to a port on the local loopback.
 - The `hermod` binary started under the name `claude` runs `hermod attach -- claude ARGS…` (the stand-in), which is
   what Air's terminal mode starts. Arguments that name no conversation run once on the remote.
 - `hermod air configure claude [REMOTE]` writes one `~/.jetbrains/acp.json` entry per remote, which runs

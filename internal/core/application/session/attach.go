@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/url"
 	"path"
 	"strconv"
@@ -106,12 +107,17 @@ var ErrServed = errors.New("session: the server has nothing more to serve")
 // directory the session works in and the workspace's path map.
 type Place func(ctx context.Context, dir string, paths pathmap.Map) (pathmap.Place, error)
 
-// Forward is a Net relay of the user's own: calls to Port on the remote reach
-// Address on this workstation.
+// Forward is a Net relay of the user's own: calls to RemotePort on the remote
+// reach LocalPort on this workstation's loopback.
 type Forward struct {
-	Port    int
-	Address string // host:port
+	RemotePort int
+	LocalPort  int
 }
+
+// local is the address on this workstation the forward reaches. localhost,
+// not 127.0.0.1: the dial then tries each loopback address the name has, and
+// reaches a listener bound to ::1 alone as well.
+func (f Forward) local() string { return net.JoinHostPort("localhost", strconv.Itoa(f.LocalPort)) }
 
 // Identity is the developer's git identity, which a worker commits as.
 type Identity struct {
@@ -526,8 +532,8 @@ func addNets(ctx context.Context, req AttachRequest, ws *workspace.Workspace, h 
 		}
 	}
 	for _, f := range req.Forwards {
-		if err := ws.AddNet(ctx, f.Port, f.Address, nil); err != nil {
-			logger.Printf("no relay from remote port %d to %s: %v", f.Port, f.Address, err)
+		if err := ws.AddNet(ctx, f.RemotePort, f.local(), nil); err != nil {
+			logger.Printf("no relay from remote port %d to local port %d: %v", f.RemotePort, f.LocalPort, err)
 		}
 	}
 }
