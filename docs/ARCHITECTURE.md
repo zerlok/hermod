@@ -594,6 +594,14 @@ to its jobs and the kernel sends it again as the shell exits. The ssh attached t
 hangup; the detach reads which workers remain over connections of its own, and a write to the gone terminal fails
 only that write. Under nohup, which ignores SIGHUP, Hermod leaves it ignored.
 
+A terminal's attach outlives the run and ends in the teardown, as a detach from the keyboard does, since ssh and
+tmux undo what they set on the terminal only when the client detaches. Giving up the IO relay's lease detaches the
+attach's tmux client over a connection of its own, finding it by a mark the client carries in its environment, so
+another terminal joined to the same worker stays: tmux resets mouse tracking and the alternate screen, and the ssh
+exits on its own, restoring the tty's mode. An attach still running 5 s later, or when the teardown is cut, is sent
+SIGTERM, which ssh handles by restoring the tty, and is killed 2 s after that. As a last guard, `cmd` puts back the
+attributes the terminal on stdin had when Hermod started, when they changed.
+
 The deadline is `--teardown-timeout`, else `HERMOD_TEARDOWN_TIMEOUT`, else 10 s. What it cuts is abandoned: the
 kernel unlocks the process's leases, its FS and IO relays are left Disconnected, its Net relays end with it, and
 the next session settles them.

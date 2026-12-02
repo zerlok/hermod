@@ -721,7 +721,7 @@ func (w *Workspace) Join(ctx context.Context, key Key, form Form, streams Stream
 	var remote relay.Stdio
 	switch s := stdio.(type) {
 	case worker.Attach:
-		remote = relay.Terminal{Attach: stdioCommand{s.Command}}
+		remote = relay.Terminal{Attach: attachCommand{s.Command}}
 	case worker.Lines:
 		remote = relay.Lines{In: stdioCommand{s.In}, Out: stdioCommand{s.Out}, Err: stdioCommand{s.Err}}
 	default:
@@ -882,5 +882,12 @@ func (w *Workspace) close(ctx context.Context, key Key) error {
 type stdioCommand struct{ c worker.Command }
 
 func (c stdioCommand) Start(ctx context.Context, tty *os.File, out, errOut io.Writer) relay.Started {
+	return c.c.Start(ctx, tty, out, errOut)
+}
+
+// attachCommand is a terminal worker's join as an IO relay runs it.
+type attachCommand struct{ c worker.AttachCommand }
+
+func (c attachCommand) Start(ctx context.Context, tty *os.File, out, errOut io.Writer) relay.Attached {
 	return c.c.Start(ctx, tty, out, errOut)
 }

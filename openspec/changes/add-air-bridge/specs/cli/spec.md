@@ -141,7 +141,14 @@ leases, the attached workspaces) within a teardown deadline: `--teardown-timeout
 else 10 seconds, counted from the first signal or from the start of the teardown, whichever is first. At the deadline, or at a second SIGINT or SIGTERM, the command
 SHALL exit at once with an error, abandoning what is left; a SIGHUP after the first signal SHALL NOT end the teardown.
 A command started with SIGHUP ignored SHALL keep ignoring it. The stand-in SHALL take the deadline from
-`HERMOD_TEARDOWN_TIMEOUT` alone.
+`HERMOD_TEARDOWN_TIMEOUT` alone. A signal that ends an attach SHALL leave the caller's terminal as it was before the
+attach, as a detach from the keyboard does: in the mode it had, with no mouse tracking or alternate screen left on.
+
+#### Scenario: Terminal restored after a signal
+- **WHEN** `hermod attach -- sleep 600` runs on a terminal, its worker's tmux has `mouse on`, and the run receives
+  SIGINT
+- **THEN** the run detaches and exits, and the terminal echoes and ends lines as before the attach, and scrolling
+  sends no mouse sequences to the shell
 
 #### Scenario: Teardown within the deadline
 - **WHEN** an attached run receives SIGTERM and its relays settle in time

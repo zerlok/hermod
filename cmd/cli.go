@@ -121,6 +121,11 @@ type app struct {
 // started Hermod with SIGHUP ignored, as nohup does, keeps it ignored:
 // catching it would undo the caller's choice.
 //
+// A signal ends an attach by detaching its tmux client, so tmux resets the
+// terminal and ssh restores the tty, as a detach from the keyboard does. As a
+// last guard, the attributes of a terminal on stdin are put back once the
+// command is done, should the join have been cut before ssh restored them.
+//
 // SIGPIPE is caught too. A caller such as the Agent SDK may stop reading
 // Hermod's stdout or stderr before Hermod is done, and Go kills a program that
 // writes to a broken pipe on fd 1 or 2 unless it handles the signal; caught,
@@ -153,7 +158,11 @@ func Run() int {
 		openLog:  openLog,
 		stdin:    os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
 	}
-	return exitCode(execute(contexts.run, a, os.Args), os.Stderr)
+	restore := keepTerminal(fileAttrs{os.Stdin})
+	err := execute(contexts.run, a, os.Args)
+	// Before the error line, which a terminal left raw would print askew.
+	restore()
+	return exitCode(err, os.Stderr)
 }
 
 // readOnce is read with each file's first answer kept for the process. A

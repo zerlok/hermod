@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -716,6 +717,98 @@ func TestIsTerminal(t *testing.T) {
 			}
 			if got := isTerminal(tc.f); got != tc.want {
 				t.Errorf("isTerminal = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// fakeAttrs is a terminal's attributes as keepTerminal reads and sets them.
+type fakeAttrs struct {
+	now     syscall.Termios
+	gone    bool // reading the attributes fails, as with no terminal
+	setting []syscall.Termios
+}
+
+func (f *fakeAttrs) get() (syscall.Termios, error) {
+	if f.gone {
+		return syscall.Termios{}, syscall.ENOTTY
+	}
+	return f.now, nil
+}
+
+func (f *fakeAttrs) set(attrs syscall.Termios) error {
+	f.setting = append(f.setting, attrs)
+	f.now = attrs
+	return nil
+}
+
+// TestKeepTerminal checks that the attributes a terminal had are put back
+// once something changed them, and that nothing is set otherwise.
+func TestKeepTerminal(t *testing.T) {
+	cooked := syscall.Termios{Lflag: syscall.ICANON | syscall.ECHO}
+	raw := syscall.Termios{}
+	cases := []struct {
+		name        string
+		before      syscall.Termios
+		goneBefore  bool // no terminal when kept
+		after       syscall.Termios
+		goneAfter   bool // no terminal when restored, as after a hangup
+		wantSetting []syscall.Termios
+		wantFinal   syscall.Termios
+	}{
+		{"raw mode left behind is put back", cooked, false, raw, false, []syscall.Termios{cooked}, cooked},
+		{"unchanged attributes are not set", cooked, false, cooked, false, nil, cooked},
+		{"no terminal has nothing to keep", cooked, true, raw, false, nil, raw},
+		{"a terminal gone is not restored", cooked, false, raw, true, nil, raw},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			attrs := &fakeAttrs{now: tc.before, gone: tc.goneBefore}
+			restore := keepTerminal(attrs)
+			attrs.now, attrs.gone = tc.after, tc.goneAfter
+			restore()
+			if !reflect.DeepEqual(attrs.setting, tc.wantSetting) {
+				t.Errorf("set %+v, want %+v", attrs.setting, tc.wantSetting)
+			}
+			if attrs.now != tc.wantFinal {
+				t.Errorf("attributes %+v, want %+v", attrs.now, tc.wantFinal)
+			}
+		})
+	}
+}
+
+// TestFileAttrs checks that a terminal's attributes, once set, read back as
+// set, on a pty's master side, which stands for its terminal.
+func TestFileAttrs(t *testing.T) {
+	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+	if err != nil {
+		t.Skipf("no pty: %v", err)
+	}
+	defer ptmx.Close()
+	cases := []struct {
+		name   string
+		change func(*syscall.Termios)
+	}{
+		{"raw mode", func(a *syscall.Termios) { a.Lflag &^= syscall.ICANON | syscall.ECHO }},
+		{"no change", func(*syscall.Termios) {}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			attrs := fileAttrs{ptmx}
+			want, err := attrs.get()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.change(&want)
+			if err := attrs.set(want); err != nil {
+				t.Fatal(err)
+			}
+			got, err := attrs.get()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Lflag != want.Lflag {
+				t.Errorf("Lflag = %#x, want %#x", got.Lflag, want.Lflag)
 			}
 		})
 	}

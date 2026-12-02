@@ -21,7 +21,7 @@ type Stdio interface{ isStdio() }
 // relay copies the local streams to and from that command both ways. A local
 // input that is a file, the caller's terminal, is the command's own stdin.
 type Terminal struct {
-	Attach Command
+	Attach AttachCommand
 }
 
 // Lines is the stdio of a line-stream process, which reads a FIFO and appends
@@ -51,6 +51,22 @@ type Started interface {
 	Done() <-chan struct{}
 	// Wait waits for Done and is nil when the command succeeded.
 	Wait() error
+}
+
+// AttachCommand is the remote command that joins a process on a terminal.
+// Start is Command's, except that ctx ending cuts the join short: the
+// caller's terminal may be left as the join set it.
+type AttachCommand interface {
+	Start(ctx context.Context, tty *os.File, out, errOut io.Writer) Attached
+}
+
+// Attached is a started AttachCommand.
+type Attached interface {
+	Started
+	// Leave ends the join as the caller's own detach would, so the caller's
+	// terminal is as it was before the join, and cuts it short once ctx ends
+	// first. It returns once the join ended.
+	Leave(ctx context.Context)
 }
 
 func (Terminal) isStdio() {}
@@ -118,15 +134,13 @@ func (r *IO) serve(ctx context.Context) (*serving, error) {
 			// mode only when its own stdin is that terminal: a local input that
 			// is a file is the attach's own, never copied, and the attach ends
 			// when it leaves.
-			ex := remote.Attach.Start(ctx, tty, r.local.Out, errOut)
-			srv.run(func() error { return ended(ex.Wait()) })
+			attach(ctx, srv, remote.Attach, tty, r.local.Out, errOut)
 			return srv, nil
 		}
 		// Any other input is fed from the relay's own reader, which outlives
 		// each serving.
 		r.input.start()
-		ex := remote.Attach.Start(ctx, nil, r.local.Out, errOut)
-		srv.run(func() error { return ended(ex.Wait()) })
+		ex := attach(ctx, srv, remote.Attach, nil, r.local.Out, errOut)
 		srv.run(func() error {
 			left, _ := r.input.copyTo(ctx, ex.Stdin())
 			if left != nil {
@@ -160,6 +174,20 @@ func (r *IO) serve(ctx context.Context) (*serving, error) {
 		return nil, fmt.Errorf("relay: unhandled stdio %T", r.remote)
 	}
 	return srv, nil
+}
+
+// attach starts a terminal's join as part of srv. The serving's end does not
+// cut it: stopping the serving leaves it within the stop's context, so the
+// caller's terminal is as it was before the join, and only a stop cut short
+// cuts the join.
+func attach(ctx context.Context, srv *serving, cmd AttachCommand, tty *os.File, out, errOut io.Writer) Attached {
+	ex := cmd.Start(context.WithoutCancel(ctx), tty, out, errOut)
+	srv.shutdown = func(stop context.Context) error {
+		ex.Leave(stop)
+		return nil
+	}
+	srv.run(func() error { return ended(ex.Wait()) })
+	return ex
 }
 
 // feed copies the local input into a line stream's In command and is why the

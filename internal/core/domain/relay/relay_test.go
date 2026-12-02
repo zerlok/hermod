@@ -73,7 +73,7 @@ func ioSubject(t *testing.T, locks string) subject {
 	ex := &fakeExec{answer: func([]string) script { return droppable("", drop) }}
 	return subject{
 		drop:    func() { drop <- struct{}{} },
-		relay:   NewIO(locks, "hermod-io", Terminal{Attach: ex.command("tmux", "attach", "-t", "=hermod-w")}, Streams{}),
+		relay:   NewIO(locks, "hermod-io", Terminal{Attach: ex.attach("tmux", "attach", "-t", "=hermod-w")}, Streams{}),
 		changes: ex.commands,
 		state: func(t *testing.T) State {
 			held, err := leased(locks, "hermod-io")

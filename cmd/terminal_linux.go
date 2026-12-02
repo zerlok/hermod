@@ -2,5 +2,8 @@ package cmd
 
 import "syscall"
 
-// ioctlGetTermios is the request that reads a terminal's attributes.
-const ioctlGetTermios = syscall.TCGETS
+// The requests that read and set a terminal's attributes.
+const (
+	ioctlGetTermios = syscall.TCGETS
+	ioctlSetTermios = syscall.TCSETS
+)

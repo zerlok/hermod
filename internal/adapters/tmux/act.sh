@@ -11,17 +11,20 @@
 #   list LIST                       every session as LIST prints it, then `end`
 #   close DEAD KILL WDIR PID MARK   hang up on a Running worker
 #   remove DEAD KILL                remove an Exited worker's kept pane
-#   attach HAS ATTACH               join a terminal worker on the caller's tty
+#   attach HAS ATTACH MARK          join a terminal worker on the caller's tty
+#   detach CLIENTS DETACH MARK      detach the join that carries MARK
 #   feed FIFO                       copy stdin into a line stream's FIFO
 #   log DEAD LOG POS                deliver a line stream's log while stdin is open
 #   look DEAD WDIR [FILE]...        read a worker's state and files
 #   port DIR RECORD [PORT]...       pick a port free on the remote
 #
-# HAS, DEAD, KILL, ATTACH and LIST are tmux commands on the worker's session,
-# each quoted for this shell: HAS exits 0 when the session exists, DEAD prints 1
-# when its pane is kept after the process ended and 0 while it runs, KILL ends
-# it, ATTACH joins it, and LIST lists every session, printing nothing when there
-# is none. HAS, DEAD and LIST exit ABSENT, or 0 for LIST, when the session or
+# HAS, DEAD, KILL, ATTACH, CLIENTS, DETACH and LIST are tmux commands on the
+# worker's session, each quoted for this shell: HAS exits 0 when the session
+# exists, DEAD prints 1 when its pane is kept after the process ended and 0
+# while it runs, KILL ends it, ATTACH joins it, CLIENTS prints the process ID
+# and tty of each client joined to it, DETACH detaches the client whose tty
+# follows it, and LIST lists every session, printing nothing when there is
+# none. MARK is a KEY=VALUE that tells one join's client from the others. HAS, DEAD and LIST exit ABSENT, or 0 for LIST, when the session or
 # the tmux server is missing, and with another failure when tmux cannot tell,
 # having said why on stderr. WDIR,
 # FIFO, LOG and POS are under $HOME. A command it is sent with runs here
@@ -75,13 +78,25 @@ remove() {
 }
 
 # Joins a session only when it exists: attaching creates nothing, but it fails
-# without saying why.
+# without saying why. The client carries MARK in its environment, which no
+# pane inherits, so detach finds this join's client and no other.
 attach() {
   if ! eval "$1" </dev/null; then
     echo 'no tmux session to join' >&2
     exit "$refused"
   fi
+  export "$3"
   eval "exec $2"
+}
+
+# Detaches the client that carries MARK, as its own detach would: tmux then
+# resets the joiner's terminal (mouse, alternate screen) and the join's ssh
+# exits on its own, restoring the joiner's tty. A join already gone has
+# nothing to detach.
+detach() {
+  eval "$1" </dev/null 2>/dev/null | while read -r pid tty; do
+    if ours "$pid" "$3"; then eval "$2 \"\$tty\"" </dev/null; fi
+  done
 }
 
 # Copies stdin into the FIFO one complete line at a time: `read -r` gives a
@@ -191,7 +206,7 @@ port() {
 }
 
 case $op in
-list | close | remove | attach | feed | log | look | port) "$op" "$@" ;;
+list | close | remove | attach | detach | feed | log | look | port) "$op" "$@" ;;
 *)
   printf 'unknown operation %s\n' "$op" >&2
   exit 2

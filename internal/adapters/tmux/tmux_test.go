@@ -676,9 +676,7 @@ func TestStdio(t *testing.T) {
 		wantTTY bool
 		wantErr bool
 	}{
-		{"terminal", worker.Terminal, map[string][]string{
-			"attach": actArgs("attach", hasK, "tmux attach-session -t =hermod-k:"),
-		}, true, false},
+		{"terminal", worker.Terminal, map[string][]string{"attach": {"=hermod-k:"}}, true, false},
 		{"line stream", worker.LineStream, map[string][]string{
 			"in":  actArgs("feed", ".hermod/s/hermod-k/in.fifo"),
 			"out": actArgs("log", deadK, ".hermod/s/hermod-k/out.log", ".hermod/s/hermod-k/out.log.pos"),
@@ -699,7 +697,9 @@ func TestStdio(t *testing.T) {
 			args := map[string][]string{}
 			switch s := got.(type) {
 			case worker.Attach:
-				args["attach"] = s.Command.(command).cmd.Args
+				// The join's command lines carry a mark of each start's own,
+				// which TestAttachLeave checks; here only its session.
+				args["attach"] = []string{s.Command.(attachCommand).session.target()}
 			case worker.Lines:
 				args["in"], args["out"], args["err"] = s.In.(command).cmd.Args, s.Out.(command).cmd.Args, s.Err.(command).cmd.Args
 			}
@@ -713,6 +713,92 @@ func TestStdio(t *testing.T) {
 			}
 			if len(r.calls) != 0 {
 				t.Errorf("calls = %q, want none", r.calls)
+			}
+		})
+	}
+}
+
+// TestAttachLeave checks how a terminal's join is left: its client is detached
+// by the mark the join carries, so tmux resets the terminal and the join ends
+// on its own, and a join the detach did not end is cut once the leave's
+// context ends, with SIGTERM, which ssh handles by restoring the tty.
+func TestAttachLeave(t *testing.T) {
+	const leaveBound = 50 * time.Millisecond
+	cases := []struct {
+		name          string
+		endsAtOnce    bool // the join ended before the leave
+		clientFound   bool // the detach finds the join's client
+		bounded       bool // the leave's context ends after leaveBound
+		wantDetaches  int
+		wantCut       bool
+		wantInterrupt os.Signal
+	}{
+		{"the detach ends the join", false, true, false, 1, false, syscall.SIGTERM},
+		{"a join the detach does not end is cut", false, false, true, 1, true, syscall.SIGTERM},
+		{"a join already ended has nothing to leave", true, false, false, 0, false, syscall.SIGTERM},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			detached := make(chan struct{})
+			var cut bool
+			join := shelltest.Func(func(ctx context.Context, _ *shelltest.ExecCtx) error {
+				if tc.endsAtOnce {
+					return nil
+				}
+				select {
+				case <-detached:
+					return nil
+				case <-ctx.Done():
+					cut = true
+					return ctx.Err()
+				}
+			})
+			exec := shelltest.Func(func(context.Context, *shelltest.ExecCtx) error {
+				if tc.clientFound {
+					close(detached)
+				}
+				return nil
+			})
+			rem := remote{exec: exec, read: exec, join: func(bool) shell.Executor { return join }}
+			s, err := rem.of(mustKey(t, "hermod-k")).Stdio(worker.Terminal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := s.(worker.Attach).Command.Start(context.Background(), nil, nil, nil)
+			if tc.endsAtOnce {
+				<-a.Done()
+			}
+			ctx := context.Background()
+			if tc.bounded {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, leaveBound)
+				defer cancel()
+			}
+			a.Leave(ctx)
+
+			joined := join.Snapshot()[0].Cmd
+			mark := joined.Args[len(joined.Args)-1]
+			if !strings.HasPrefix(mark, joinMark+"=") {
+				t.Fatalf("join's last argument %q is no mark", mark)
+			}
+			if want := actArgs("attach", hasK, "tmux attach-session -t =hermod-k:", mark); !reflect.DeepEqual(joined.Args, want) {
+				t.Errorf("join args = %q, want %q", joined.Args, want)
+			}
+			if joined.Interrupt != tc.wantInterrupt {
+				t.Errorf("join interrupt = %v, want %v", joined.Interrupt, tc.wantInterrupt)
+			}
+			detaches := exec.Snapshot()
+			if detaches.Len() != tc.wantDetaches {
+				t.Fatalf("detaches = %d, want %d", detaches.Len(), tc.wantDetaches)
+			}
+			wantDetach := actArgs("detach", "tmux list-clients -t =hermod-k: -F '#{client_pid} #{client_tty}'", "tmux detach-client -t", mark)
+			for _, d := range detaches {
+				if !reflect.DeepEqual(d.Cmd.Args, wantDetach) {
+					t.Errorf("detach args = %q, want %q", d.Cmd.Args, wantDetach)
+				}
+			}
+			if cut != tc.wantCut {
+				t.Errorf("join cut = %v, want %v", cut, tc.wantCut)
 			}
 		})
 	}
@@ -1011,8 +1097,9 @@ func TestActScript(t *testing.T) {
 		{"close an exited worker", []string{"close", dead, killed, wdir, "pid", "HERMOD_WORKER_DIR"}, "", refusedStatus},
 		{"close an absent worker", []string{"close", absent, killed, wdir, "pid", "HERMOD_WORKER_DIR"}, "", 0},
 		{"close when tmux cannot tell", []string{"close", unreadable, killed, wdir, "pid", "HERMOD_WORKER_DIR"}, "", readFailed},
-		{"attach", []string{"attach", present, joined}, "joined\n", 0},
-		{"attach to nothing", []string{"attach", absent, joined}, "", refusedStatus},
+		{"attach", []string{"attach", present, joined, "HERMOD_JOIN=j1"}, "joined\n", 0},
+		{"attach as a client that carries the mark", []string{"attach", present, `printenv HERMOD_JOIN`, "HERMOD_JOIN=j1"}, "j1\n", 0},
+		{"attach to nothing", []string{"attach", absent, joined, "HERMOD_JOIN=j1"}, "", refusedStatus},
 		{"look at a running worker", []string{"look", running, wdir}, "state 0\nend\n", 0},
 		{"look at an exited worker", []string{"look", dead, wdir}, "state 1\nend\n", 0},
 		{"look at an absent worker", []string{"look", absent, wdir}, "state absent\nend\n", 0},
@@ -1021,6 +1108,48 @@ func TestActScript(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			out, status := runScript(t, t.TempDir(), actArgs(tc.args[0], tc.args[1:]...), nil)
+			if out != tc.wantOut || status != tc.wantStatus {
+				t.Errorf("out = %q status %d, want %q status %d", out, status, tc.wantOut, tc.wantStatus)
+			}
+		})
+	}
+}
+
+// TestActDetach runs act.sh's detach under a local sh against real processes
+// as the session's clients: one started with the join's mark, and this test's
+// own, which carries none. It reads their environments as the remote's
+// Linux lists them.
+func TestActDetach(t *testing.T) {
+	if _, err := os.Stat("/proc/self/environ"); err != nil {
+		t.Skip("no /proc to read a client's environment from")
+	}
+	const mark = "HERMOD_JOIN=j1"
+	marked := exec.Command("sleep", "60")
+	marked.Env = []string{mark}
+	if err := marked.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = marked.Process.Kill()
+		_ = marked.Wait()
+	})
+	clients := func(lines ...string) string { return "printf '" + strings.Join(lines, `\n`) + `\n'` }
+	markedClient := strconv.Itoa(marked.Process.Pid) + " /dev/pts/9"
+	otherClient := strconv.Itoa(os.Getpid()) + " /dev/pts/8"
+	cases := []struct {
+		name       string
+		clients    string
+		wantOut    string
+		wantStatus int
+	}{
+		{"the marked client among others", clients(otherClient, markedClient), "detach /dev/pts/9\n", 0},
+		{"no marked client", clients(otherClient), "", 0},
+		{"no client", "true", "", 0},
+		{"tmux cannot list", `echo "lost server" >&2; (exit 1)`, "", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, status := runScript(t, t.TempDir(), actArgs("detach", tc.clients, "echo detach", mark), nil)
 			if out != tc.wantOut || status != tc.wantStatus {
 				t.Errorf("out = %q status %d, want %q status %d", out, status, tc.wantOut, tc.wantStatus)
 			}

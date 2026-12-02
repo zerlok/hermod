@@ -336,8 +336,8 @@ func (l Look) File(name string) (File, bool) {
 type Stdio interface{ isStdio() }
 
 // Attach joins a terminal worker on the joiner's tty. It ends when the joiner
-// detaches or the process does.
-type Attach struct{ Command Command }
+// detaches, when the process does, or when the joiner's side leaves it.
+type Attach struct{ Command AttachCommand }
 
 // Lines are a line-stream worker's three streams, each its own command. In
 // writes its stdin to the process's; Out and Err deliver their log from where
@@ -368,4 +368,21 @@ type Started interface {
 	Done() <-chan struct{}
 	// Wait waits for Done and is nil when the command succeeded.
 	Wait() error
+}
+
+// AttachCommand is the remote command that joins a terminal worker. Start is
+// Command's, except that ctx ending cuts the join short, as a lost connection
+// would: the joiner's terminal may be left as the join set it.
+type AttachCommand interface {
+	Start(ctx context.Context, tty *os.File, out, errOut io.Writer) Attached
+}
+
+// Attached is a started AttachCommand.
+type Attached interface {
+	Started
+	// Leave ends the join as the joiner's own detach would, so the joiner's
+	// terminal is as it was before the join, and cuts it short once ctx ends
+	// first. It returns once the join ended; one that already ended has
+	// nothing to leave.
+	Leave(ctx context.Context)
 }
