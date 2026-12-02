@@ -234,7 +234,10 @@ const (
 // states, decides from them, starts the worker when the decision says so,
 // attaches the client to it and detaches the workspace when the attach ends.
 // A detach that the client caused, by leaving, a signal or the worker's end,
-// returns nil, so the caller exits at once and nothing has to kill it.
+// returns nil, so the caller exits at once and nothing has to kill it. A
+// strict attach that stops on a warning closes the worker if it started it,
+// rather than leave running a worker nobody joined; one it found running is
+// left as it runs.
 func Attach(ctx context.Context, opts ...AttachOption) error {
 	req := NewAttachRequest(opts...)
 	key, err := workerKey(req)
@@ -248,7 +251,12 @@ func Attach(ctx context.Context, opts ...AttachOption) error {
 	for _, p := range ws.Nested() {
 		req.logger().Printf("workspace %s holds the workspace of %s, whose files are now carried twice", ws.Root(), p.Local)
 	}
-	err = run(ctx, req, ws, key)
+	started, err := run(ctx, req, ws, key)
+	if started && errors.Is(err, ErrWarned) {
+		endCtx, cancel := req.Teardown()
+		defer cancel()
+		return errors.Join(err, ws.Close(endCtx, key, req.Teardown))
+	}
 	return errors.Join(err, req.Teardown.Detach(ws))
 }
 
@@ -367,11 +375,12 @@ func Run(ctx context.Context, opts ...AttachOption) error {
 	return nil
 }
 
-// run is a session on an opened workspace, up to the end of its attach.
-func run(ctx context.Context, req AttachRequest, ws *workspace.Workspace, key workspace.Key) error {
+// run is a session on an opened workspace, up to the end of its attach. It
+// reports whether it started the worker, which a replace does too.
+func run(ctx context.Context, req AttachRequest, ws *workspace.Workspace, key workspace.Key) (bool, error) {
 	seen, err := ws.Look(ctx, key, portFile, tokenFile, routesFile)
 	if err != nil {
-		return err
+		return false, err
 	}
 	st := states{worker: seen.State}
 	if req.Conversation != nil {
@@ -382,25 +391,27 @@ func run(ctx context.Context, req AttachRequest, ws *workspace.Workspace, key wo
 			// A conversation the program does not have has not started yet.
 			st.agent = agent.Stopped
 		case err != nil:
-			return err
+			return false, err
 		default:
 			st.agent = conv.State
 		}
 	}
 	act, err := decide(st)
 	if err != nil {
-		return fmt.Errorf("%s: %w", key, err)
+		return false, fmt.Errorf("%s: %w", key, err)
 	}
 	req.logger().Printf("worker %s: %s", key, act)
 
+	started := false
 	var aimed *hooks
 	err = carryOut(ctx, ws, key, act, func() error {
+		started = true
 		var err error
 		aimed, err = startWorker(ctx, req, ws, key)
 		return err
 	})
 	if err != nil {
-		return err
+		return started, err
 	}
 	warned := newWarnings(req)
 	if act == join && req.Conversation != nil {
@@ -408,9 +419,9 @@ func run(ctx context.Context, req AttachRequest, ws *workspace.Workspace, key wo
 	}
 	addNets(ctx, req, ws, aimed, warned)
 	if err := warned.stop(); err != nil {
-		return err
+		return started, err
 	}
-	return left(ctx, ws.Attach(ctx, key, workspace.Terminal, req.Streams, warned.found...))
+	return started, left(ctx, ws.Attach(ctx, key, workspace.Terminal, req.Streams, warned.found...))
 }
 
 // carryOut carries out a decision on the worker of key: a join leaves it as it

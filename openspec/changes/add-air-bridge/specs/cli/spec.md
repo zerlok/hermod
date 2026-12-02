@@ -140,8 +140,10 @@ When `hermod attach` cannot set up a relay it was asked for (a `-R` relay, or th
 it SHALL by default join the worker without it, print a warning that names the relay and the reason to stderr, and show
 the same warnings on the worker's screen once it is joined, until a key is pressed, since the worker's screen hides
 stderr until the user detaches. With `--strict`, `hermod attach` SHALL instead stop before joining the worker, exit
-non-zero with the warnings as the reason, and give up the relays it set up as a failed attach does. The stand-in
-SHALL NOT stop on a warning, since every argument it is given is Claude's.
+non-zero with the warnings as the reason, and give up the relays it set up as a failed attach does. A strict attach
+that stops SHALL close a worker it started itself, so no worker it made is left running unjoined, and SHALL leave
+running a worker it found running. The stand-in SHALL NOT stop on a warning, since every argument it is given is
+Claude's.
 
 #### Scenario: A taken port shown in the session
 - **WHEN** the user runs `hermod attach prod-box -R 8080:3000` and port 8080 is taken on the remote
@@ -152,6 +154,12 @@ SHALL NOT stop on a warning, since every argument it is given is Claude's.
 - **WHEN** the user runs `hermod attach prod-box --strict -R 8080:3000` and port 8080 is taken on the remote
 - **THEN** Hermod exits non-zero with `no relay from remote port 8080 to local port 3000: …` as the reason
 - **AND** it does not join the worker, and the project's file relay is left suspended as after a detach
+
+#### Scenario: A strict attach closes the worker it started
+- **WHEN** no worker runs under the session's name, and the user runs
+  `hermod attach prod-box --strict -R 8080:3000` while port 8080 is taken on the remote
+- **THEN** Hermod exits non-zero with the warning as the reason
+- **AND** the worker it started for the attach no longer runs
 
 #### Scenario: A strict attach with nothing to warn of
 - **WHEN** the user runs `hermod attach prod-box --strict -R 8080:3000` and port 8080 is free on the remote

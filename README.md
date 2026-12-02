@@ -84,8 +84,9 @@ takes them; give it once per port. The relay lasts as long as the session.
 A relay that cannot be set up, such as a `-R` port another process took on the remote, does not
 stop the attach: the session runs without it, and the warning goes to stderr and to the worker's
 status line once you are in, where it stays until you press a key. `--strict` stops the attach
-on such a warning instead, before it joins the worker, and exits non-zero with the reason. The
-`claude` stand-in below takes no Hermod flags, so it never stops on a warning.
+on such a warning instead, before it joins the worker, and exits non-zero with the reason; a
+worker it started for that attach is closed again, while one that was already running is left
+running. The `claude` stand-in below takes no Hermod flags, so it never stops on a warning.
 
 The passthrough examples invoke a remote agent CLI (`claude` here), but Hermod is
 agent-agnostic — the remote command can be any program available on the remote.

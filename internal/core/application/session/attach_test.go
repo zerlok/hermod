@@ -478,9 +478,12 @@ func TestAttachWarnings(t *testing.T) {
 	takenToo := "no relay from remote port 8081 to local port 2: relay: forward remote port 8081: exit status 255"
 	unrecorded := "no hooks: " + errNotRecorded.Error()
 	opened := []string{"create " + api, "flush " + api}
+	started := append(slices.Clone(opened), "write env", "start in "+apiR+" edit")
+	running, absent, exited := workspace.WorkerRunning, workspace.WorkerAbsent, workspace.WorkerExited
 	cases := []struct {
 		name         string
 		agent        bool // the command is a conversation's, of a running hooked worker
+		worker       workspace.WorkerState
 		recorded     map[string]string
 		forwards     []Forward
 		forwardFails bool
@@ -490,19 +493,28 @@ func TestAttachWarnings(t *testing.T) {
 		wantJoins    []string
 		wantChanges  []string
 	}{
-		{"no warning", false, nil, relays, false, false, nil, nil,
+		{"no warning", false, running, nil, relays, false, false, nil, nil,
 			[]string{workspace.Terminal.String()}, append(slices.Clone(opened), "forward 8080", "forward 8081", "pause "+api)},
-		{"no warning, strict", false, nil, relays, false, true, nil, nil,
+		{"no warning, strict", false, running, nil, relays, false, true, nil, nil,
 			[]string{workspace.Terminal.String()}, append(slices.Clone(opened), "forward 8080", "forward 8081", "pause "+api)},
-		{"relays not set up", false, nil, relays, true, false, nil, []string{taken, takenToo},
+		{"relays not set up", false, running, nil, relays, true, false, nil, []string{taken, takenToo},
 			[]string{workspace.Terminal.String()}, append(slices.Clone(opened), "forward 8080", "forward 8081", "pause "+api)},
-		{"relays not set up, strict", false, nil, relays, true, true, ErrWarned, []string{taken, takenToo},
+		{"relays not set up, strict", false, running, nil, relays, true, true, ErrWarned, []string{taken, takenToo},
 			nil, append(slices.Clone(opened), "forward 8080", "forward 8081", "pause "+api)},
-		{"hooks not recorded", true, nil, nil, false, false, nil, []string{unrecorded},
+		{"hooks not recorded", true, running, nil, nil, false, false, nil, []string{unrecorded},
 			[]string{workspace.Terminal.String()}, append(slices.Clone(opened), "pause "+api)},
-		{"hooks not recorded, strict", true, nil, nil, false, true, ErrWarned, []string{unrecorded},
+		{"hooks not recorded, strict", true, running, nil, nil, false, true, ErrWarned, []string{unrecorded},
 			nil, append(slices.Clone(opened), "pause "+api)},
-		{"hooks recorded, strict", true, recorded, nil, false, true, nil, nil,
+		{"relays not set up, no worker", false, absent, nil, relays, true, false, nil, []string{taken, takenToo},
+			[]string{workspace.Terminal.String()}, append(slices.Clone(started), "forward 8080", "forward 8081", "pause "+api)},
+		{"relays not set up, no worker, strict: the worker it started is closed", false, absent, nil, relays, true, true,
+			ErrWarned, []string{taken, takenToo},
+			nil, append(slices.Clone(started), "forward 8080", "forward 8081", "close edit", "flush "+api, "terminate "+api)},
+		{"relays not set up, exited worker, strict: the worker that replaced it is closed", false, exited, nil, relays, true, true,
+			ErrWarned, []string{taken, takenToo},
+			nil, append(append(slices.Clone(opened), "remove edit", "write env", "start in "+apiR+" edit"),
+				"forward 8080", "forward 8081", "close edit", "flush "+api, "terminate "+api)},
+		{"hooks recorded, strict", true, running, recorded, nil, false, true, nil, nil,
 			[]string{workspace.Terminal.String()}, append(slices.Clone(opened), "forward 20001", "pause "+api)},
 	}
 	for _, tc := range cases {
@@ -519,7 +531,9 @@ func TestAttachWarnings(t *testing.T) {
 				withConversation(f, agent.Running.String())
 				req, key = conversation(f, req, airHook), convW
 			}
-			f.put(key, workspace.WorkerRunning, tc.recorded)
+			if tc.worker != absent {
+				f.put(key, tc.worker, tc.recorded)
+			}
 			err := Attach(context.Background(), req)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("Attach: %v, want %v", err, tc.wantErr)

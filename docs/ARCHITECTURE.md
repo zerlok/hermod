@@ -418,7 +418,8 @@ that keeps a worker runs these steps:
 5. **Attach.** The remaining relays, the IO relay to the worker among them, are connected: the client now works in
    the worker. What the session set up without, such as a Net relay whose remote port is taken, is a warning: it is
    logged as found and shown on the worker's screen once joined, since that screen hides the log. A strict attach
-   stops on a warning before it joins instead, and detaches as a failed attach does.
+   stops on a warning before it joins instead, and detaches as a failed attach does; a worker the attach started
+   itself, rather than joined, is closed, so the stop leaves no worker nobody joined.
 6. **Detach.** Stdin EOF, a signal, a dropped connection or a relay that stops serving ends the attach, and the
    session [detaches](#detach) the workspace within the teardown deadline ([Shutdown](#shutdown)). The worker
    keeps running, and Hermod exits at once.
