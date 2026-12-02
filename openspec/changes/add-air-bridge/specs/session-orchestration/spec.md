@@ -83,11 +83,10 @@ stop the others from being given up, and every such error SHALL be reported.
 - **AND** the run reports the failure
 
 ### Requirement: Dry-run prints instead of executing side effects
-Under dry-run, side-effecting commands SHALL be printed as copy-pasteable shell lines and treated as successful
-rather than executed. The interactive attach SHALL NOT take over the terminal in a dry-run. A command that runs a
+Under dry-run, side-effecting commands SHALL be printed as shell lines and treated as successful rather than
+executed. The interactive attach SHALL NOT take over the terminal in a dry-run. A command that runs a
 script embedded in Hermod SHALL be printed with the script's file name in the repository and its arguments, quoted
-once, in place of the script's text, so its line shows what runs rather than being one to paste; a real run SHALL
-send the script as it does without dry-run.
+once, in place of the script's text; a real run SHALL send the script as it does without dry-run.
 
 #### Scenario: Side-effecting commands are printed
 - **WHEN** Hermod runs in dry-run mode

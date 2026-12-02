@@ -96,8 +96,8 @@ worker, a `claude` command included; only the `claude` stand-in reads Claude's c
 - **THEN** the remote runs `claude --resume <uuid>` in a worker named after the directory, as any other command
 
 ### Requirement: Dry-run flag
-The CLI SHALL accept a `-n` (dry-run) flag. When set, Hermod SHALL print each command it would run, as a line that
-can be pasted, and SHALL run none of them.
+The CLI SHALL accept a `-n` (dry-run) flag. When set, Hermod SHALL print each command it would run, one per line,
+and SHALL run none of them.
 
 #### Scenario: Dry-run requested
 - **WHEN** the user runs `hermod attach prod-box -n`
