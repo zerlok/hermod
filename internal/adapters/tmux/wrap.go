@@ -229,6 +229,16 @@ func (s session) kill() []string { return []string{"tmux", "kill-session", "-t",
 // attach joins the session on the caller's tty; it creates nothing.
 func (s session) attach() []string { return []string{"tmux", "attach-session", "-t", s.target()} }
 
+// clients prints the process ID and tty of each client joined to the session,
+// one client per line.
+func (s session) clients() []string {
+	return []string{"tmux", "list-clients", "-t", s.target(), "-F", "#{client_pid} #{client_tty}"}
+}
+
+// detachClient detaches the client whose tty is appended to it, as the
+// client's own detach would.
+func detachClient() []string { return []string{"tmux", "detach-client", "-t"} }
+
 // keepFailedPane keeps the session's pane when its process fails, so whoever
 // joins it sees the error and exit status. A tmux older than 3.2 lacks the
 // value and refuses it.

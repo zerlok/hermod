@@ -280,7 +280,7 @@ func (w fakeWorker) Stdio(form worker.Form) (worker.Stdio, error) {
 	cmd := func(stream string) worker.Command { return command{r: w.r, key: w.key.String(), stream: stream} }
 	switch form {
 	case worker.Terminal:
-		return worker.Attach{Command: cmd("attach")}, nil
+		return worker.Attach{Command: attachCommand{cmd("attach").(command)}}, nil
 	case worker.LineStream:
 		return worker.Lines{In: cmd("in"), Out: cmd("out"), Err: cmd("err")}, nil
 	}
@@ -319,6 +319,25 @@ func (c command) Start(ctx context.Context, tty *os.File, out, _ io.Writer) work
 		}
 	}()
 	return s
+}
+
+// attachCommand is a terminal's join, played as its command is: leaving it
+// ends the Remote's Joined as the end of its context would.
+type attachCommand struct{ c command }
+
+func (c attachCommand) Start(ctx context.Context, tty *os.File, out, errOut io.Writer) worker.Attached {
+	ctx, cut := context.WithCancel(ctx)
+	return attached{Started: c.c.Start(ctx, tty, out, errOut), cut: cut}
+}
+
+type attached struct {
+	worker.Started
+	cut context.CancelFunc
+}
+
+func (a attached) Leave(context.Context) {
+	a.cut()
+	<-a.Done()
 }
 
 type started struct {

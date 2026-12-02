@@ -19,6 +19,9 @@ type fakeExec struct {
 	mu   sync.Mutex
 	ran  [][]string
 	live int // commands started and not yet ended
+	left int // joins left
+
+	joinCtx context.Context // the context the last join was started with
 }
 
 // command is a remote command of a stdio that f plays, as it plays what it
@@ -68,6 +71,36 @@ func (c fakeCommand) Start(ctx context.Context, tty *os.File, out, errOut io.Wri
 	return s
 }
 
+// attach is a terminal's join that f plays as it plays a command; leaving it
+// ends its script as the end of its context would, and is recorded.
+func (f *fakeExec) attach(args ...string) AttachCommand {
+	return fakeAttach{fakeCommand{f: f, args: args}}
+}
+
+type fakeAttach struct{ c fakeCommand }
+
+func (c fakeAttach) Start(ctx context.Context, tty *os.File, out, errOut io.Writer) Attached {
+	c.c.f.mu.Lock()
+	c.c.f.joinCtx = ctx
+	c.c.f.mu.Unlock()
+	ctx, cut := context.WithCancel(ctx)
+	return fakeAttached{Started: c.c.Start(ctx, tty, out, errOut), f: c.c.f, cut: cut}
+}
+
+type fakeAttached struct {
+	Started
+	f   *fakeExec
+	cut context.CancelFunc
+}
+
+func (a fakeAttached) Leave(context.Context) {
+	a.f.mu.Lock()
+	a.f.left++
+	a.f.mu.Unlock()
+	a.cut()
+	<-a.Done()
+}
+
 type fakeStarted struct {
 	stdin *os.File
 	done  chan struct{}
@@ -95,6 +128,18 @@ func (f *fakeExec) commands() [][]string {
 	ran := f.ran
 	f.ran = nil
 	return ran
+}
+
+func (f *fakeExec) leaves() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.left
+}
+
+func (f *fakeExec) lastJoin() context.Context {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.joinCtx
 }
 
 func (f *fakeExec) running() int {

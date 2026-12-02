@@ -81,7 +81,7 @@ func readAct(args []string) (sent, bool) {
 				c.Listed = append(c.Listed, m[1])
 			}
 		}
-	case "close", "remove", "attach", "log":
+	case "close", "remove", "attach", "detach", "log":
 		c.Session = target(c.Args[0])
 	case "look":
 		c.Session = target(c.Args[0])

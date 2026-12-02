@@ -232,7 +232,7 @@ func TestTerminal(t *testing.T) {
 				in = f
 			}
 			var out syncBuffer
-			stdio := Terminal{Attach: ex.command("tmux", "attach", "-t", "=hermod-w")}
+			stdio := Terminal{Attach: ex.attach("tmux", "attach", "-t", "=hermod-w")}
 			l, err := NewIO(t.TempDir(), "hermod-io", stdio, Streams{In: in, Out: &out}).Connect(context.Background())
 			if err != nil {
 				t.Fatalf("Connect() error: %v", err)
@@ -249,6 +249,58 @@ func TestTerminal(t *testing.T) {
 			}
 			if got := ex.running(); got != 0 {
 				t.Errorf("%d commands still running after Release", got)
+			}
+		})
+	}
+}
+
+// TestTerminalLeave checks that a terminal's join outlives the context it was
+// connected under, as a signal ends it, and that giving the lease up leaves
+// the join rather than cutting it, so the caller's terminal is restored.
+func TestTerminalLeave(t *testing.T) {
+	cases := []struct {
+		name        string
+		inputFile   bool // the local input is a file, as a terminal is
+		wantCut     bool // the connect's context ending cut the join
+		wantLeaves  int
+		wantRunning int // joins still running after the release
+	}{
+		{"a join on the caller's terminal", true, false, 1, 0},
+		{"a join fed from the relay's reader", false, false, 1, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ex := &fakeExec{answer: func([]string) script { return untilDone }}
+			var in io.Reader
+			if tc.inputFile {
+				f, err := os.Open(os.DevNull)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = f.Close() })
+				in = f
+			} else {
+				r, w := io.Pipe()
+				t.Cleanup(func() { _ = w.Close() })
+				in = r
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			l, err := NewIO(t.TempDir(), "hermod-io", Terminal{Attach: ex.attach("tmux", "attach")}, Streams{In: in}).Connect(ctx)
+			if err != nil {
+				t.Fatalf("Connect() error: %v", err)
+			}
+			cancel()
+			if cut := ex.lastJoin().Err() != nil; cut != tc.wantCut {
+				t.Errorf("join cut by the connect's end: %v, want %v", cut, tc.wantCut)
+			}
+			if err := l.Suspend(context.Background()); err != nil {
+				t.Fatalf("Suspend() error: %v", err)
+			}
+			if got := ex.leaves(); got != tc.wantLeaves {
+				t.Errorf("joins left = %d, want %d", got, tc.wantLeaves)
+			}
+			if got := ex.running(); got != tc.wantRunning {
+				t.Errorf("joins running = %d, want %d", got, tc.wantRunning)
 			}
 		})
 	}

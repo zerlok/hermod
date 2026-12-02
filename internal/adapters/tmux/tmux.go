@@ -21,6 +21,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/zerlok/hermod/internal/adapters/openssh"
 	"github.com/zerlok/hermod/internal/adapters/shell"
@@ -442,7 +444,7 @@ func (w tmuxWorker) Stdio(form worker.Form) (worker.Stdio, error) {
 	s := sessionOf(w.key)
 	switch form {
 	case worker.Terminal:
-		return worker.Attach{Command: command{ex: w.r.join(true), cmd: act("attach", shell.JoinArgs(s.has()), shell.JoinArgs(s.attach()))}}, nil
+		return worker.Attach{Command: attachCommand{join: w.r.join(true), exec: w.r.exec, session: s}}, nil
 	case worker.LineStream:
 		dir := w.key.UnderHome()
 		ex := w.r.join(false)
@@ -470,6 +472,75 @@ func (c command) Start(ctx context.Context, tty *os.File, out, errOut io.Writer)
 		in = shell.WithStdinReader(tty)
 	}
 	return c.ex.Exec(ctx, shell.NewCommand(c.cmd, in, shell.WithStdoutWriter(out), shell.WithStderrWriter(errOut)))
+}
+
+// joinMark is the variable a join's tmux client carries, which tells it from
+// the session's other clients, such as another terminal's join.
+const joinMark = "HERMOD_JOIN"
+
+// leaveTimeout bounds a leave's detach and the join's exit after it. Past it
+// the join's ssh is sent SIGTERM, which restores the joiner's tty but not what
+// tmux set on the terminal, such as mouse tracking.
+const leaveTimeout = 5 * time.Second
+
+// attachCommand joins a terminal worker's session on a tty over join, and
+// leaves it by detaching its client over exec.
+type attachCommand struct {
+	join    shell.Executor
+	exec    shell.Executor
+	session session
+}
+
+// Start joins the session as a client marked as this join's own. Cut short,
+// the join's ssh is sent SIGTERM rather than killed, since ssh handles it by
+// restoring the joiner's tty, which a killed ssh leaves raw.
+func (c attachCommand) Start(ctx context.Context, tty *os.File, out, errOut io.Writer) worker.Attached {
+	mark := joinMark + "=" + rand.Text()
+	ctx, cut := context.WithCancel(ctx)
+	join := command{ex: c.join, cmd: shell.NewCommand(
+		act("attach", shell.JoinArgs(c.session.has()), shell.JoinArgs(c.session.attach()), mark),
+		shell.WithInterrupt(syscall.SIGTERM),
+	)}
+	ex := join.Start(ctx, tty, out, errOut)
+	go func() {
+		<-ex.Done()
+		cut()
+	}()
+	return &attached{
+		Started: ex, cut: cut, exec: c.exec,
+		detach: act("detach", shell.JoinArgs(c.session.clients()), shell.JoinArgs(detachClient()), mark),
+	}
+}
+
+// attached is a started join of a terminal worker.
+type attached struct {
+	worker.Started
+	cut    context.CancelFunc
+	exec   shell.Executor
+	detach shell.Command
+}
+
+// Leave detaches the join's client, so tmux resets the joiner's terminal and
+// the join's ssh exits on its own, and cuts the join once leaveTimeout or ctx
+// ends first. What the detach says changes nothing: a join it did not end is
+// cut all the same.
+func (a *attached) Leave(ctx context.Context) {
+	defer func() {
+		a.cut()
+		<-a.Done()
+	}()
+	select {
+	case <-a.Done():
+		return
+	default:
+	}
+	ctx, cancel := context.WithTimeout(ctx, leaveTimeout)
+	defer cancel()
+	_, _ = shell.Run(ctx, a.exec, a.detach)
+	select {
+	case <-a.Done():
+	case <-ctx.Done():
+	}
 }
 
 // refused reports whether err is a script's refusal.
