@@ -109,8 +109,8 @@ type settle func(ctx context.Context) error
 // here.
 type leases struct {
 	name      string
-	locks     string // the directory of the lock files
-	exclusive bool   // a lease is the only one: a line stream's single reader
+	locks     Locks
+	exclusive bool // a lease is the only one: a line stream's single reader
 
 	// making is one make at a time in this process: two leases taken at once
 	// would otherwise both find no FS session and both create one under the
@@ -127,7 +127,7 @@ type leases struct {
 	srv     *serving // what serves leases taken now
 }
 
-func newLeases(name, locks string, exclusive bool) leases {
+func newLeases(name string, locks Locks, exclusive bool) leases {
 	return leases{name: name, locks: locks, exclusive: exclusive, making: make(chan struct{}, 1), serving: make(chan struct{}, 1)}
 }
 

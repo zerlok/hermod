@@ -6,6 +6,7 @@ package mutagen
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -184,16 +185,23 @@ type session struct {
 	Beta   endpoint          `json:"beta"`
 	Labels map[string]string `json:"labels"` // nil when it has none
 	Paused bool              `json:"paused"`
+	Status string            `json:"status"`    // what it does, such as "watching"
+	Error  string            `json:"lastError"` // "" when it met none
+	// Conflicts are the conflicts Mutagen reports in full, and Excluded how
+	// many more it counts without reporting them; each is only counted here.
+	Conflicts []json.RawMessage `json:"conflicts"`
+	Excluded  int               `json:"excludedConflicts"`
 }
 
 // endpoint is one end of a Mutagen session, as Mutagen's model splits its
-// URL.
+// URL, and whether Mutagen reaches it.
 type endpoint struct {
-	Protocol string `json:"protocol"`
-	User     string `json:"user"`
-	Host     string `json:"host"`
-	Port     uint16 `json:"port"`
-	Path     string `json:"path"`
+	Protocol  string `json:"protocol"`
+	User      string `json:"user"`
+	Host      string `json:"host"`
+	Port      uint16 `json:"port"`
+	Path      string `json:"path"`
+	Connected bool   `json:"connected"`
 }
 
 const (
@@ -225,7 +233,17 @@ func (e endpoint) host() string {
 // its host in its root, so it matches no local root; a beta end with no host
 // matches no relay's remote end.
 func (s session) sync() relay.Sync {
-	return relay.Sync{Name: s.Name, Roots: s.roots(), Labels: s.Labels, Paused: s.Paused}
+	return relay.Sync{Name: s.Name, Roots: s.roots(), Labels: s.Labels, Paused: s.Paused, Health: s.health()}
+}
+
+// health is what the session reports of its work.
+func (s session) health() relay.Health {
+	return relay.Health{
+		Status:    s.Status,
+		Connected: s.Alpha.Connected && s.Beta.Connected,
+		Conflicts: len(s.Conflicts) + s.Excluded,
+		Error:     s.Error,
+	}
 }
 
 func (s session) roots() relay.Roots {

@@ -159,8 +159,9 @@ func (r *Remote) Start(_ context.Context, spec worker.Spec) (worker.Worker, erro
 	return r.Of(spec.Key), nil
 }
 
-// List is the workers that carry tag, by key.
-func (r *Remote) List(_ context.Context, tag worker.Tag) ([]worker.Listed, error) {
+// List is the workers that carry tag, by key, with the tags named in read
+// that each was put or started with.
+func (r *Remote) List(_ context.Context, tag worker.Tag, read ...string) ([]worker.Listed, error) {
 	if tag.IsZero() {
 		return nil, errors.New("workertest: list needs a tag")
 	}
@@ -184,7 +185,13 @@ func (r *Remote) List(_ context.Context, tag worker.Tag) ([]worker.Listed, error
 		if err != nil {
 			continue
 		}
-		found = append(found, worker.Listed{Worker: r.Of(key), State: w.State})
+		tags := map[string]string{}
+		for _, name := range read {
+			if v, ok := w.Tags[name]; ok {
+				tags[name] = v
+			}
+		}
+		found = append(found, worker.Listed{Worker: r.Of(key), State: w.State, Tags: tags})
 	}
 	return found, nil
 }

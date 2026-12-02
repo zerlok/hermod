@@ -91,10 +91,10 @@ type IO struct {
 }
 
 // NewIO is the IO relay named name between the remote stdio and the local
-// streams; the lock files of its leases are in locks.
+// streams; its leases are kept in locks.
 // A line stream has a single reader, so a second lease on it is refused with
 // ErrInUse.
-func NewIO(locks, name string, remote Stdio, local Streams) *IO {
+func NewIO(locks Locks, name string, remote Stdio, local Streams) *IO {
 	_, lines := remote.(Lines)
 	r := &IO{remote: remote, local: local, input: newInput(local.In, lines)}
 	r.leases = newLeases(name, locks, lines)

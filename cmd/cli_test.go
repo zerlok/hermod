@@ -244,6 +244,8 @@ func TestRefusesBeforeAnything(t *testing.T) {
 		{"configure without a remote", "hermod air configure claude", vars{}, true, envRemote},
 		{"configure with two remotes", "hermod air configure claude a b", vars{}, true, "only one remote"},
 		{"air without a subcommand", "hermod air", vars{}, true, "name a subcommand"},
+		{"status without a remote", "hermod status", vars{}, true, envRemote},
+		{"status with two remotes", "hermod status prod-box dev-box", vars{}, true, "only one remote"},
 		{"the stand-in without a remote", "claude --version", vars{}, true, envRemote},
 		{"the stand-in's argument is no remote", "claude prod-box", vars{}, true, envRemote},
 		{"the stand-in with a remote holding a newline", "claude --version", vars{envRemote: "prod\nbox"}, true, "control character"},

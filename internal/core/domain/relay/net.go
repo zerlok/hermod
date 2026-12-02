@@ -80,8 +80,8 @@ type Net struct {
 
 // NewNet is the Net relay named name from remotePort on the remote forwards
 // reach to the local address local (host:port), through filter unless it is
-// nil; the lock files of its leases are in locks.
-func NewNet(forwards Forwards, locks, name string, remotePort int, local string, filter Filter) *Net {
+// nil; its leases are kept in locks.
+func NewNet(forwards Forwards, locks Locks, name string, remotePort int, local string, filter Filter) *Net {
 	r := &Net{forwards: forwards, remotePort: remotePort, local: local, filter: filter}
 	r.leases = newLeases(name, locks, false)
 	return r

@@ -178,7 +178,7 @@ func TestNetFilter(t *testing.T) {
 				local.Close()
 			}
 			var fwd fakeForwards
-			l, err := NewNet(&fwd, t.TempDir(), "hermod-net", 45001, address, tc.filter).Connect(context.Background())
+			l, err := NewNet(&fwd, Locks{Dir: t.TempDir()}, "hermod-net", 45001, address, tc.filter).Connect(context.Background())
 			if err != nil {
 				t.Fatalf("Connect() error: %v", err)
 			}
@@ -235,7 +235,7 @@ func TestNetWithoutFilter(t *testing.T) {
 				_, _ = io.WriteString(conn, "pong: "+line)
 			}()
 			var fwd fakeForwards
-			l, err := NewNet(&fwd, t.TempDir(), "hermod-net", 45001, ln.Addr().String(), nil).Connect(context.Background())
+			l, err := NewNet(&fwd, Locks{Dir: t.TempDir()}, "hermod-net", 45001, ln.Addr().String(), nil).Connect(context.Background())
 			if err != nil {
 				t.Fatalf("Connect() error: %v", err)
 			}
@@ -309,7 +309,7 @@ func TestNetConnection(t *testing.T) {
 				ctx, cancel = context.WithTimeout(ctx, 50*time.Millisecond)
 				defer cancel()
 			}
-			l, err := NewNet(fwd, locks, "hermod-net", 45001, "127.0.0.1:1", nil).Connect(ctx)
+			l, err := NewNet(fwd, Locks{Dir: locks}, "hermod-net", 45001, "127.0.0.1:1", nil).Connect(ctx)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("Connect() error = %v, want an error: %v", err, tc.wantErr)
 			}
@@ -367,7 +367,7 @@ func TestNetShutdown(t *testing.T) {
 			defer close(unblock)
 			var fwd fakeForwards
 			pass := filterFunc(func(c Call) (Call, error) { return c, nil })
-			l, err := NewNet(&fwd, t.TempDir(), "hermod-net", 45001, strings.TrimPrefix(local.URL, "http://"), pass).Connect(context.Background())
+			l, err := NewNet(&fwd, Locks{Dir: t.TempDir()}, "hermod-net", 45001, strings.TrimPrefix(local.URL, "http://"), pass).Connect(context.Background())
 			if err != nil {
 				t.Fatalf("Connect() error: %v", err)
 			}

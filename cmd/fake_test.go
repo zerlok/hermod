@@ -18,6 +18,7 @@ import (
 	"github.com/zerlok/hermod/internal/adapters/shell/shelltest"
 	"github.com/zerlok/hermod/internal/core/application/proxy"
 	"github.com/zerlok/hermod/internal/core/application/session"
+	"github.com/zerlok/hermod/internal/core/domain/agent"
 	"github.com/zerlok/hermod/internal/core/domain/workspace"
 	"github.com/zerlok/hermod/internal/core/foundation/envs"
 )
@@ -28,6 +29,7 @@ const (
 	testHostname   = "laptop"
 	testHermod     = "/home/me/go/bin/hermod"
 	testRemoteHome = "/home/u"
+	testPID        = 4242
 )
 
 // vars is a fixed environment; a key that is absent is unset.
@@ -132,6 +134,8 @@ func (m *memLog) Close() error { m.closed = true; return nil }
 // process wrote.
 type recorder struct {
 	attached []session.AttachRequest
+	// statuses are the requests of each status.
+	statuses []session.AttachRequest
 	// planned is the plan of each command a dry-run leaf was handed.
 	planned []io.Writer
 	// once is, for each of attached, whether it was run once rather than
@@ -196,6 +200,8 @@ type setup struct {
 	// stdin is what the process reads; a chat's core reads every message of
 	// it from the client's connection before it returns.
 	stdin string
+	// report is what a status finds.
+	report session.Report
 }
 
 func newApp(t *testing.T, s setup) (app, *recorder) {
@@ -208,6 +214,11 @@ func newApp(t *testing.T, s setup) (app, *recorder) {
 	a := app{
 		attach: r.session(s, false),
 		run:    r.session(s, true),
+		status: func(_ context.Context, _ agent.Agent, opts ...session.AttachOption) (session.Report, error) {
+			r.statuses = append(r.statuses, session.NewAttachRequest(opts...))
+			return s.report, nil
+		},
+		holder: workspace.Holder{PID: testPID, Command: []string{"hermod", "test"}},
 		newServer: func(ag claude.Agent, cfg claude.ServerConfig) proxy.Agent {
 			r.servers = append(r.servers, builtServer{agent: ag, cfg: cfg})
 			return claude.NewServer(ag, cfg)
@@ -279,7 +290,9 @@ func (r *recorder) session(s setup, once bool) func(context.Context, ...session.
 	}
 }
 
-func (r *recorder) called() int { return len(r.attached) + len(r.chats) + len(r.configured) }
+func (r *recorder) called() int {
+	return len(r.attached) + len(r.statuses) + len(r.chats) + len(r.configured)
+}
 
 // mutagenProbe is the sync a fake session flushes, for its Mutagen output.
 const mutagenProbe = "hermod-probe"

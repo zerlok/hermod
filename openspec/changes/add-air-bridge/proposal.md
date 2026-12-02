@@ -31,6 +31,9 @@ hand.
   `fix-mirror-status-error-swallow` changes, folded in here).
 - Every command ends in two steps: the first SIGINT, SIGTERM or SIGHUP ends its work, and giving up what it holds then has
   a deadline (`--teardown-timeout`, `HERMOD_TEARDOWN_TIMEOUT`, 10 s), cut short by a second SIGINT or SIGTERM.
+- `hermod status [REMOTE]` shows every component of the current directory's workspace, found as `attach` finds
+  it: its file and port relays, the local processes that lease them, and its workers on the remote with the
+  conversations they run. It only reads; `--json` prints it for scripts.
 - **BREAKING** The notification back-channel (`hermod notify`, `-N`, `HERMOD_NOTIFY_SOCK`) is removed, and the
   `add-notify-backchannel` and `add-remote-agent` changes are withdrawn.
 
@@ -50,7 +53,7 @@ The command line, what Air expects and the decisions are in [design.md](design.m
 ### Modified Capabilities
 
 - `cli`: `hermod attach` with environment fallbacks replaces the single-command invocation; a `claude` command is
-  no longer passed through untouched.
+  no longer passed through untouched; `hermod status` shows a directory's workspace.
 - `file-sync`: relays identified by the remote and their two ends, the remote end checked on connect,
   `two-way-safe` relays, transcript relays, Mutagen as the registry of synced roots, roots created before a new
   relay, and status probes that never read a failure as absence.

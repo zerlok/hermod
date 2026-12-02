@@ -264,13 +264,19 @@ func stateOf(s listed) worker.State {
 	return worker.Running
 }
 
-// List reads the workers on the remote that carry tag, in tmux's order. A
-// session whose name is no key is not a worker and is left out.
-func (r remote) List(ctx context.Context, tag worker.Tag) ([]worker.Listed, error) {
+// List reads the workers on the remote that carry tag, in tmux's order, with
+// the tags named in read, in one listing. A session whose name is no key is
+// not a worker and is left out; tmux prints an option a session lacks as
+// empty, and a tag is never empty, so an empty one is a tag it lacks.
+func (r remote) List(ctx context.Context, tag worker.Tag, read ...string) ([]worker.Listed, error) {
 	if tag.IsZero() {
 		return nil, errors.New("worker: list needs a tag")
 	}
-	sessions, err := r.list(ctx, option(tag))
+	options := []string{option(tag)}
+	for _, name := range read {
+		options = append(options, "@"+name)
+	}
+	sessions, err := r.list(ctx, options...)
 	if err != nil {
 		return nil, err
 	}
@@ -283,7 +289,13 @@ func (r remote) List(ctx context.Context, tag worker.Tag) ([]worker.Listed, erro
 		if err != nil {
 			continue
 		}
-		found = append(found, worker.Listed{Worker: r.of(key), State: stateOf(s)})
+		tags := map[string]string{}
+		for _, name := range read {
+			if v := s.Options["@"+name]; v != "" {
+				tags[name] = v
+			}
+		}
+		found = append(found, worker.Listed{Worker: r.of(key), State: stateOf(s), Tags: tags})
 	}
 	return found, nil
 }

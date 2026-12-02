@@ -126,7 +126,11 @@ type Local struct {
 	Home   string // the local user's home, absolute
 	Locks  string // the directory of the relays' lock files
 	Origin string // the machine sessions are started from; "" leaves its tag out
+	Holder Holder // this process, as each lease it takes records it
 }
+
+// locks is where the relays' leases are kept, and who takes them.
+func (l Local) locks() relay.Locks { return relay.Locks{Dir: l.Locks, Holder: l.Holder} }
 
 // Workspace is one project on one remote, as this process holds it: the
 // leases it took on the workspace's relays. Its methods are safe for
@@ -622,7 +626,7 @@ func (w *Workspace) addFS(ctx context.Context, name, owner string, roots relay.R
 // leaseFS connects the workspace's FS relay name between roots and keeps its
 // lease, owned by the workspace owner.
 func (w *Workspace) leaseFS(ctx context.Context, name, owner string, roots relay.Roots) (*relay.FS, error) {
-	fs := relay.NewFS(w.remote.Syncs, w.local.Locks, roots, name, fsLabels(w.remote.Host, w.name)...)
+	fs := relay.NewFS(w.remote.Syncs, w.local.locks(), roots, name, fsLabels(w.remote.Host, w.name)...)
 	lease, err := fs.Connect(ctx)
 	if err != nil {
 		return nil, err
@@ -644,7 +648,7 @@ func (w *Workspace) AddNet(ctx context.Context, port int, local string, filter r
 	if w.leases.has(name) {
 		return nil
 	}
-	lease, err := relay.NewNet(w.remote.Forwards, w.local.Locks, name, port, local, filter).Connect(ctx)
+	lease, err := relay.NewNet(w.remote.Forwards, w.local.locks(), name, port, local, filter).Connect(ctx)
 	if err != nil {
 		return err
 	}
@@ -728,7 +732,7 @@ func (w *Workspace) Join(ctx context.Context, key Key, form Form, streams Stream
 		return nil, fmt.Errorf("workspace: unhandled stdio %T", stdio)
 	}
 	name := ioName(w.remote.Host, key)
-	r := relay.NewIO(w.local.Locks, name, remote, streams)
+	r := relay.NewIO(w.local.locks(), name, remote, streams)
 	lease, err := r.Connect(ctx)
 	if err != nil {
 		r.Close()

@@ -42,6 +42,9 @@ type Process = worker.Process
 // reads them in one call.
 type Look = worker.Look
 
+// Holder is a process that holds a lease on a relay.
+type Holder = relay.Holder
+
 // Streams are the caller's side of an attach: what the worker's stdio is
 // copied from and to.
 type Streams = relay.Streams

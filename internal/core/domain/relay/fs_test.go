@@ -190,7 +190,7 @@ func TestFSConnect(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeSyncs(tc.syncs, tc.failing)
 			locks := t.TempDir()
-			l, err := NewFS(f, locks, testRoots, testName, testLabels...).Connect(context.Background())
+			l, err := NewFS(f, Locks{Dir: locks}, testRoots, testName, testLabels...).Connect(context.Background())
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("Connect() error = %v, want an error: %v", err, tc.wantErr)
 			}
@@ -233,7 +233,7 @@ func TestFSWatch(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeSyncs(map[string]*Sync{testName: {Name: testName, Roots: testRoots}}, tc.failing)
-			l, err := NewFS(f, t.TempDir(), testRoots, testName, testLabels...).Connect(context.Background())
+			l, err := NewFS(f, Locks{Dir: t.TempDir()}, testRoots, testName, testLabels...).Connect(context.Background())
 			if err != nil {
 				t.Fatalf("Connect: %v", err)
 			}
@@ -269,7 +269,7 @@ func TestFSWatchEnded(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			l, err := NewFS(endingWatch{newFakeSyncs(nil, "")}, t.TempDir(), testRoots, testName).Connect(context.Background())
+			l, err := NewFS(endingWatch{newFakeSyncs(nil, "")}, Locks{Dir: t.TempDir()}, testRoots, testName).Connect(context.Background())
 			if err != nil {
 				t.Fatalf("Connect: %v", err)
 			}
@@ -299,7 +299,7 @@ func TestFSConcurrentConnect(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeSyncs(nil, "")
-			relay := NewFS(f, t.TempDir(), testRoots, testName, testLabels...)
+			relay := NewFS(f, Locks{Dir: t.TempDir()}, testRoots, testName, testLabels...)
 			leases := make([]Lease, tc.holders)
 			errs := make([]error, tc.holders)
 			var wg sync.WaitGroup
@@ -355,7 +355,7 @@ func TestList(t *testing.T) {
 			want: []Listed{
 				{Name: testName, Roots: testRoots, State: Connected,
 					Labels: map[string]string{"hermod-remote": "prod-box", "hermod-workspace": testName}},
-				{Name: other, Roots: Roots{Local: "/home/me/dev/web", Host: "prod-box", Remote: "/home/u/dev/web"}, State: Disconnected,
+				{Name: other, Roots: Roots{Local: "/home/me/dev/web", Host: "prod-box", Remote: "/home/u/dev/web"}, State: Disconnected, Paused: true,
 					Labels: map[string]string{"hermod-remote": "prod-box", "hermod-workspace": other}},
 			},
 		},
@@ -376,7 +376,7 @@ func TestList(t *testing.T) {
 			f := newFakeSyncs(syncs(), tc.failing)
 			locks := t.TempDir()
 			for _, name := range tc.leased {
-				lk, err := takeLock(context.Background(), locks, name, false)
+				lk, err := takeLock(context.Background(), Locks{Dir: locks}, name, false)
 				if err != nil {
 					t.Fatal(err)
 				}

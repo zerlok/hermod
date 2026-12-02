@@ -85,6 +85,16 @@ type Sync struct {
 	Roots  Roots
 	Labels map[string]string
 	Paused bool
+	Health Health
+}
+
+// Health is what a sync reports of its own work. Nothing decides from it: it
+// is read for the developer to see.
+type Health struct {
+	Status    string // the sync's own word for what it does, such as "watching"; "" when it gives none
+	Connected bool   // both ends are reached
+	Conflicts int    // files changed on both sides, left for the developer to settle
+	Error     string // the last error the sync met; "" for none
 }
 
 // FS is an FS relay: a sync between its two ends.
@@ -97,8 +107,8 @@ type FS struct {
 }
 
 // NewFS is the FS relay named name between roots, carrying labels, kept by
-// syncs. The lock files of its leases are in locks.
-func NewFS(syncs Syncs, locks string, roots Roots, name string, labels ...Label) *FS {
+// syncs. Its leases are kept in locks.
+func NewFS(syncs Syncs, locks Locks, roots Roots, name string, labels ...Label) *FS {
 	f := &FS{syncs: syncs, roots: roots, name: name, labels: labels}
 	f.leases = newLeases(name, locks, false)
 	return f
@@ -177,7 +187,9 @@ type Listed struct {
 	Name   string
 	Roots  Roots
 	Labels map[string]string
-	State  State // Disconnected or Connected: a listed relay exists
+	State  State  // Disconnected or Connected: a listed relay exists
+	Paused bool   // its sync is paused, as a relay left Disconnected is
+	Health Health // what its sync reports of its work
 }
 
 // List reads the FS relays that carry label, with their roots and states,
@@ -202,7 +214,7 @@ func List(ctx context.Context, syncs Syncs, locks string, label Label) ([]Listed
 		if held {
 			state = Connected
 		}
-		relays = append(relays, Listed{Name: s.Name, Roots: s.Roots, Labels: s.Labels, State: state})
+		relays = append(relays, Listed{Name: s.Name, Roots: s.Roots, Labels: s.Labels, State: state, Paused: s.Paused, Health: s.Health})
 	}
 	sort.Slice(relays, func(i, j int) bool { return relays[i].Name < relays[j].Name })
 	return relays, nil
