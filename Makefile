@@ -5,6 +5,11 @@ BIN_DIR := bin
 # the command line, e.g. `make release PLATFORMS="linux/amd64 darwin/arm64"`.
 PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
+# How long one package's tests may run before go test stops them and prints
+# where each goroutine waits; the packages run side by side, so it bounds the
+# whole run too. Override on the command line, e.g. `make test TEST_TIMEOUT=5m`.
+TEST_TIMEOUT ?= 60s
+
 # Everything a build depends on; a release binary older than any of these is stale.
 SOURCES := go.mod go.sum $(shell find . -name '*.go' -not -path './$(BIN_DIR)/*')
 
@@ -30,8 +35,8 @@ $(BIN_DIR)/$(BINARY): $(SOURCES)
 	go build -o $@ .
 
 .PHONY: test
-test: ## Run the test suite
-	go test ./...
+test: ## Run the test suite, each package within TEST_TIMEOUT
+	go test -timeout $(TEST_TIMEOUT) ./...
 
 .PHONY: lint
 lint: fmt-check vet ## Run all static checks (gofmt + go vet)
@@ -51,12 +56,24 @@ fmt-check: ## Fail if any file is not gofmt-clean
 		echo "gofmt needed on:"; echo "$$unformatted"; exit 1; \
 	fi
 
+# The stand-in: hermod started as `claude` runs `hermod attach -- claude ARGS…`,
+# for Air's terminal to start as its Claude executable. The default is off PATH,
+# so a local claude stays the one a shell finds; `hermod air configure` reports
+# it there. Override to put it elsewhere, e.g. `make install STANDIN=~/bin/claude`.
+STANDIN ?= $(XDG_DATA_HOME)/hermod/bin/claude
+
 .PHONY: install
-install: $(HERMOD) $(COMPLETION) ## Install to $GOBIN and (re)generate bash completions
+install: $(HERMOD) $(COMPLETION) standin ## Install to $GOBIN, (re)generate bash completions and link the claude stand-in
 
 # Install the hermod binary to $GOBIN
 $(HERMOD): $(SOURCES)
 	go install .
+
+# Always relinked: cheap, and it repairs a link left pointing elsewhere.
+.PHONY: standin
+standin: $(HERMOD)
+	@mkdir -p $(dir $(STANDIN))
+	ln -sfn $(HERMOD) $(STANDIN)
 
 # Generate completion script whenever the installed binary changes
 $(COMPLETION): $(HERMOD)
