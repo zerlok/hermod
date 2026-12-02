@@ -48,7 +48,7 @@ func fsSubject(t *testing.T, locks string) subject {
 	f := newFakeSyncs(nil, "")
 	return subject{
 		drop:    func() { f.terminate(testName) },
-		relay:   NewFS(f, locks, testRoots, testName, testLabels...),
+		relay:   NewFS(f, Locks{Dir: locks}, testRoots, testName, testLabels...),
 		changes: f.changes,
 		state: func(t *testing.T) State {
 			listed, err := List(context.Background(), f, locks, testLabels[1])
@@ -73,7 +73,7 @@ func ioSubject(t *testing.T, locks string) subject {
 	ex := &fakeExec{answer: func([]string) script { return droppable("", drop) }}
 	return subject{
 		drop:    func() { drop <- struct{}{} },
-		relay:   NewIO(locks, "hermod-io", Terminal{Attach: ex.attach("tmux", "attach", "-t", "=hermod-w")}, Streams{}),
+		relay:   NewIO(Locks{Dir: locks}, "hermod-io", Terminal{Attach: ex.attach("tmux", "attach", "-t", "=hermod-w")}, Streams{}),
 		changes: ex.commands,
 		state: func(t *testing.T) State {
 			held, err := leased(locks, "hermod-io")
@@ -100,7 +100,7 @@ func netSubject(t *testing.T, locks string) subject {
 	}}
 	return subject{
 		drop:    func() { drop <- struct{}{} },
-		relay:   NewNet(ex, locks, "hermod-net", 45001, "127.0.0.1:1", nil),
+		relay:   NewNet(ex, Locks{Dir: locks}, "hermod-net", 45001, "127.0.0.1:1", nil),
 		changes: ex.commands,
 		state: func(t *testing.T) State {
 			held, err := leased(locks, "hermod-net")
@@ -254,7 +254,7 @@ func TestLeaseGivenUpTwice(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newFakeSyncs(nil, "")
-			l, err := NewFS(m, t.TempDir(), testRoots, testName).Connect(context.Background())
+			l, err := NewFS(m, Locks{Dir: t.TempDir()}, testRoots, testName).Connect(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -376,7 +376,7 @@ func TestLock(t *testing.T) {
 				switch op.do {
 				case "take", "take-exclusive":
 					ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-					l, err := takeLock(ctx, dir, testName, op.do == "take-exclusive")
+					l, err := takeLock(ctx, Locks{Dir: dir}, testName, op.do == "take-exclusive")
 					cancel()
 					if (err == nil) != op.want {
 						t.Fatalf("step %d: %s by %s: err = %v, want granted %v", i, op.do, op.holder, err, op.want)
@@ -414,7 +414,7 @@ func TestLockFile(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), tc.dir)
-			l, err := takeLock(context.Background(), dir, testName, false)
+			l, err := takeLock(context.Background(), Locks{Dir: dir}, testName, false)
 			if err != nil {
 				t.Fatalf("takeLock() error: %v", err)
 			}

@@ -24,9 +24,10 @@ type Remote interface {
 	// worker that is not Absent is ErrPresent, and its directory is left as
 	// it is. The variables and the files reach the remote on no command line.
 	Start(ctx context.Context, spec Spec) (Worker, error)
-	// List reads the workers that carry tag, in the remote's order. The zero
-	// tag is refused: every untagged process would carry it.
-	List(ctx context.Context, tag Tag) ([]Listed, error)
+	// List reads the workers that carry tag, in the remote's order, each with
+	// the values it carries of the tags named in read. The zero tag is
+	// refused: every untagged process would carry it.
+	List(ctx context.Context, tag Tag, read ...string) ([]Listed, error)
 	// Of is the worker under key; it reads nothing.
 	Of(key Key) Worker
 	// FreePort picks the first of candidates that nothing on the remote uses
@@ -307,6 +308,7 @@ func isVarName(key string) bool {
 type Listed struct {
 	Worker Worker
 	State  State
+	Tags   map[string]string // the value of each tag List was asked to read, by name; absent for one it lacks
 }
 
 // Look is what one read of a worker found: its state, and the files asked for

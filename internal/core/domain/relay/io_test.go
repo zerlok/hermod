@@ -112,7 +112,7 @@ func TestLines(t *testing.T) {
 				in = r
 			}
 			var out, errOut syncBuffer
-			l, err := NewIO(t.TempDir(), "hermod-io", linesOf(ex), Streams{In: in, Out: &out, Err: &errOut}).Connect(context.Background())
+			l, err := NewIO(Locks{Dir: t.TempDir()}, "hermod-io", linesOf(ex), Streams{In: in, Out: &out, Err: &errOut}).Connect(context.Background())
 			if err != nil {
 				t.Fatalf("Connect() error: %v", err)
 			}
@@ -153,7 +153,7 @@ func TestLinesSingleReader(t *testing.T) {
 			newRelay := func() *IO {
 				r, w := io.Pipe()
 				t.Cleanup(func() { _ = w.Close() })
-				return NewIO(locks, "hermod-io", linesOf(ex), Streams{In: r})
+				return NewIO(Locks{Dir: locks}, "hermod-io", linesOf(ex), Streams{In: r})
 			}
 			first, err := newRelay().Connect(context.Background())
 			if err != nil {
@@ -233,7 +233,7 @@ func TestTerminal(t *testing.T) {
 			}
 			var out syncBuffer
 			stdio := Terminal{Attach: ex.attach("tmux", "attach", "-t", "=hermod-w")}
-			l, err := NewIO(t.TempDir(), "hermod-io", stdio, Streams{In: in, Out: &out}).Connect(context.Background())
+			l, err := NewIO(Locks{Dir: t.TempDir()}, "hermod-io", stdio, Streams{In: in, Out: &out}).Connect(context.Background())
 			if err != nil {
 				t.Fatalf("Connect() error: %v", err)
 			}
@@ -285,7 +285,7 @@ func TestTerminalLeave(t *testing.T) {
 				in = r
 			}
 			ctx, cancel := context.WithCancel(context.Background())
-			l, err := NewIO(t.TempDir(), "hermod-io", Terminal{Attach: ex.attach("tmux", "attach")}, Streams{In: in}).Connect(ctx)
+			l, err := NewIO(Locks{Dir: t.TempDir()}, "hermod-io", Terminal{Attach: ex.attach("tmux", "attach")}, Streams{In: in}).Connect(ctx)
 			if err != nil {
 				t.Fatalf("Connect() error: %v", err)
 			}
@@ -379,7 +379,7 @@ func TestLinesReconnect(t *testing.T) {
 				return untilDone
 			}}
 			r, w := io.Pipe()
-			relay := NewIO(t.TempDir(), "hermod-io", linesOf(ex), Streams{In: r})
+			relay := NewIO(Locks{Dir: t.TempDir()}, "hermod-io", linesOf(ex), Streams{In: r})
 			first, err := relay.Connect(context.Background())
 			if err != nil {
 				t.Fatalf("first Connect() error: %v", err)
@@ -436,7 +436,7 @@ func TestIOClose(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ex := &fakeExec{answer: func([]string) script { return untilDone }}
 			r, w := io.Pipe()
-			relay := NewIO(t.TempDir(), "hermod-io", linesOf(ex), Streams{In: r})
+			relay := NewIO(Locks{Dir: t.TempDir()}, "hermod-io", linesOf(ex), Streams{In: r})
 			l, err := relay.Connect(context.Background())
 			if err != nil {
 				t.Fatalf("Connect() error: %v", err)

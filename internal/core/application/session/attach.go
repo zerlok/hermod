@@ -5,8 +5,8 @@
 // start is handed the workspace's Host, so the agent runs and the workspace
 // hosts. Three calls take the same options: Attach runs a command in a worker,
 // Serve hosts a program that serves the caller over its stdio, as an agent's
-// ACP adapter does, and Run runs a command once. It keeps nothing past the
-// process.
+// ACP adapter does, and Run runs a command once; Status takes them too, and
+// only reads the workspace. It keeps nothing past the process.
 package session
 
 import (

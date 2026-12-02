@@ -927,7 +927,7 @@ func TestAttach(t *testing.T) {
 			local := testLocal(t)
 			remote := f.remote()
 			if tc.taken {
-				other := relay.NewIO(local.Locks, ioName(testHost, k), f.lines(t, k), relay.Streams{})
+				other := relay.NewIO(local.locks(), ioName(testHost, k), f.lines(t, k), relay.Streams{})
 				lease, err := other.Connect(ctx)
 				if err != nil {
 					t.Fatal(err)
@@ -1079,7 +1079,7 @@ func TestJoin(t *testing.T) {
 			f.ioEnds = tc.ends
 			local := testLocal(t)
 			if tc.taken {
-				other := relay.NewIO(local.Locks, ioName(testHost, k), f.lines(t, k), relay.Streams{})
+				other := relay.NewIO(local.locks(), ioName(testHost, k), f.lines(t, k), relay.Streams{})
 				lease, err := other.Connect(ctx)
 				if err != nil {
 					t.Fatal(err)

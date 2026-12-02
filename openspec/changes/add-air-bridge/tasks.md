@@ -14,6 +14,7 @@ What the change delivers, grouped by the capabilities of its specs. How it is bu
 - [x] 2.2 The `claude` stand-in: calls that run once, terminal conversations decided from the conversation's and the worker's states, transcripts carried both ways
 - [x] 2.3 Hooks carried to Air through a relayed port with a token of the worker's own
 - [x] 2.4 One path map for arguments, hook bodies and ACP messages
+- [x] 2.5 `hermod status`: a directory's workspace, its relays with their holders and its workers, read only, with `--json`
 
 ## 3. Air
 

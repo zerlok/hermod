@@ -270,6 +270,7 @@ func (a app) workspaceLocal(home string) workspace.Local {
 		Home:   home,
 		Locks:  lockDir(home, a.lookupEnv),
 		Origin: resolveOrigin(a.lookupEnv, a.hostname),
+		Holder: a.holder,
 	}
 }
 

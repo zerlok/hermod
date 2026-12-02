@@ -20,15 +20,18 @@ const lockPollInterval = 100 * time.Millisecond
 // leases in one process count as two; the kernel drops the lock of a process
 // that dies, so a killed process never keeps a relay leased.
 type lock struct {
-	f *os.File
+	f   *os.File
+	rec *record // who holds the lease
 }
 
-// takeLock takes a lease's lock on dir/name: a shared one, or for a relay
-// with a single reader an exclusive one, refused with ErrInUse while another
-// lease holds it. While the relay's last holder settles it, which may remove
-// it, a shared lock waits, so a relay is never connected under a settle; ctx
-// ends the wait.
-func takeLock(ctx context.Context, dir, name string, exclusive bool) (*lock, error) {
+// takeLock takes a lease's lock on name in locks: a shared one, or for a
+// relay with a single reader an exclusive one, refused with ErrInUse while
+// another lease holds it. While the relay's last holder settles it, which may
+// remove it, a shared lock waits, so a relay is never connected under a
+// settle; ctx ends the wait. Once taken, the lease's holder is recorded
+// beside the lock.
+func takeLock(ctx context.Context, locks Locks, name string, exclusive bool) (*lock, error) {
+	dir := locks.Dir
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("lease %s: %w", name, err)
 	}
@@ -43,7 +46,12 @@ func takeLock(ctx context.Context, dir, name string, exclusive bool) (*lock, err
 	for {
 		err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB)
 		if err == nil {
-			return &lock{f: f}, nil
+			rec, err := writeRecord(dir, name, locks.Holder)
+			if err != nil {
+				_ = f.Close()
+				return nil, fmt.Errorf("lease %s: %w", name, err)
+			}
+			return &lock{f: f, rec: rec}, nil
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			_ = f.Close()
@@ -83,10 +91,10 @@ func (l *lock) last() (bool, error) {
 	}
 }
 
-// close drops whatever lock the lease still holds. The lock file stays:
-// removing it could part a process that has it open from one that opens it
-// anew.
-func (l *lock) close() error { return l.f.Close() }
+// close drops whatever lock the lease still holds, and its holder's record.
+// The lock file stays: removing it could part a process that has it open from
+// one that opens it anew.
+func (l *lock) close() error { return errors.Join(l.rec.drop(), l.f.Close()) }
 
 // leased reports whether any lease holds dir/name, without taking one: the
 // exclusive lock is tried and, when granted, dropped at once.

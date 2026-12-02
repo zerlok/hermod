@@ -248,7 +248,7 @@ func TestFSConnect(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newFakeMutagen(tc.sessions, tc.failing)
 			locks := t.TempDir()
-			l, err := relay.NewFS(New(m.exec, m.exec, nil), locks, testRoots, testName, testLabels...).Connect(context.Background())
+			l, err := relay.NewFS(New(m.exec, m.exec, nil), relay.Locks{Dir: locks}, testRoots, testName, testLabels...).Connect(context.Background())
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("Connect() error = %v, want an error: %v", err, tc.wantErr)
 			}
@@ -314,7 +314,7 @@ func TestFSWatch(t *testing.T) {
 			} else {
 				m.sessions[testName] = &fakeSession{local: testRoots.Local, beta: endpointOf(testRoots)}
 			}
-			l, err := relay.NewFS(New(exec, m.exec, nil), t.TempDir(), testRoots, testName, testLabels...).Connect(context.Background())
+			l, err := relay.NewFS(New(exec, m.exec, nil), relay.Locks{Dir: t.TempDir()}, testRoots, testName, testLabels...).Connect(context.Background())
 			if err != nil {
 				t.Fatalf("Connect: %v", err)
 			}
@@ -360,7 +360,7 @@ func TestFSFlush(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newFakeMutagen(nil, tc.failing)
-			err := relay.NewFS(New(m.exec, m.exec, nil), t.TempDir(), testRoots, testName).Flush(context.Background())
+			err := relay.NewFS(New(m.exec, m.exec, nil), relay.Locks{Dir: t.TempDir()}, testRoots, testName).Flush(context.Background())
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("Flush() error = %v, want an error: %v", err, tc.wantErr)
 			}
@@ -427,7 +427,7 @@ func TestFSOutput(t *testing.T) {
 			if tc.noWriter {
 				w = nil
 			}
-			fs := relay.NewFS(New(exec, exec, w), t.TempDir(), testRoots, testName)
+			fs := relay.NewFS(New(exec, exec, w), relay.Locks{Dir: t.TempDir()}, testRoots, testName)
 			var err error
 			switch tc.op {
 			case "connect":
@@ -559,6 +559,64 @@ func TestList(t *testing.T) {
 			slices.Sort(got)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("listed %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestListReadsHealth checks what a listing reads of a session's own report:
+// its status, whether both ends are reached, how many conflicts it holds,
+// counted and excluded alike, and its last error.
+func TestListReadsHealth(t *testing.T) {
+	const ends = `"alpha":{"protocol":"local","path":"/l","connected":%t},"beta":{"protocol":"ssh","host":"box","path":"/r","connected":%t}`
+	cases := []struct {
+		name string
+		out  string
+		want relay.Health
+	}{
+		{
+			name: "watching, both ends reached",
+			out:  `[{"name":"a",` + fmt.Sprintf(ends, true, true) + `,"status":"watching"}]`,
+			want: relay.Health{Status: "watching", Connected: true},
+		},
+		{
+			name: "one end not reached",
+			out:  `[{"name":"a",` + fmt.Sprintf(ends, true, false) + `,"status":"connecting-beta"}]`,
+			want: relay.Health{Status: "connecting-beta"},
+		},
+		{
+			name: "conflicts reported and excluded",
+			out: `[{"name":"a",` + fmt.Sprintf(ends, true, true) + `,"status":"watching",` +
+				`"conflicts":[{"root":".git/HEAD"},{"root":"main.go"}],"excludedConflicts":3}]`,
+			want: relay.Health{Status: "watching", Connected: true, Conflicts: 5},
+		},
+		{
+			name: "a last error",
+			out:  `[{"name":"a",` + fmt.Sprintf(ends, false, false) + `,"status":"halted-on-root-deletion","lastError":"root deleted"}]`,
+			want: relay.Health{Status: "halted-on-root-deletion", Error: "root deleted"},
+		},
+		{
+			name: "a session that reports nothing of its work",
+			out:  `[{"name":"a","alpha":{"protocol":"local","path":"/l"},"beta":{"protocol":"ssh","host":"box","path":"/r"}}]`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := &fakeExec{answer: func([]string) script {
+				return func(_ context.Context, _ io.Reader, out, _ io.Writer) error {
+					_, err := io.WriteString(out, tc.out)
+					return err
+				}
+			}}
+			found, err := New(probe, probe, nil).List(context.Background(), relay.Label{Key: "hermod-remote", Value: "box"})
+			if err != nil {
+				t.Fatalf("List() error: %v", err)
+			}
+			if len(found) != 1 {
+				t.Fatalf("List() found %d sessions, want one", len(found))
+			}
+			if got := found[0].Health; got != tc.want {
+				t.Errorf("health = %+v, want %+v", got, tc.want)
 			}
 		})
 	}

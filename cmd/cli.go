@@ -25,6 +25,7 @@ import (
 	"github.com/zerlok/hermod/internal/adapters/shell"
 	"github.com/zerlok/hermod/internal/core/application/proxy"
 	"github.com/zerlok/hermod/internal/core/application/session"
+	"github.com/zerlok/hermod/internal/core/domain/agent"
 	"github.com/zerlok/hermod/internal/core/domain/workspace"
 )
 
@@ -75,6 +76,9 @@ type app struct {
 	attach func(context.Context, ...session.AttachOption) error
 	run    func(context.Context, ...session.AttachOption) error // a call that runs once
 	proxy  func(context.Context, ...proxy.Option) error
+	status func(context.Context, agent.Agent, ...session.AttachOption) (session.Report, error)
+	// holder is this process as the leases it takes record it.
+	holder workspace.Holder
 	// readFile reads a file of this workstation's that a command's arguments
 	// name.
 	readFile func(name string) ([]byte, error)
@@ -147,7 +151,8 @@ func Run() int {
 	defer signal.Stop(brokenPipe)
 
 	a := app{
-		attach: session.Attach, run: session.Run, proxy: proxy.Serve, configure: air.Configure,
+		attach: session.Attach, run: session.Run, proxy: proxy.Serve, configure: air.Configure, status: session.Status,
+		holder:    workspace.Holder{PID: os.Getpid(), Command: os.Args},
 		newServer: func(a claude.Agent, cfg claude.ServerConfig) proxy.Agent { return claude.NewServer(a, cfg) },
 		teardown:  contexts.teardown,
 		local:     shell.NewLocal(), dryRun: shell.NewDryRun,
@@ -236,7 +241,7 @@ func newRootCmd(a app) *cobra.Command {
 	}
 	cmd.PersistentFlags().Duration(teardownTimeoutFlag, defaultTeardownTimeout,
 		"how long to give up what the command holds, from the first SIGINT, SIGTERM or SIGHUP or the start of its teardown ("+envTeardownTimeout+")")
-	cmd.AddCommand(newAttachCmd(a), newAirCmd(a))
+	cmd.AddCommand(newAttachCmd(a), newStatusCmd(a), newAirCmd(a))
 	return cmd
 }
 

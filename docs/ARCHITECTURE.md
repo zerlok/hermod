@@ -186,6 +186,10 @@ why.
   connected, and the lease taken then decides again.
 - **A Net relay is never Disconnected.** Its local end is a listener inside the process that connected it, so
   nothing could buffer for it: suspending its last lease removes it, as releasing does.
+- **A lease names its holder, for people to read.** Beside the lock, each lease writes a record of the process that
+  holds it, its PID and command line, and holds a lock of its own on the record for as long as it holds the lease.
+  Only a record whose lock is held is read, so a killed process's record is never taken for a holder; the next
+  lease taken on the relay removes it. Nothing decides from a record: the lock is the lease.
 
 A lock was chosen over a local daemon that owns the relays because not every Hermod command has a process that
 outlives it to be one.
@@ -272,10 +276,12 @@ nothing to drift, and no local database of sessions, workspaces or chats.
 | Which workers exist, their state and workspace     | tmux on the remote, by tag              | Worker        |
 | Which conversations exist, where, and whether they run | the agent program on its workstation | Agent         |
 | A relay's leases                                   | the kernel, as locks on local files     | Relay         |
+| Who holds each lease                               | a record per lease beside its lock, valid while locked | Relay |
 | What a Disconnected IO relay buffers               | tmux's screen, or a worker's logs       | Relay         |
 
-The only files Hermod writes itself are the lock files, which hold nothing, and a worker's directory on the remote,
-which holds what its process was started with ([A worker's directory](#a-workers-directory)).
+The only files Hermod writes itself are the lock files, which hold nothing, the records of their holders
+([Leases](#leases)), and a worker's directory on the remote, which holds what its process was started with
+([A worker's directory](#a-workers-directory)).
 
 ## Packages
 
@@ -293,7 +299,7 @@ Each group of the [dependencies](#package-dependencies) is a directory: `cmd/`, 
 | `openssh`   | adapters    | the remote [Workstation](#workstation) over ssh: the ssh and login wrappers, the hosts the user's ssh configuration names, a Net relay's forward and a run once |
 | `tmux`      | adapters    | the remote's workers as tmux sessions, reached over ssh, and the scripts each runs there |
 | `mutagen`   | adapters    | the FS relays' syncs as Mutagen sessions of the local daemon                     |
-| `session`   | application | [Session](#session): decides from the agent's and the worker's states            |
+| `session`   | application | [Session](#session): decides from the agent's and the worker's states; and reads a workspace for [Status](#status-hermod-status) |
 | `proxy`     | application | [Proxy](#proxy): between an ACP client and an agent, routing each chat           |
 | `workspace` | domain      | [Workspace](#workspace): the only package that puts relays and workers together, and names them; a run once as the `Runner` port |
 | `relay`     | domain      | [Relay](#relay) and its [leases](#leases); what an FS and a Net relay need as the `Syncs` and `Forwards` ports |
@@ -454,6 +460,22 @@ A call that ends by itself, such as `claude auth status` or Air's read of Claude
 under the login shell with the caller's stdio, and Hermod exits with its code. It runs in the directory's remote
 path when that exists, else in the remote user's home. No worker starts and no relay is made, connected or
 leased: the workspace is only looked up.
+
+### Status: `hermod status`
+
+A status reads every component of the workspace a directory [belongs to](#which-workspace-a-directory-belongs-to),
+looked up as a run once looks it up, each from its own [store](#storage), and changes nothing:
+
+| Component | Read from | What is shown |
+|-----------|-----------|---------------|
+| FS relays | Mutagen, by the workspace's label | ends, state, and what Mutagen reports: its status, whether both ends are reached, conflicts, last error |
+| Net relays | the lease records | the remote port, and whose hooks call it when a worker records that port; a Net relay is named by the remote and its port alone, so one is shown when a process that holds it also holds the workspace's FS or IO relays |
+| Lease holders | the lease records | for each relay, and each worker's IO relay, the PID and command line of every process that holds it |
+| Workers | tmux, by the workspace's tag | key, state, origin, and kind by key: a command, a conversation (`hermod-<uuid>`), or the adapter (`hermod-acp-…`) |
+| Conversations | the agent program, for the project's remote root | a conversation worker's own; for the adapter, the running conversations no worker of their own runs, which the agent cannot tell from ones run outside Hermod |
+
+Only a failure to read the relays or the workers fails the status; an agent that cannot be asked leaves the
+conversations out, and says why.
 
 ### Detach
 

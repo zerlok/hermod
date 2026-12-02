@@ -79,7 +79,24 @@ func ioName(host string, key worker.Key) string {
 
 // netName is the name of the Net relay from port on host.
 func netName(host string, port int) string {
-	return prefix + relay.NameWord(host) + "-net-" + strconv.Itoa(port)
+	return netPrefix(host) + strconv.Itoa(port)
+}
+
+// netPrefix starts the name of every Net relay on host.
+func netPrefix(host string) string { return prefix + relay.NameWord(host) + "-net-" }
+
+// netPort is the remote port of the Net relay named name on host; ok is false
+// for a name netName gives no Net relay of host.
+func netPort(host, name string) (port int, ok bool) {
+	rest, ok := strings.CutPrefix(name, netPrefix(host))
+	if !ok {
+		return 0, false
+	}
+	port, err := strconv.Atoi(rest)
+	if err != nil || port < 1 || strconv.Itoa(port) != rest {
+		return 0, false
+	}
+	return port, true
 }
 
 // fsLabels are the labels of a relay that workspace makes on host.
@@ -90,6 +107,35 @@ func fsLabels(host, workspace string) []relay.Label {
 // ConversationKey is the key of the worker that runs the agent's conversation
 // id, `hermod-<id>`.
 func ConversationKey(id string) (Key, error) { return worker.NewKey(prefix + id) }
+
+// ConversationOf is the conversation ID the worker under key runs, as
+// ConversationKey named it; ok is false for a key that names no conversation.
+// A conversation's ID is a UUID, which tells its key apart from a plain
+// attach's worker named after a directory that starts like one.
+func ConversationOf(key Key) (id string, ok bool) {
+	id, ok = strings.CutPrefix(key.String(), prefix)
+	if !ok || !isUUID(id) {
+		return "", false
+	}
+	return id, true
+}
+
+// isUUID reports whether s is a UUID in its text form, 8-4-4-4-12 hex digits.
+func isUUID(s string) bool {
+	groups := strings.Split(s, "-")
+	if len(groups) != 5 {
+		return false
+	}
+	for i, n := range []int{8, 4, 4, 4, 12} {
+		g := groups[i]
+		if len(g) != n || strings.ContainsFunc(g, func(r rune) bool {
+			return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F')
+		}) {
+			return false
+		}
+	}
+	return true
+}
 
 // adapterKey is the key of the worker that runs the agent program's adapter
 // for workspace, `hermod-acp-<workspace>` with the workspace's own prefix left

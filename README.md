@@ -104,6 +104,24 @@ digits, dots and dashes):
 tmux ls -F '#{session_name} #{@hermod-workspace} #{@hermod-origin}'   # on the remote
 ```
 
+`hermod status` shows all of a directory's workspace at once, without `mutagen sync list`,
+`tmux ls` and `ps` by hand. It finds the workspace as `attach` would from the same directory (a
+linked git worktree shows its main working tree's), takes the remote and `-C` as `attach` does,
+and only reads, so `-n` changes nothing about it:
+
+```bash
+hermod status prod-box                     # the current directory's workspace on prod-box
+hermod status prod-box -C ~/work/api --json   # another directory's, for a script or a bug report
+```
+
+It lists the FS relays with their Mutagen state (paused, both ends reached, conflicts, last
+error), the Net relays, the local processes that lease each relay (PID and command line), and
+the workers on the remote with their kind (a command, a conversation `hermod-<uuid>`, a chat
+adapter `hermod-acp-…`), state and `@hermod-origin`. For a chat adapter it lists the
+conversations running in the project that no worker of their own runs; Claude cannot tell those
+apart from ones started outside Hermod. It shows one workspace; there is no listing of every
+workspace on a remote.
+
 `hermod attach` runs its command, whatever it is, as a long-running process in a worker. Only
 `claude` started through the stand-in link below reads Claude's own command line: a conversation
 started with `--session-id <uuid>` or `--resume <uuid>` runs in the worker `hermod-<uuid>`, so

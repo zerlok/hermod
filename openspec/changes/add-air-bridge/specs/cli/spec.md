@@ -174,3 +174,45 @@ attach, as a detach from the keyboard does: in the mode it had, with no mouse tr
 #### Scenario: Deadline from the environment
 - **WHEN** the user runs `hermod attach prod-box` with `HERMOD_TEARDOWN_TIMEOUT=30s` and no `--teardown-timeout`
 - **THEN** the run's teardown deadline is 30 seconds
+
+### Requirement: Show a directory's workspace
+`hermod status [REMOTE]` SHALL show every component Hermod holds for the workspace the current directory, or
+`-C DIR`, belongs to on the remote, the workspace decided as `hermod attach` from the same directory decides it,
+a linked git worktree's being its main working tree's. The remote SHALL be resolved as `hermod attach` resolves it.
+It SHALL show each file relay with its ends, its state and what its Mutagen session reports (paused, both ends
+reached, conflicts, last error); each port relay of a process that holds the workspace's relays, with its remote
+port; for each relay, and for each worker's stdio, the local processes that hold it, by PID and command line; each
+worker of the workspace on the remote with its kind (a command, a terminal conversation, the chat adapter), whether
+it is Running or Exited, and its origin; and, where the agent program can tell, the conversation a conversation's
+worker runs and the conversations running in the project that no worker of their own runs, under the chat adapter.
+It SHALL only read: no relay or worker SHALL be made, changed or leased, and `-n` SHALL change nothing about it.
+`--json` SHALL print the same as one JSON document on stdout. No form SHALL list every workspace of a remote.
+
+#### Scenario: An attached workspace
+- **WHEN** `hermod attach prod-box` runs in `~/dev/api` and the user runs `hermod status prod-box` there
+- **THEN** it shows the workspace attached, its project file relay connected and leased by that attach's PID and
+  command line, and the attach's worker Running with this machine as its origin
+
+#### Scenario: A linked worktree
+- **WHEN** `~/dev/api-wt` is a linked worktree of `~/dev/api`, and the user runs `hermod status prod-box -C ~/dev/api-wt`
+- **THEN** it shows the workspace of `~/dev/api`
+
+#### Scenario: A workspace left attached
+- **WHEN** `hermod air acp` holds a project's relays after its last chat was hidden
+- **THEN** `hermod status` from the project shows the relays leased by that `air acp` process, and its adapter worker
+
+#### Scenario: A holder that died
+- **WHEN** the process that leased a relay was killed
+- **THEN** `hermod status` shows no holder for that relay
+
+#### Scenario: Nothing of the workspace exists
+- **WHEN** the user runs `hermod status prod-box` in a directory never attached to `prod-box`
+- **THEN** it shows the workspace empty and changes nothing
+
+#### Scenario: For a script
+- **WHEN** the user runs `hermod status prod-box --json`
+- **THEN** stdout holds one JSON document with the same components
+
+#### Scenario: The agent cannot be asked
+- **WHEN** the agent program on the remote cannot list its conversations
+- **THEN** `hermod status` shows the relays and the workers all the same, and says why the conversations are missing
