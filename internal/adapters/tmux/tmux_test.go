@@ -666,23 +666,30 @@ func TestReadsAndChangesGoApart(t *testing.T) {
 	}
 }
 
-// TestStdio checks the commands that join a worker's stdio, and that only a
-// terminal's joins on a tty.
+// TestStdio checks the commands that join a worker's stdio, that only a
+// terminal's joins on a tty, and that only a terminal shows notices.
 func TestStdio(t *testing.T) {
 	cases := []struct {
 		name    string
 		form    worker.Form
+		notices []string
 		want    map[string][]string // each command's arguments, by its stream
 		wantTTY bool
 		wantErr bool
 	}{
-		{"terminal", worker.Terminal, map[string][]string{"attach": {"=hermod-k:"}}, true, false},
-		{"line stream", worker.LineStream, map[string][]string{
+		{"terminal", worker.Terminal, nil, map[string][]string{
+			"attach": {"tmux", "attach-session", "-t", "=hermod-k:"},
+		}, true, false},
+		{"terminal with a notice", worker.Terminal, []string{"no relay"}, map[string][]string{
+			"attach": {"tmux", "attach-session", "-t", "=hermod-k:", ";", "display-message", "-d", "0", "hermod: no relay"},
+		}, true, false},
+		{"line stream with a notice", worker.LineStream, []string{"no relay"}, map[string][]string{}, false, true},
+		{"line stream", worker.LineStream, nil, map[string][]string{
 			"in":  actArgs("feed", ".hermod/s/hermod-k/in.fifo"),
 			"out": actArgs("log", deadK, ".hermod/s/hermod-k/out.log", ".hermod/s/hermod-k/out.log.pos"),
 			"err": actArgs("log", deadK, ".hermod/s/hermod-k/err.log", ".hermod/s/hermod-k/err.log.pos"),
 		}, false, false},
-		{"unknown form", worker.Form(7), map[string][]string{}, false, true},
+		{"unknown form", worker.Form(7), nil, map[string][]string{}, false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -690,7 +697,7 @@ func TestStdio(t *testing.T) {
 			var ttys []bool
 			rem := testRemote(r, r)
 			rem.join = func(tty bool) shell.Executor { ttys = append(ttys, tty); return r }
-			got, err := rem.of(mustKey(t, "hermod-k")).Stdio(tc.form)
+			got, err := rem.of(mustKey(t, "hermod-k")).Stdio(tc.form, tc.notices...)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("error = %v, want error %v", err, tc.wantErr)
 			}
@@ -698,8 +705,8 @@ func TestStdio(t *testing.T) {
 			switch s := got.(type) {
 			case worker.Attach:
 				// The join's command lines carry a mark of each start's own,
-				// which TestAttachLeave checks; here only its session.
-				args["attach"] = []string{s.Command.(attachCommand).session.target()}
+				// which TestAttachLeave checks; here only its attach.
+				args["attach"] = s.Command.(attachCommand).attach
 			case worker.Lines:
 				args["in"], args["out"], args["err"] = s.In.(command).cmd.Args, s.Out.(command).cmd.Args, s.Err.(command).cmd.Args
 			}

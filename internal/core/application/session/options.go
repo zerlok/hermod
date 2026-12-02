@@ -104,6 +104,11 @@ func WithTeardown(teardown workspace.Teardown) AttachOption {
 	return attachOptionFunc(func(r *AttachRequest) { r.Teardown = teardown })
 }
 
+// WithStrict stops an attach on a warning, before it joins the worker.
+func WithStrict(strict bool) AttachOption {
+	return attachOptionFunc(func(r *AttachRequest) { r.Strict = strict })
+}
+
 // WithLog is where the session writes its log lines; nil discards.
 func WithLog(l *log.Logger) AttachOption {
 	return attachOptionFunc(func(r *AttachRequest) { r.Log = l })

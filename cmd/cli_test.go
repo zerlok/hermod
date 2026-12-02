@@ -33,6 +33,7 @@ type attachView struct {
 	origin, locks      string
 	in, out, err       string
 	plan               string
+	strict             bool   // stops on a warning before joining the worker
 	once               bool   // runs once, with no worker and no relay
 	conversation       string // the conversation's ID, "" for none
 }
@@ -42,7 +43,7 @@ func viewAttach(n int, r *recorder) attachView {
 	req := r.attached[n]
 	v := attachView{
 		remote: req.Remote.Host, remoteHome: req.Remote.Home,
-		dir: req.Dir, name: req.Name, args: req.Args, forwards: req.Forwards, once: r.once[n],
+		dir: req.Dir, name: req.Name, args: req.Args, forwards: req.Forwards, strict: req.Strict, once: r.once[n],
 		origin: req.Local.Origin, locks: req.Local.Locks,
 		in: r.streamName(req.Streams.In), out: r.streamName(req.Streams.Out), err: r.streamName(req.Streams.Err),
 	}
@@ -120,6 +121,10 @@ func TestAttachResolves(t *testing.T) {
 			attachWith(func(v *attachView) { v.forwards = []session.Forward{{RemotePort: 65535, LocalPort: 65535}} })},
 		{"a dry run", "hermod attach prod-box -n", vars{}, true,
 			attachWith(func(v *attachView) { v.plan = "stdout" })},
+		{"strict", "hermod attach prod-box --strict -R 9000:8080", vars{}, true,
+			attachWith(func(v *attachView) {
+				v.strict, v.forwards = true, []session.Forward{{RemotePort: 9000, LocalPort: 8080}}
+			})},
 		{"an origin", "hermod attach prod-box", vars{envOrigin: "work-laptop"}, true,
 			attachWith(func(v *attachView) { v.origin = "work-laptop" })},
 		{"an empty origin names none", "hermod attach prod-box", vars{envOrigin: ""}, true,
@@ -141,6 +146,8 @@ func TestAttachResolves(t *testing.T) {
 			attachWith(func(v *attachView) { v.args, v.once = []string{"claude", "auth", "status"}, true })},
 		{"Hermod's flags stay Claude's", "claude -n", vars{envRemote: "prod-box"}, true,
 			attachWith(func(v *attachView) { v.args = []string{"claude", "-n"} })},
+		{"Hermod's strict stays Claude's", "claude --strict", vars{envRemote: "prod-box"}, true,
+			attachWith(func(v *attachView) { v.args = []string{"claude", "--strict"} })},
 		{"Hermod's command stays Claude's", "claude attach other-box", vars{envRemote: "prod-box"}, false,
 			attachWith(func(v *attachView) { v.args, v.once = []string{"claude", "attach", "other-box"}, true })},
 		{"a call that ends by itself, without a terminal", "claude --version", vars{envRemote: "prod-box"}, false,

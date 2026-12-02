@@ -438,14 +438,17 @@ func (w tmuxWorker) Remove(ctx context.Context) error {
 }
 
 // Stdio is the remote commands that join the worker's stdio in form: tmux's
-// attach on a tty for a terminal, and for a line stream the feed of its FIFO
-// and the reads of its logs.
-func (w tmuxWorker) Stdio(form worker.Form) (worker.Stdio, error) {
+// attach on a tty for a terminal, which shows the notices, and for a line
+// stream the feed of its FIFO and the reads of its logs.
+func (w tmuxWorker) Stdio(form worker.Form, notices ...string) (worker.Stdio, error) {
 	s := sessionOf(w.key)
 	switch form {
 	case worker.Terminal:
-		return worker.Attach{Command: attachCommand{join: w.r.join(true), exec: w.r.exec, session: s}}, nil
+		return worker.Attach{Command: attachCommand{join: w.r.join(true), exec: w.r.exec, session: s, attach: s.attach(notices...)}}, nil
 	case worker.LineStream:
+		if len(notices) > 0 {
+			return nil, worker.NoScreen(form)
+		}
 		dir := w.key.UnderHome()
 		ex := w.r.join(false)
 		logOf := func(log string) worker.Command {
@@ -489,6 +492,7 @@ type attachCommand struct {
 	join    shell.Executor
 	exec    shell.Executor
 	session session
+	attach  []string // the session's attach, with the join's notices
 }
 
 // Start joins the session as a client marked as this join's own. Cut short,
@@ -498,7 +502,7 @@ func (c attachCommand) Start(ctx context.Context, tty *os.File, out, errOut io.W
 	mark := joinMark + "=" + rand.Text()
 	ctx, cut := context.WithCancel(ctx)
 	join := command{ex: c.join, cmd: shell.NewCommand(
-		act("attach", shell.JoinArgs(c.session.has()), shell.JoinArgs(c.session.attach()), mark),
+		act("attach", shell.JoinArgs(c.session.has()), shell.JoinArgs(c.attach), mark),
 		shell.WithInterrupt(syscall.SIGTERM),
 	)}
 	ex := join.Start(ctx, tty, out, errOut)

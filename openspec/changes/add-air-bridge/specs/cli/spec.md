@@ -135,6 +135,37 @@ say so.
 - **WHEN** the user runs `hermod attach prod-box -R 9000:db.internal:5432`
 - **THEN** Hermod fails, naming the `REMOTE_PORT:LOCAL_PORT` form, before any relay, sync or worker starts
 
+### Requirement: Warnings reach the session, and strict mode stops on them
+`hermod attach` SHALL by default join the worker without a relay it was asked for and cannot set up (a `-R` relay, or
+the relay of a Claude session's hooks), print a warning that names the relay and the reason to stderr, and show
+the same warnings on the worker's screen once it is joined, until a key is pressed, since the worker's screen hides
+stderr until the user detaches. With `--strict`, `hermod attach` SHALL instead stop before joining the worker, exit
+non-zero with the warnings as the reason, and give up the relays it set up as a failed attach does. A strict attach
+that stops SHALL close a worker it started itself, so no worker it made is left running unjoined, and SHALL leave
+running a worker it found running. The stand-in SHALL NOT stop on a warning, since every argument it is given is
+Claude's.
+
+#### Scenario: A taken port shown in the session
+- **WHEN** the user runs `hermod attach prod-box -R 8080:3000` and port 8080 is taken on the remote
+- **THEN** Hermod prints `no relay from remote port 8080 to local port 3000: …` to stderr
+- **AND** joins the worker, whose screen shows the same warning until a key is pressed
+
+#### Scenario: A taken port stops a strict attach
+- **WHEN** the session's worker already runs, and the user runs `hermod attach prod-box --strict -R 8080:3000` while
+  port 8080 is taken on the remote
+- **THEN** Hermod exits non-zero with `no relay from remote port 8080 to local port 3000: …` as the reason
+- **AND** it does not join the worker, which keeps running, and the project's file relay is left suspended as after a detach
+
+#### Scenario: A strict attach closes the worker it started
+- **WHEN** no worker runs under the session's name, and the user runs
+  `hermod attach prod-box --strict -R 8080:3000` while port 8080 is taken on the remote
+- **THEN** Hermod exits non-zero with the warning as the reason
+- **AND** the worker it started for the attach no longer runs
+
+#### Scenario: A strict attach with nothing to warn of
+- **WHEN** the user runs `hermod attach prod-box --strict -R 8080:3000` and port 8080 is free on the remote
+- **THEN** Hermod joins the worker as without `--strict`
+
 ### Requirement: Graceful shutdown
 Every Hermod command SHALL stop its work at the first SIGINT, SIGTERM or SIGHUP and then give up what it holds (the relay
 leases, the attached workspaces) within a teardown deadline: `--teardown-timeout`, else `HERMOD_TEARDOWN_TIMEOUT`,
